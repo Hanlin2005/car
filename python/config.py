@@ -260,12 +260,14 @@ CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as no
 # (CAMERA_HFOV_DEG, learned horizon ~103) read the same placements as 0.62/0.95/1.22/1.51 m;
 # it stays as it is because the steering and turn-test tuning depend on it.
 # None = use the lane detector's pose instead.
-OBSTACLE_POSE = (298.0, 113.4, 0.1016)  # 2026-11-22 evening: height back to the real 4 in. The 0.053
+OBSTACLE_POSE = (321.3, 110.6, 0.1016)  # 2026-11-22 evening: height back to the real 4 in. The 0.053
                              # fit absorbed the old V>=190 mask cutting the bottom ~5 cm off the box;
                              # with the full box masked that read half the true distance (0.38 m for
                              # a row the lane geometry puts at 0.69 m). Re-fit focal/horizon if the
                              # tape measure disagrees by more than ~5 cm at 1 m.
-                             # Horizon 113.4: box tape-measured at 32.5 in (0.826 m) read 0.78 with 111.2.
+                             # Fit 2026-11-22 to two tape-measured placements, 32.5 in (0.826 m, blob
+                             # bottom row 150) and 60 in (1.524 m, row 132). Beyond ~1.2 m one image
+                             # row is ~10 cm, so expect +/-10 cm there.
 # Top-down view on the web page (birdseye.py). Only drawn while the page shows it.
 BIRDSEYE_RANGE_M = 1.2       # how far ahead of the camera it shows
 BIRDSEYE_HALF_WIDTH_M = 0.45 # how far to each side
