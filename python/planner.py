@@ -296,10 +296,13 @@ class Planner:
         self.right_available = False
 
     def _change_speed(self, obstacles):
-        """Speed during a lane change: near cruise, unless something is close ahead."""
+        """Speed during a lane change: cruise scaled down for a sharp merge
+        (Merge slider, MERGE_SLOWDOWN), or SLOW_SPEED if something is close ahead."""
         if self.front < config.SLOW_DISTANCE:
             return config.SLOW_SPEED
-        return max(config.SLOW_SPEED, config.LANE_CHANGE_SPEED_FRAC * config.CRUISE_SPEED)
+        merge = max(getattr(config, "MERGE_SHARPNESS", 1.0), 0.1)
+        slow = merge ** -getattr(config, "MERGE_SLOWDOWN", 0.0) if merge > 1.0 else 1.0
+        return max(config.SLOW_SPEED, config.LANE_CHANGE_SPEED_FRAC * config.CRUISE_SPEED * slow)
 
     def _changing(self, lane, obstacles, now):
         direction = self.change_direction

@@ -217,6 +217,11 @@ LANE_CHANGE_LENGTH_M = 0.80  # track length of the S-curve at Merge 1.0x (odomet
                              # halves it. With the path on, the Merge slider only sets this length.
 PLAN_SHOW = True             # draw the followed path and the lookahead point on the video and top-down view
 PLAN_RANGE_M = 1.0           # how far ahead the path is drawn (true metres)
+MERGE_SLOWDOWN = 1.0         # how much a sharper merge also slows down: speed during the change is
+                             # cruise / Merge**MERGE_SLOWDOWN (never below SLOW_SPEED). 1.0 means
+                             # Merge 2.0x crosses in half the track at half the speed, so the turn
+                             # rate the wheels need stays about the same and MAX_OMEGA is not hit.
+                             # 0 keeps cruise speed through the change (old behaviour).
 MERGE_SHARPNESS = 1.0        # how hard a lane change steers. The page's Merge slider sets this.
                              # During CHANGE_LANE it multiplies the pure-pursuit gain and divides
                              # LANE_CHANGE_RAMP_S, so 2.0 crosses about twice as fast, 0.5 half.

@@ -187,10 +187,10 @@ _PAGE = r"""<!DOCTYPE html>
   </label>
   <p class="note">1.0 is normal strength. Lower if it zigzags; raise only if it under-steers. Off drives straight and ignores the lane lines.</p>
   <label class="speed">Merge
-    <input id="merge" type="range" min="0.5" max="2.0" step="0.1" value="1.0">
+    <input id="merge" type="range" min="0.5" max="3.0" step="0.1" value="1.0">
     <span id="merge-label">1.0×</span>
   </label>
-  <p class="note">How sharply the car changes lanes (buttons and obstacle avoidance). 1.0 is the tuned value; 2.0 crosses about twice as fast.</p>
+  <p class="note">How sharply the car changes lanes (buttons and obstacle avoidance). 1.0 crosses in 0.8 m of track at cruise speed. Higher is sharper: the crossing gets shorter and the car slows for it (2.0 = 0.4 m at half speed). Below 1.0 is a long gentle drift.</p>
 
   <div id="lanes" class="hidden">
     <p class="note">Merge with the Left / Right buttons on the video. A greyed button means that lane is not in view, not clear, or the car is already at that edge. Each change prints its time, heading, overshoot and a verdict below.</p>
@@ -1171,7 +1171,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             self._json(400, {"error": str(exc)})
             return
-        config.MERGE_SHARPNESS = max(0.5, min(2.0, value))
+        config.MERGE_SHARPNESS = max(0.5, min(3.0, value))
         self._json(200, {"merge_sharpness": config.MERGE_SHARPNESS})
 
     def _speed(self):
