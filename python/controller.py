@@ -27,7 +27,7 @@ def _clamp(x, limit):
     return max(-limit, min(limit, x))
 
 
-def _pure_pursuit_omega(offset, heading, target_offset, speed):
+def _pure_pursuit_omega(offset, heading, target_offset, speed, gain=None):
     """Turn rate (rad/s) to arc toward the path x = target_offset.
 
     Vehicle frame: x right, z forward. omega > 0 turns left (right wheel faster).
@@ -47,7 +47,9 @@ def _pure_pursuit_omega(offset, heading, target_offset, speed):
     if dist2 < 1e-6:
         return 0.0
     kappa = 2.0 * x / dist2
-    return -config.VISION_GAIN * speed * kappa
+    if gain is None:
+        gain = config.VISION_GAIN
+    return -gain * speed * kappa
 
 
 class LaneFollower:
@@ -66,15 +68,19 @@ class LaneFollower:
         # Last camera values (for the log / overlay text).
         self._offset = None
         self._heading = None
+        self._seen_odom = None     # odometer reading at the last accepted camera frame
         # Filtered rate of change of the fused heading, for damping.
         self._prev_theta = None
         self._theta_rate = 0.0
 
-    def update(self, lane, speed, target_offset, telemetry=None, now=None, relock=False):
+    def update(self, lane, speed, target_offset, telemetry=None, now=None, relock=False,
+               gain_scale=1.0):
         """Return (left, right) wheel speeds in m/s.
 
         telemetry is car_link.telemetry (encoder distances). relock clears the
-        pose so the next good camera frame re-locks the lane path.
+        pose so the next good camera frame re-locks the lane path. gain_scale
+        multiplies the steering gain for this update (lane changes use
+        MERGE_SHARPNESS).
         """
         now = time.monotonic() if now is None else now
         dt = 0.05 if self._last_time is None else min(max(now - self._last_time, 0.001), 0.5)
@@ -126,10 +132,21 @@ class LaneFollower:
                     self.pose.correct(lane.offset, heading, blend)
             self._last_seen = now
             self.lane_lost = False
+            if telemetry is not None:
+                self._seen_odom = 0.5 * (float(telemetry.get("left_dist", 0.0))
+                                         + float(telemetry.get("right_dist", 0.0)))
 
         cam_age = None if self._last_seen is None else now - self._last_seen
+        # Blind distance: how far the wheels have rolled since the camera last
+        # saw the lane. Stops the car the same distance past the end of the
+        # tape whatever the speed.
+        blind_m = 0.0
+        if telemetry is not None and self._seen_odom is not None:
+            blind_m = abs(0.5 * (float(telemetry.get("left_dist", 0.0))
+                                 + float(telemetry.get("right_dist", 0.0))) - self._seen_odom)
         if not self.pose.locked or cam_age is None or \
-                cam_age > config.ODOM_BLIND_TIMEOUT_S:
+                cam_age > config.ODOM_BLIND_TIMEOUT_S or \
+                blind_m > getattr(config, "ODOM_BLIND_DISTANCE_M", float("inf")):
             self.lane_lost = True
             self._omega = self.omega = 0.0
             return 0.0, 0.0
@@ -137,7 +154,8 @@ class LaneFollower:
         # Follow x = target_offset using the fused pose (encoders bridge camera gaps).
         self.lane_lost = cam_age > config.LANE_LOST_TIMEOUT_S
         target_omega = _pure_pursuit_omega(
-            self.pose.x, self.pose.theta, target_offset, speed)
+            self.pose.x, self.pose.theta, target_offset, speed,
+            gain=config.VISION_GAIN * gain_scale)
         # Damping: oppose the heading's rate of change. theta + is nose right;
         # omega + turns left (theta down). A swing to the right (rate > 0)
         # gets a left turn added, which also softens the controller's own turns.

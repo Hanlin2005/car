@@ -51,6 +51,10 @@ LANE_JUMP_M = 0.08           # offset jumping more than this in one frame is ign
 LANE_JUMP_CONFIRM = 4        # ...unless it shows up this many frames in a row
 LANE_LOST_TIMEOUT_S = 0.5    # camera gone this long -> UI "LANE_LOST" (still may roll on odom)
 ODOM_BLIND_TIMEOUT_S = 1.2   # camera gone this long -> stop (odometry-only limit)
+ODOM_BLIND_DISTANCE_M = 0.30 # ... or this far driven without the camera, whichever comes first.
+                             # Time alone let the car roll 0.67 m past the end of the tape at
+                             # 0.56 m/s (2026-11-22). 0.30 m still bridges the camera gap of a
+                             # lane change (a few frames) at any speed the follower can hold.
 DRIVE_START_DELAY_S = 3.0    # lane following waits this long after Run before moving
 DRIVE_END_LOST_S = 2.5       # no lane this long while following -> the run is over (end of the tape, or picked up)
 DRIVE_RAMP_S = 1.5           # reach cruise speed over this long after GO, so the caster lines up at low speed
@@ -90,6 +94,7 @@ LANE_CHANGE_RAMP_S = 0.6     # the target slides over to the next lane over this
 LANE_CHANGE_SPEED_FRAC = 1.0 # lane changes run at this fraction of cruise. Pure pursuit's turn rate scales
                              # with speed, so at half speed the car only crabbed ~3 cm/s and timed out.
 LANE_CHANGE_SETTLE_S = 0.2   # new lane must stay centered at least this long (lane following finishes the centring)
+LANE_JUMP_FRAMES = 2         # frames in a row the centre must read as the new pair before 'settle' starts
 LANE_CHANGE_DONE_M = 0.08    # centered: offset smaller than this
 LANE_CHANGE_DONE_HEADING = 0.20  # and heading smaller than this (radians, ~11 deg)
 # Last-resort stop inside the motor loop, closer than STOP_DISTANCE.
@@ -132,7 +137,15 @@ CAMERA_WHITE_BALANCE = True
 LEFT_LINE_HSV_RANGES = [((0, 50, 80), (19, 255, 255)),
                         ((165, 50, 80), (179, 255, 255))]        # red
 RIGHT_LINE_HSV_RANGES = [((26, 50, 100), (45, 255, 255))]        # yellow
-LANE_WIDTH_M = 0.30          # distance between adjacent lane lines (TODO: measure)
+LANE_WIDTH_M = 0.30          # CONTROLLER SCALE, not the measured width. The lane detector turns pixels
+                             # into 'metres' with this, so every offset, gain, deadzone, done-threshold
+                             # and the lane-change target are in units where one lane = 0.30. The
+                             # steering and merge tuning were done at this value; at the true 0.216
+                             # (tried 2026-11-19..22) everything steered 28% softer and merges got
+                             # lazy. Leave it unless you retune VISION_GAIN, PURE_PURSUIT_*,
+                             # LANE_CHANGE_DONE_M, LANE_JUMP_M and AVOID_RETURN_CENTRED_M together.
+LANE_WIDTH_TRUE_M = 0.216    # tape centre to tape centre, measured 2026-11-19 (8.5 in). Used where a
+                             # real distance meets the lane grid: obstacle lane assignment.
 # Which lane the car is in is decided on the floor, not on the image: each
 # tape line is mapped to the floor and its sideways distance from the car is
 # matched against the RED|YEL|YEL|RED pattern. That works at any heading.
@@ -148,6 +161,58 @@ LANE_MIN_WIDTH_FRAC = 0.4       # narrower than this = bad detection, don't lear
 LANE_HORIZON_FRAC = 0.4      # horizon row guess (fraction of image height); learned once both lines are seen
 CAMERA_HFOV_DEG = 62         # camera horizontal field of view (TODO: set from the CSI camera's spec; 62 was the C920)
 SHOW_LANES = True            # draw the detected lines on the camera video
+
+# --- Orange obstacles (obstacle_detector.py) ---
+# Color segmentation: orange pixels -> blobs -> floor distance from the blob's
+# bottom edge (same camera pose the lane detector learns from the tape).
+# Measured 2026-11-19 on RAW frames (/raw.jpg; the video stream tints the
+# tape pixels red, so never tune from it): the orange print is overexposed,
+# H 1-19, S 66-106, V ~243. The red tape is H 11-19, S 50-73, V 131-167.
+# Hue cannot tell them apart and saturation barely can; brightness does, so
+# the V floor is what keeps the tape out. The shape filters below are the
+# second line of defence: tape is a long thin diagonal, the print is compact.
+# Check the "Obstacle mask" preview on the web page if the tape lights up.
+OBSTACLE_HSV_RANGES = [((0, 60, 190), (22, 255, 255)),
+                       ((165, 60, 190), (179, 255, 255))]
+OBSTACLE_ROI_TOP = 0.30      # ignore the top 30% of the image (tall objects still reach below it)
+OBSTACLE_MIN_AREA_FRAC = 0.002   # blobs smaller than 0.2% of the frame are noise
+OBSTACLE_MAX_ASPECT = 2.5    # wider than 2.5x its height = a streak on the floor, not an object
+OBSTACLE_MIN_FILL = 0.30     # blob must fill this much of its bounding box (a diagonal tape line fills ~0.1)
+OBSTACLE_MAX_RANGE_M = 2.5   # blobs that map farther than this on the floor are dropped
+SHOW_OBSTACLES = True        # draw obstacle boxes on the camera video
+
+# --- Avoiding camera obstacles (planner.py) ---
+# The nearest orange obstacle in each lane feeds the planner. One in this
+# lane counts like anything ahead (SLOW_DISTANCE / STOP_DISTANCE above) and,
+# with AUTO_AVOID, starts a lane change to a free neighbour. The planner
+# remembers the lane it left and merges back once the odometer says the
+# car is past where the obstacle was.
+AUTO_AVOID = True            # change lanes on our own around an obstacle in this lane
+AVOID_DISTANCE_M = 1.0       # start the lane change when the obstacle is this close ahead
+                             # (a change takes ~0.4 m of track at cruise; STOP is at 0.30 m)
+AVOID_LANE_BLOCKED_M = 1.2   # a lane with an obstacle closer than this ahead is not a destination
+AVOID_RETURN = True          # merge back into the lane the car left
+AVOID_RETURN_MARGIN_M = 0.5  # drive this far past where the obstacle was first (box depth + car length)
+AVOID_RETURN_TIMEOUT_S = 6.0 # could not merge back within this long after passing -> keep the new lane
+AVOID_RETURN_DWELL_S = 1.0   # stay centred in the new lane at least this long before merging back
+AVOID_RETURN_CENTRED_M = 0.04    # centred: offset smaller than this ...
+AVOID_RETURN_HEADING = 0.10  # ... and heading smaller than this (rad) for the whole dwell
+MERGE_SHARPNESS = 1.0        # how hard a lane change steers. The page's Merge slider sets this.
+                             # During CHANGE_LANE it multiplies the pure-pursuit gain and divides
+                             # LANE_CHANGE_RAMP_S, so 2.0 crosses about twice as fast, 0.5 half.
+                             # MAX_OMEGA still caps the turn rate.
+CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as nothing seen
+# Camera pose used ONLY for obstacle ranging: (focal_px, horizon_row, effective_lens_height_m).
+# Fitted 2026-11-19 from the box at 0.30/0.50/0.75/1.00 m ahead in the car's lane and one
+# lane (0.216 m) to the right at 0.5 m, all tape-measured from the lens; rms 1.2 cm. The
+# focal length (56 deg HFOV) is near the nominal 62. The effective height is 5.3 cm although
+# the lens is 10.2 cm up: the V floor in OBSTACLE_HSV_RANGES drops the shaded lower body, so
+# the mask's bottom edge sits ~5 cm above the mat and the fit absorbs that. Re-fit if the
+# colour ranges, the obstacle or the lighting change. The lane detector's own pose
+# (CAMERA_HFOV_DEG, learned horizon ~103) read the same placements as 0.62/0.95/1.22/1.51 m;
+# it stays as it is because the steering and turn-test tuning depend on it.
+# None = use the lane detector's pose instead.
+OBSTACLE_POSE = (298.0, 111.2, 0.053)
 # Top-down view on the web page (birdseye.py). Only drawn while the page shows it.
 BIRDSEYE_RANGE_M = 1.2       # how far ahead of the camera it shows
 BIRDSEYE_HALF_WIDTH_M = 0.45 # how far to each side

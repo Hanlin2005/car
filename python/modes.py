@@ -26,7 +26,9 @@ MODES = collections.OrderedDict([
                "Tracks a 2D lane-center path with wheel odometry. Three lanes, "
                "red|yellow, yellow|yellow, yellow|red; the camera tells which one. "
                "Left and Right appear while this is running. "
-               "Press one to move into that lane and stay there. It starts moving 3 s after Run.",
+               "Press one to move into that lane and stay there; each change prints its time, "
+               "heading, overshoot and a verdict (tune with the Merge slider). "
+               "An orange obstacle in the lane is passed and merged back around. It starts moving 3 s after Run.",
                True)),
     ("heading_align", ("Heading align",
                        "Spins in place until the car faces straight along the lane lines, "
@@ -83,6 +85,7 @@ detail = ""               # one live status line from the running mode
 _lane_left = False        # a lane change that way is available right now
 _lane_right = False
 _lane_request = None      # "left" or "right" from the page, not yet taken
+_merge_test = {"direction": "right", "out_and_back": True}   # Merge test options from the page
 
 
 # ---------------------------------------------------------------- log
@@ -160,6 +163,20 @@ def request_lane_change(direction):
             return False
         _lane_request = direction
         return True
+
+
+def set_merge_test_options(direction=None, out_and_back=None):
+    with _lock:
+        if direction in ("left", "right"):
+            _merge_test["direction"] = direction
+        if isinstance(out_and_back, bool):
+            _merge_test["out_and_back"] = out_and_back
+        return dict(_merge_test)
+
+
+def merge_test_options():
+    with _lock:
+        return dict(_merge_test)
 
 
 def take_lane_request():
@@ -279,12 +296,15 @@ def _run_web(stop_event):
     stop_event.wait()
 
 
-def _run_drive(stop_event):
+def _run_drive(stop_event, script=None):
+    """Lane following. script (see mergetest.py) may press Left/Right itself
+    through request(now, planner, lane), watch every tick through
+    observe(...), and end the run by setting finished."""
     global detail
     import vision
     from controller import LaneFollower
     from lidar import Lidar
-    from planner import IDLE, FOLLOW_LANE, SLOW, Planner
+    from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, Planner
 
     planner = Planner()
     follower = LaneFollower()
@@ -299,6 +319,10 @@ def _run_drive(stop_event):
     last_print = 0.0
     lost_since = None
     rec = _Recorder() if config.RECORD_DRIVE else None
+    if script is None:
+        # Measure every lane change (buttons or avoidance) and print a verdict.
+        import mergetest
+        script = mergetest.MergeTest(direction=None)
 
     while not stop_event.is_set():
         # Wait for a new camera frame (the camera sets the loop rate).
@@ -319,21 +343,42 @@ def _run_drive(stop_event):
             planner.start()
             print("Lane following: GO")
         obstacles = lidar.read()
+        # Camera obstacles: the nearest one in each lane, as (forward_m, lane_pos).
+        ahead = {}
+        cam_time, cam_obstacles = vision.latest_obstacles()
+        if now - cam_time < config.CAMERA_OBSTACLE_STALE_S:
+            for o in cam_obstacles:
+                if o.lane_index is None or o.forward_m is None:
+                    continue
+                best = ahead.get(o.lane_index)
+                if best is None or o.forward_m < best[0]:
+                    ahead[o.lane_index] = (o.forward_m, o.lane_pos)
         request = take_lane_request()
+        if script is not None:
+            request = script.request(now, planner, lane) or request
         if request and planner.state in (IDLE, FOLLOW_LANE, SLOW):
             planner.request(request)
-        state, speed, target = planner.update(lane, obstacles, car_link.telemetry)
+        state, speed, target = planner.update(lane, obstacles, car_link.telemetry, ahead=ahead)
         if planner.state != IDLE and speed > 0 and config.DRIVE_RAMP_S > 0:
             # Ease into cruise: the caster swings the nose hardest when the
             # car lurches off from rest, and the controller cannot catch that.
             ramp = min(1.0, (now - go_at) / config.DRIVE_RAMP_S)
             speed *= config.DRIVE_RAMP_START + (1.0 - config.DRIVE_RAMP_START) * max(0.0, ramp)
         set_lane_availability(planner.left_available, planner.right_available)
+        # Lane changes steer harder or softer by the page's Merge slider.
+        gain_scale = config.MERGE_SHARPNESS if planner.state == CHANGE_LANE else 1.0
         left, right = follower.update(
-            lane, speed, target, telemetry=car_link.telemetry, relock=planner.relock)
+            lane, speed, target, telemetry=car_link.telemetry, relock=planner.relock,
+            gain_scale=gain_scale)
         car_link.set_wheel_speeds(left, right)
         if rec is not None and planner.state != IDLE:
             rec.add(frame_id, lane, follower, planner.state, left, right)
+        if script is not None:
+            script.observe(now, planner, lane, follower, left, right)
+            if script.finished:
+                car_link.set_wheel_speeds(0.0, 0.0)
+                detail = f"merge test: {script.status}"
+                break
 
         # The run ends when the lane stays gone: the tape ran out, or the car
         # was picked up. Otherwise it would sit and resume when lines reappear.
@@ -359,8 +404,14 @@ def _run_drive(stop_event):
         pose = follower.pose
         pose_txt = (f"pose x {pose.x * 100:+.1f} cm th {pose.theta:+.2f}"
                     if pose.locked else "pose unlocked")
-        front = "---" if obstacles.front == float("inf") else f"{obstacles.front:.2f} m"
+        front = "---" if planner.front == float("inf") else f"{planner.front:.2f} m"
+        if ahead:
+            front += " cam " + " ".join(f"L{i}:{d:.2f}" for i, (d, _) in sorted(ahead.items()))
         changing = f" {planner.change_direction} {planner.phase}" if planner.phase else ""
+        if script is not None and not getattr(script, "passive", False):
+            changing += f" [{script.status}]"
+        if planner.avoiding:
+            changing += f" avoiding (home lane {planner.home_lane})"
         detail = (f"lane {planner.lane_index} | {state}{changing} | {seen} | "
                   f"{pose_txt} | turn {follower.omega:+.2f} | "
                   f"rejected {follower.rejected} | "
@@ -370,6 +421,17 @@ def _run_drive(stop_event):
             print(detail)
     set_lane_availability(False, False)
     take_lane_request()
+
+
+def _run_merge_test(stop_event):
+    import mergetest
+    opts = merge_test_options()
+    auto = config.AUTO_AVOID
+    config.AUTO_AVOID = False       # an obstacle must not start its own change mid-test
+    try:
+        _run_drive(stop_event, script=mergetest.MergeTest(**opts))
+    finally:
+        config.AUTO_AVOID = auto
 
 
 def _run_heading_align(stop_event):

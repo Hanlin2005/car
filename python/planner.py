@@ -1,17 +1,28 @@
-"""Decides what the car should do: combines lane info, lidar and wheel telemetry.
+"""Decides what the car should do: combines lane info, camera obstacles, lidar
+and wheel telemetry.
 
-Lane changes come from the Left and Right buttons, not from an obstacle.
-CHANGE_LANE has two phases, both at the slow speed. Shift aims one lane
-width off the lane the car is leaving. Relock starts when the measured
-center jumps onto the new pair: the target goes back to 0 and the follower
-is told to drop its smoothed offset. Once the new lane stays centered, the
-car follows it and keeps the new lane index.
+Lane changes come from the Left and Right buttons, or from an orange
+obstacle in this lane (AUTO_AVOID). CHANGE_LANE has two phases, both at the
+slow speed. Shift aims one lane width off the lane the car is leaving.
+Relock starts when the measured center jumps onto the new pair: the target
+goes back to 0 and the follower is told to drop its smoothed offset. Once
+the new lane stays centered, the car follows it and keeps the new lane
+index.
+
+Avoiding: when the camera puts an obstacle in this lane closer than
+AVOID_DISTANCE_M, the planner picks the free neighbour (away from the side
+of the lane the obstacle sits on when both are free) and changes lanes.
+It remembers the lane it left and the odometer reading where the obstacle
+was; once the car has driven AVOID_RETURN_MARGIN_M past that point and the
+old lane is clear again, it changes back. If no neighbour is free the
+obstacle is treated like anything else ahead: SLOW, then STOP.
 
 The lane index also follows the camera: when both boundaries of the lane
 are seen, their colors say which lane it is (see lane_detector), and that
 overrides the count kept here.
 """
 
+import math
 import time
 
 import config
@@ -21,6 +32,8 @@ FOLLOW_LANE = "FOLLOW_LANE"
 SLOW = "SLOW"
 CHANGE_LANE = "CHANGE_LANE"
 STOP = "STOP"
+
+INF = float("inf")
 
 
 class Planner:
@@ -32,11 +45,21 @@ class Planner:
         self.left_available = False
         self.right_available = False
         self.relock = False            # follower should drop its smoothed offset
+        self.front = INF               # nearest thing ahead in this lane's path (lidar or camera)
+        self.avoiding = False          # left the home lane because of an obstacle
+        self.home_lane = None          # lane to return to while avoiding
+        self.ahead = {}                # lane_index -> (forward_m, lane_pos) of the nearest camera obstacle
         self._request = None
+        self._auto = False             # the pending request came from AUTO_AVOID
         self._phase_t0 = 0.0
         self._settle_since = None
         self._last_offset = None
         self._hold = False             # a lane change that did not finish: stay stopped
+        self._pass_odom = None         # odometer reading at which the obstacle is behind the car
+        self._return_since = None      # when the car first became eligible to return
+        self._centred_since = None     # how long the car has sat centred in the new lane
+        self._jump_frames = 0          # consecutive frames the centre has read as the new pair
+        self._odom = 0.0
 
     def start(self):
         self.state = FOLLOW_LANE
@@ -47,20 +70,36 @@ class Planner:
         self.relock = False
         self._last_offset = None
         self._settle_since = None
+        self.avoiding = False
+        self.home_lane = None
+        self._pass_odom = None
+        self._return_since = None
+        self._request = None
+        self._auto = False
 
     def request(self, direction):
         """Ask to change lanes. Ignored unless that side is available."""
         if direction in ("left", "right"):
             self._request = direction
+            self._auto = False
 
-    def update(self, lane, obstacles, telemetry):
-        """Return (state, target_speed, target_offset) for the controller."""
+    def update(self, lane, obstacles, telemetry, ahead=None):
+        """Return (state, target_speed, target_offset) for the controller.
+
+        ahead maps a lane index to (forward_m, lane_pos) for the nearest
+        camera obstacle in that lane (see modes._run_drive); None or {} means
+        the camera sees nothing.
+        """
         now = time.monotonic()
         self.relock = False
+        self.ahead = ahead or {}
+        self._odom = 0.5 * (float(telemetry.get("left_dist", 0.0))
+                            + float(telemetry.get("right_dist", 0.0)))
         if (lane is not None and lane.lane_confirmed
                 and self.state != CHANGE_LANE
                 and 0 <= lane.lane_index < config.LANE_COUNT):
             self.lane_index = lane.lane_index
+        self.front = min(obstacles.front, self._camera_front())
         self._set_available(lane, obstacles)
 
         if self._hold:
@@ -72,7 +111,7 @@ class Planner:
 
         # Safety first. A missing lane is handled by LaneFollower: it drives
         # straight through short gaps and stops after LANE_LOST_TIMEOUT_S.
-        if telemetry.get("estop") or obstacles.front < config.STOP_DISTANCE:
+        if telemetry.get("estop") or self.front < config.STOP_DISTANCE:
             self.state = STOP
             self.phase = None
             self.change_direction = None
@@ -84,17 +123,19 @@ class Planner:
             self.state = FOLLOW_LANE
 
         if self.state in (FOLLOW_LANE, SLOW):
+            self._consider_avoid(now)
+            self._consider_return(lane, now)
             self._consider_request(now)
             if self.state == CHANGE_LANE:
                 return self._changing(lane, obstacles, now)
 
         if self.state == FOLLOW_LANE:
-            if obstacles.front < config.SLOW_DISTANCE:
+            if self.front < config.SLOW_DISTANCE:
                 self.state = SLOW
             return self.state, config.CRUISE_SPEED, 0.0
 
         if self.state == SLOW:
-            if obstacles.front >= config.SLOW_DISTANCE:
+            if self.front >= config.SLOW_DISTANCE:
                 self.state = FOLLOW_LANE
             return self.state, config.SLOW_SPEED, 0.0
 
@@ -102,6 +143,96 @@ class Planner:
             return self._changing(lane, obstacles, now)
 
         return self.state, 0.0, 0.0
+
+    # ----- camera obstacles -----
+
+    def _path_lane(self):
+        """The lane the car is driving into: the destination during a change."""
+        if self.state == CHANGE_LANE and self.change_direction:
+            return self.lane_index + (-1 if self.change_direction == "left" else 1)
+        return self.lane_index
+
+    def _camera_front(self):
+        hit = self.ahead.get(self._path_lane())
+        return hit[0] if hit else INF
+
+    def _lane_clear(self, index):
+        """No camera obstacle close ahead in that lane."""
+        hit = self.ahead.get(index)
+        return hit is None or hit[0] > config.AVOID_LANE_BLOCKED_M
+
+    def _consider_avoid(self, now):
+        """An obstacle in this lane closer than AVOID_DISTANCE_M: pick a side."""
+        if not getattr(config, "AUTO_AVOID", False) or self._request is not None:
+            return
+        hit = self.ahead.get(self.lane_index)
+        if hit is None or hit[0] >= config.AVOID_DISTANCE_M:
+            return
+        forward, lane_pos = hit
+        sides = []
+        if self.left_available:
+            sides.append("left")
+        if self.right_available:
+            sides.append("right")
+        if not sides:
+            return                     # boxed in: SLOW / STOP handle it
+        if len(sides) == 2:
+            # Pass on the side the obstacle is not on. lane_pos is in lane
+            # widths from the left red line, so its fraction says which half
+            # of the lane the obstacle sits in.
+            frac = (lane_pos - math.floor(lane_pos)) if lane_pos is not None else 0.5
+            direction = "left" if frac >= 0.5 else "right"
+        else:
+            direction = sides[0]
+        if not self.avoiding:
+            self.home_lane = self.lane_index
+        self.avoiding = True
+        # Odometer reading at which the obstacle is beside/behind the car.
+        self._pass_odom = self._odom + forward + config.AVOID_RETURN_MARGIN_M
+        self._return_since = None
+        self._request = direction
+        self._auto = True
+
+    def _consider_return(self, lane, now):
+        """Past the obstacle and settled in the new lane: go back to the home
+        lane when it is clear."""
+        if not self.avoiding or self.home_lane is None or self._request is not None:
+            return
+        # Settled means centred with a small heading for AVOID_RETURN_DWELL_S
+        # without a break. Starting the second change while still crabbing
+        # from the first one overshoots the home lane.
+        centred = (lane is not None
+                   and abs(lane.offset) < config.AVOID_RETURN_CENTRED_M
+                   and abs(lane.heading) < config.AVOID_RETURN_HEADING)
+        if not centred:
+            self._centred_since = None
+            return
+        if self._centred_since is None:
+            self._centred_since = now
+        if now - self._centred_since < config.AVOID_RETURN_DWELL_S:
+            return
+        if not getattr(config, "AVOID_RETURN", True):
+            self.avoiding = False
+            return
+        if self.home_lane == self.lane_index:
+            self.avoiding = False      # already there (the camera re-labelled the lane)
+            return
+        if self._pass_odom is not None and self._odom < self._pass_odom:
+            return
+        if self._return_since is None:
+            self._return_since = now
+        elif now - self._return_since > config.AVOID_RETURN_TIMEOUT_S:
+            self.avoiding = False      # give up, keep this lane
+            self.home_lane = None
+            return
+        direction = "left" if self.home_lane < self.lane_index else "right"
+        available = self.left_available if direction == "left" else self.right_available
+        if not available or not self._lane_clear(self.home_lane):
+            return
+        self._request = direction
+        self._auto = True
+
+    # ----- lane changes -----
 
     def _set_available(self, lane, obstacles):
         self.left_available = False
@@ -113,37 +244,46 @@ class Planner:
         # their far line is in view. From the middle lane the reds are
         # outside the camera's field of view, so requiring them never offered
         # a change. Seeing the far line still counts when the lane is not
-        # confirmed (one line only).
+        # confirmed (one line only). A neighbour with a camera obstacle close
+        # ahead is not offered either.
         known = getattr(lane, "lane_confirmed", False)
         if (self.lane_index - 1 >= 0 and (known or lane.neighbor_left)
-                and obstacles.left > config.SIDE_CLEAR_DISTANCE):
+                and obstacles.left > config.SIDE_CLEAR_DISTANCE
+                and self._lane_clear(self.lane_index - 1)):
             self.left_available = True
         if (self.lane_index + 1 < config.LANE_COUNT and (known or lane.neighbor_right)
-                and obstacles.right > config.SIDE_CLEAR_DISTANCE):
+                and obstacles.right > config.SIDE_CLEAR_DISTANCE
+                and self._lane_clear(self.lane_index + 1)):
             self.right_available = True
 
     def _consider_request(self, now):
         direction = self._request
         if direction is None:
             return
+        auto = self._auto
         self._request = None
+        self._auto = False
         if direction == "left" and not self.left_available:
             return
         if direction == "right" and not self.right_available:
             return
+        if not auto:
+            # A button press overrides any avoidance plan.
+            self.avoiding = False
+            self.home_lane = None
         self.state = CHANGE_LANE
         self.change_direction = direction
         self.phase = "shift"
         self._phase_t0 = now
         self._settle_since = None
         self._last_offset = None
+        self._jump_frames = 0
         self.left_available = False
         self.right_available = False
 
-    @staticmethod
-    def _change_speed(obstacles):
+    def _change_speed(self, obstacles):
         """Speed during a lane change: near cruise, unless something is close ahead."""
-        if obstacles.front < config.SLOW_DISTANCE:
+        if self.front < config.SLOW_DISTANCE:
             return config.SLOW_SPEED
         return max(config.SLOW_SPEED, config.LANE_CHANGE_SPEED_FRAC * config.CRUISE_SPEED)
 
@@ -156,8 +296,17 @@ class Planner:
 
         if self.phase == "shift":
             if lane is not None and self._last_offset is not None:
-                jumped = abs(lane.offset - self._last_offset) > config.LANE_WIDTH_M * 0.5
+                # The measured centre jumps onto the new pair of lines. One
+                # frame is not enough: mid-change the fit sometimes flips for a
+                # single frame (run 2026-11-22 21:04) and relocking on that
+                # left the car between lanes. Need LANE_JUMP_FRAMES in a row.
+                if abs(lane.offset - self._last_offset) > config.LANE_WIDTH_M * 0.5:
+                    self._jump_frames += 1
+                else:
+                    self._jump_frames = 0
+                jumped = self._jump_frames >= getattr(config, "LANE_JUMP_FRAMES", 2)
                 if jumped:
+                    self._jump_frames = 0
                     self.phase = "settle"
                     self._phase_t0 = now
                     self._settle_since = None
@@ -167,9 +316,10 @@ class Planner:
             side = obstacles.left if direction == "left" else obstacles.right
             if side <= config.SIDE_CLEAR_DISTANCE:
                 return self._cancel(lane, obstacles)
-            if lane is not None:
+            if lane is not None and self._jump_frames == 0:
                 self._last_offset = lane.offset
-            ramp = min(1.0, (now - self._phase_t0) / max(config.LANE_CHANGE_RAMP_S, 1e-3))
+            ramp_s = config.LANE_CHANGE_RAMP_S / max(getattr(config, "MERGE_SHARPNESS", 1.0), 0.1)
+            ramp = min(1.0, (now - self._phase_t0) / max(ramp_s, 1e-3))
             return self.state, self._change_speed(obstacles), sign * config.LANE_WIDTH_M * ramp
 
         if (lane is not None
@@ -182,6 +332,11 @@ class Planner:
                 self.change_direction = None
                 self.phase = None
                 self._last_offset = None
+                if self.avoiding and self.lane_index == self.home_lane:
+                    self.avoiding = False      # merged back
+                    self.home_lane = None
+                self._return_since = None
+                self._centred_since = None
                 return self._resume(lane, obstacles)
         else:
             self._settle_since = None
@@ -195,7 +350,8 @@ class Planner:
         return self._resume(lane, obstacles)
 
     def _resume(self, lane, obstacles):
-        if obstacles.front < config.SLOW_DISTANCE:
+        self.front = min(obstacles.front, self._camera_front())
+        if self.front < config.SLOW_DISTANCE:
             self.state = SLOW
             speed = config.SLOW_SPEED
         else:

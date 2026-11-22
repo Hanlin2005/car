@@ -16,8 +16,10 @@ import config
 
 _lock = threading.Lock()
 _state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
-          "birdseye": None}
+          "birdseye": None, "obstacles": [], "obstacle_mask": None,
+          "obstacle_debug": {}}
 _birdseye_wanted = 0.0    # monotonic time the top-down view was last asked for
+_mask_wanted = 0.0        # monotonic time the obstacle mask preview was last asked for
 _started = False
 _reset_track = False
 _calibration_lock = threading.Lock()
@@ -97,6 +99,26 @@ def latest_birdseye():
         return _state["birdseye"]
 
 
+def latest_obstacles():
+    """(frame_time, obstacles nearest first) from the newest frame."""
+    with _lock:
+        return _state["time"], _state["obstacles"]
+
+
+def obstacle_debug():
+    """Why the last frame's blobs were kept or dropped (for /status)."""
+    with _lock:
+        return dict(_state["obstacle_debug"])
+
+
+def latest_obstacle_mask():
+    """The newest obstacle-mask preview JPEG, or None. Asking keeps it being drawn."""
+    global _mask_wanted
+    with _lock:
+        _mask_wanted = time.monotonic()
+        return _state["obstacle_mask"]
+
+
 def camera_ok():
     with _lock:
         return _state["jpeg"] is not None
@@ -106,12 +128,14 @@ def _loop():
     global _reset_track
     from camera import Camera
     from lane_detector import LaneDetector
+    from obstacle_detector import ObstacleDetector
     camera = Camera()
     if not camera.ok:
         return
     import cv2
     from birdseye import BirdsEye
     detector = LaneDetector()
+    obstacles = ObstacleDetector()
     birdseye = BirdsEye()
     previous_offset = 0
     while True:
@@ -131,7 +155,17 @@ def _loop():
             elif do_reset:
                 detector.reset_track()
             lane = detector.detect(frame, hue_offset=offset)
+            found = obstacles.detect(frame, detector, lane=lane, hue_offset=offset)
+            with _lock:
+                mask_watched = time.monotonic() - _mask_wanted < 2.0
+            mask_jpeg = None
+            if mask_watched:
+                m_ok, m_buf = cv2.imencode(".jpg", obstacles.preview(frame),
+                                           [int(cv2.IMWRITE_JPEG_QUALITY), 60])
+                mask_jpeg = m_buf.tobytes() if m_ok else None
             shown = detector.draw(frame) if config.SHOW_LANES else frame
+            if config.SHOW_OBSTACLES:
+                shown = obstacles.draw(shown)
             ok, buf = cv2.imencode(".jpg", shown, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
             top = None
             with _lock:
@@ -144,6 +178,9 @@ def _loop():
                 _state["id"] += 1
                 _state["time"] = time.monotonic()
                 _state["lane"] = lane
+                _state["obstacles"] = found
+                _state["obstacle_debug"] = obstacles.debug
+                _state["obstacle_mask"] = mask_jpeg
                 _state["frame"] = frame
                 if ok:
                     _state["jpeg"] = buf.tobytes()

@@ -51,6 +51,8 @@ _PAGE = r"""<!DOCTYPE html>
                   font-size: 13px; color: #9a947f; }
   .lanes3 .cell.here { background: #3d5a1e; color: #ece7da; font-weight: 600; }
   .lanes3 .cell.here.unsure { background: #4d4a1e; }
+  .lanes3 .cell.blocked { box-shadow: inset 0 0 0 2px #ff7a1a; }
+  .lanes3 .cell.blocked::after { content: " \25A0"; color: #ff7a1a; }
   #lane-text { color: #c8c2b2; font-size: 14px; min-width: 7em; }
   details { margin: 12px 0 0; }
   summary { cursor: pointer; color: #c8c2b2; font-weight: 600; font-size: 15px; }
@@ -107,6 +109,17 @@ _PAGE = r"""<!DOCTYPE html>
     <span id="lane-text">No lane</span>
   </div>
 
+  <div class="lanebar">
+    <span class="title">Obstacle</span>
+    <span id="obstacle-text">None seen</span>
+  </div>
+
+  <details id="obstacle-panel">
+    <summary>Obstacle mask (orange segmentation)</summary>
+    <img id="obstacle-mask" class="birdseye" alt="Camera view with only the orange pixels lit">
+    <p class="hint">Lit pixels are what counts as orange. Boxes are blobs that passed the shape checks. Adjust OBSTACLE_HSV_RANGES in config.py until the obstacle is lit and the red tape is not.</p>
+  </details>
+
   <details id="birdseye-panel">
     <summary>Top-down view</summary>
     <img id="birdseye" class="birdseye" alt="Top-down view of the floor ahead">
@@ -162,6 +175,11 @@ _PAGE = r"""<!DOCTYPE html>
     <span id="vision-gain-label">1.0×</span>
   </label>
   <p class="note">1.0 is normal strength. Lower if it zigzags; raise only if it under-steers. Off drives straight and ignores the lane lines.</p>
+  <label class="speed">Merge
+    <input id="merge" type="range" min="0.5" max="2.0" step="0.1" value="1.0">
+    <span id="merge-label">1.0×</span>
+  </label>
+  <p class="note">How sharply the car changes lanes (buttons and obstacle avoidance). 1.0 is the tuned value; 2.0 crosses about twice as fast.</p>
 
   <div id="lanes" class="hidden">
     <h2>Change lane</h2>
@@ -262,6 +280,8 @@ const breakLink = document.getElementById("break-link");
 const vision = document.getElementById("vision");
 const visionLabel = document.getElementById("vision-label");
 const visionGain = document.getElementById("vision-gain");
+const merge = document.getElementById("merge");
+const mergeLabel = document.getElementById("merge-label");
 const visionGainLabel = document.getElementById("vision-gain-label");
 const rear1 = document.getElementById("rear1");
 const rear2 = document.getElementById("rear2");
@@ -348,6 +368,7 @@ function apply(data) {
   document.getElementById("lanes").classList.toggle("hidden", running !== "drive");
   showLanes(data);
   showCurrentLane(data.lane);
+  showObstacle(data.obstacle);
   runBtn.disabled = running !== null;
   haltBtn.disabled = running === null;
   stateEl.classList.toggle("bad", data.result && data.result.startsWith("error"));
@@ -463,7 +484,12 @@ function postSpeed() {
   showSpeed();
   post("/speed", {speed: Number(speed.value)}).catch(() => {});
 }
+let speedDragging = false;
+speed.addEventListener("pointerdown", () => { speedDragging = true; });
+speed.addEventListener("pointerup", () => { speedDragging = false; });
+speed.addEventListener("pointercancel", () => { speedDragging = false; });
 speed.addEventListener("input", postSpeed);
+speed.addEventListener("change", () => { speedDragging = false; postSpeed(); });
 
 function showSensors(data) {
   const tof = typeof data.tof_m === "number" && data.tof_m >= 0
@@ -484,6 +510,36 @@ correction.addEventListener("input", () => {
   showCorrection();
 });
 
+const obstacleText = document.getElementById("obstacle-text");
+const obstaclePanel = document.getElementById("obstacle-panel");
+const obstacleImg = document.getElementById("obstacle-mask");
+function showObstacleMask() {
+  if (obstaclePanel.open) obstacleImg.src = "/obstacles.mjpg";
+  else obstacleImg.removeAttribute("src");
+}
+obstaclePanel.open = localStorage.getItem("obstacleMask") === "1";
+showObstacleMask();
+obstaclePanel.addEventListener("toggle", () => {
+  localStorage.setItem("obstacleMask", obstaclePanel.open ? "1" : "0");
+  showObstacleMask();
+});
+function showObstacle(o) {
+  const blocked = o && typeof o.lane === "number" ? o.lane : null;
+  laneCells.forEach((cell) => {
+    cell.classList.toggle("blocked", Number(cell.dataset.lane) === blocked);
+  });
+  if (!o) { obstacleText.textContent = "None seen"; return; }
+  let txt = (o.count > 1 ? o.count + " seen, nearest " : "");
+  if (o.forward_m === null) txt += "distance unknown";
+  else {
+    const side = o.lateral_m < -0.02 ? " left" : o.lateral_m > 0.02 ? " right" : "";
+    txt += o.forward_m.toFixed(2) + " m ahead, " + Math.abs(o.lateral_m * 100).toFixed(0) + " cm" + side;
+  }
+  const names = ["left lane (1)", "middle lane (2)", "right lane (3)"];
+  if (blocked !== null) txt += " · in the " + names[blocked];
+  else if (o.forward_m !== null) txt += " · lane unknown";
+  obstacleText.textContent = txt;
+}
 const birdseyePanel = document.getElementById("birdseye-panel");
 const birdseyeImg = document.getElementById("birdseye");
 function showBirdseye() {
@@ -585,6 +641,21 @@ function postVision() {
 }
 vision.addEventListener("change", postVision);
 visionGain.addEventListener("input", postVision);
+
+function showMerge() {
+  mergeLabel.textContent = Number(merge.value).toFixed(1) + "×";
+}
+showMerge();
+let mergeDragging = false;
+function postMerge() {
+  showMerge();
+  post("/merge", {sharpness: Number(merge.value)}).catch(() => {});
+}
+merge.addEventListener("pointerdown", () => { mergeDragging = true; });
+merge.addEventListener("pointerup", () => { mergeDragging = false; });
+merge.addEventListener("pointercancel", () => { mergeDragging = false; });
+merge.addEventListener("input", postMerge);
+merge.addEventListener("change", () => { mergeDragging = false; postMerge(); });
 
 function showHue(settings) {
   savedHue = settings;
@@ -783,8 +854,18 @@ async function refresh() {
       showVision();
       visionSynced = true;
     }
-    if (typeof data.speed === "number" && Math.abs(data.speed - Number(speed.value)) > 0.001) {
-      postSpeed();
+    // The server owns the merge sharpness, like the speed.
+    if (typeof data.merge_sharpness === "number" && !mergeDragging &&
+        Math.abs(data.merge_sharpness - Number(merge.value)) > 0.001) {
+      merge.value = String(data.merge_sharpness);
+      showMerge();
+    }
+    // The server owns the speed: another page (or device) may have moved it.
+    if (typeof data.speed === "number" && !speedDragging &&
+        Math.abs(data.speed - Number(speed.value)) > 0.001) {
+      speed.value = String(data.speed);
+      localStorage.setItem("speed", speed.value);
+      showSpeed();
     }
     if (running === "light_test" && data.lamps &&
         (data.lamps.rear1 !== rear1.checked || data.lamps.rear2 !== rear2.checked ||
@@ -883,8 +964,8 @@ def _apply(left, right):
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         path = self.path.split("?", 1)[0]
-        if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/mode", "/run",
-                    "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/lamps",
+        if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/obstacles.mjpg", "/raw.jpg", "/mode", "/run",
+                    "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/merge", "/merge-test", "/lamps",
                     "/all-lights", "/lane-change"):
             return
         super().log_message(fmt, *args)
@@ -920,6 +1001,17 @@ class _Handler(BaseHTTPRequestHandler):
                 self._stream(lambda: vision.latest()[3])
             elif url.path == "/birdseye.mjpg":
                 self._stream(vision.latest_birdseye)
+            elif url.path == "/obstacles.mjpg":
+                self._stream(vision.latest_obstacle_mask)
+            elif url.path == "/raw.jpg":
+                # The camera frame with no overlay, for color tuning.
+                _fid, frame = vision.latest_frame()
+                if frame is None:
+                    self._json(503, {"error": "No camera frame yet."})
+                    return
+                import cv2
+                ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                self._send(200, buf.tobytes(), "image/jpeg")
             else:
                 self._send(404, "Not found\n", "text/plain; charset=utf-8")
         except (BrokenPipeError, ConnectionResetError):
@@ -962,6 +1054,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._speed_control()
             elif path == "/vision":
                 self._vision()
+            elif path == "/merge":
+                self._merge()
+            elif path == "/merge-test":
+                body = self._body()
+                self._json(200, {"merge_test": modes.set_merge_test_options(
+                    body.get("direction"), body.get("out_and_back"))})
             elif path == "/hue-calibration":
                 self._hue_calibration()
             elif path == "/speed":
@@ -1054,6 +1152,17 @@ class _Handler(BaseHTTPRequestHandler):
         config.VISION_GAIN = max(0.0, min(1.5, gain))
         self._json(200, {"vision": config.VISION_CONTROL, "vision_gain": config.VISION_GAIN})
 
+    def _merge(self):
+        try:
+            value = float(self._body().get("sharpness"))
+            if value != value or value in (float("inf"), float("-inf")):
+                raise ValueError("sharpness must be a number")
+        except (TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        config.MERGE_SHARPNESS = max(0.5, min(2.0, value))
+        self._json(200, {"merge_sharpness": config.MERGE_SHARPNESS})
+
     def _speed(self):
         try:
             speed = float(self._body().get("speed"))
@@ -1141,12 +1250,16 @@ class _Handler(BaseHTTPRequestHandler):
             "vision": bool(config.VISION_CONTROL),
             "vision_gain": float(config.VISION_GAIN),
             "speed": float(config.CRUISE_SPEED),
+            "merge_sharpness": float(config.MERGE_SHARPNESS),
+            "merge_test": modes.merge_test_options(),
             "lamps": hardware.lamp_state(),
         })
         lane_left, lane_right = modes.lane_availability()
         out["lane_left"] = lane_left
         out["lane_right"] = lane_right
         out["lane"] = _current_lane()
+        out["obstacle"] = _current_obstacle()
+        out["obstacle_debug"] = vision.obstacle_debug()
         if since is not None:
             lines, next_id = modes.log.since(since)
             out["log"] = [line for _, line in lines]
@@ -1172,6 +1285,22 @@ class _Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
             else:
                 time.sleep(0.03)
+
+
+def _current_obstacle():
+    """The nearest orange obstacle the camera sees, for the page. None if none."""
+    frame_time, obstacles = vision.latest_obstacles()
+    if not obstacles or time.monotonic() - frame_time > 1.0:
+        return None
+    o = obstacles[0]
+    return {
+        "count": len(obstacles),
+        "forward_m": None if o.forward_m is None else round(float(o.forward_m), 2),
+        "lateral_m": None if o.lateral_m is None else round(float(o.lateral_m), 2),
+        "box": [int(o.x), int(o.y), int(o.w), int(o.h)],
+        "lane": o.lane_index,
+        "lane_pos": None if o.lane_pos is None else round(float(o.lane_pos), 2),
+    }
 
 
 def _current_lane():
