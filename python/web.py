@@ -34,6 +34,15 @@ _PAGE = r"""<!DOCTYPE html>
   h1 { font-size: 20px; font-weight: 600; margin: 0 0 12px; }
   h2 { font-size: 15px; font-weight: 600; margin: 18px 0 8px; color: #c8c2b2; }
   .view { position: relative; background: #000; }
+  .lanebtn { position: absolute; top: 50%; transform: translateY(-50%); height: 96px; width: 58px;
+             padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+             gap: 4px; font-size: 22px; line-height: 1; background: rgba(38, 41, 30, 0.82);
+             border: 2px solid #e0b03a; color: #ece7da; border-radius: 10px; }
+  .lanebtn span { font-size: 12px; font-weight: 600; }
+  .lanebtn.left { left: 6px; }
+  .lanebtn.right { right: 6px; }
+  .lanebtn:disabled { opacity: 0.35; border-color: #777; }
+  .lanebtn.busy { border-color: #5bd1ff; }
   .view img { display: block; width: 100%; aspect-ratio: 4 / 3;
               object-fit: contain; background: #000; }
   .novideo { position: absolute; inset: 0; display: flex; align-items: center;
@@ -97,6 +106,8 @@ _PAGE = r"""<!DOCTYPE html>
   <div class="view">
     <img id="video" src="/stream.mjpg" alt="Camera">
     <p id="novideo" class="novideo">No camera frame yet. Check the camera ribbon cable on the Media Carrier.</p>
+    <button type="button" id="lane-left" class="lanebtn left hidden" disabled title="Merge left">&#9664;<span>Left</span></button>
+    <button type="button" id="lane-right" class="lanebtn right hidden" disabled title="Merge right"><span>Right</span>&#9654;</button>
   </div>
   <div class="lanebar">
     <span class="title">Lane</span>
@@ -182,12 +193,7 @@ _PAGE = r"""<!DOCTYPE html>
   <p class="note">How sharply the car changes lanes (buttons and obstacle avoidance). 1.0 is the tuned value; 2.0 crosses about twice as fast.</p>
 
   <div id="lanes" class="hidden">
-    <h2>Change lane</h2>
-    <div class="runbar">
-      <button type="button" id="lane-left" disabled>Left: not available</button>
-      <button type="button" id="lane-right" disabled>Right: not available</button>
-    </div>
-    <p class="note">Available means that lane is in view, that side is clear, and the car is not already at that edge. The car stays in the new lane.</p>
+    <p class="note">Merge with the Left / Right buttons on the video. A greyed button means that lane is not in view, not clear, or the car is already at that edge. Each change prints its time, heading, overshoot and a verdict below.</p>
   </div>
 
   <div id="lamps" class="hidden">
@@ -710,12 +716,17 @@ function showCurrentLane(lane) {
     (lane.confirmed ? "" : " (unsure)") + where + " · " + seen;
 }
 function showLanes(data) {
-  const left = running === "drive" && !!data.lane_left;
-  const right = running === "drive" && !!data.lane_right;
+  const driving = running === "drive";
+  const left = driving && !!data.lane_left;
+  const right = driving && !!data.lane_right;
+  laneLeft.classList.toggle("hidden", !driving);
+  laneRight.classList.toggle("hidden", !driving);
   laneLeft.disabled = !left;
   laneRight.disabled = !right;
-  laneLeft.textContent = left ? "Left: available" : "Left: not available";
-  laneRight.textContent = right ? "Right: available" : "Right: not available";
+  // While a change is under way both are unavailable; show which way it is going.
+  const changing = driving && data.detail && data.detail.indexOf("CHANGE_LANE") >= 0;
+  laneLeft.classList.toggle("busy", !!changing && data.detail.indexOf(" left ") >= 0);
+  laneRight.classList.toggle("busy", !!changing && data.detail.indexOf(" right ") >= 0);
 }
 function changeLane(direction) {
   const button = direction === "left" ? laneLeft : laneRight;
