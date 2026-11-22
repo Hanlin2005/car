@@ -169,6 +169,9 @@ LANE_MIN_BAND_PIXELS = 4
 LANE_DEFAULT_WIDTH_FRAC = 0.8   # lane width guess (fraction of image width) before both lines seen
 LANE_MIN_WIDTH_FRAC = 0.4       # narrower than this = bad detection, don't learn it (a real lane is ~0.7-0.9 here)
 LANE_HORIZON_FRAC = 0.4      # horizon row guess (fraction of image height); learned once both lines are seen
+LANE_HORIZON_MIN_FRAC = 0.28 # only learn a horizon inside this band of the image height. A wrong
+LANE_HORIZON_MAX_FRAC = 0.52 # pair mid lane-change once taught row 52 of 240 (true ~105) and the
+                             # floor fit then rejected the real pair until the next Run (2026-11-22).
 CAMERA_HFOV_DEG = 62         # camera horizontal field of view (TODO: set from the CSI camera's spec; 62 was the C920)
 SHOW_LANES = True            # draw the detected lines on the camera video
 

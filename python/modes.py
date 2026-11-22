@@ -264,6 +264,14 @@ def _run_mode(name, stop_event):
         result = "error (see log)"
     finally:
         car_link.stop()
+        try:
+            # Forget the learned lane width, horizon and tracked pair: the
+            # idle view relocks on what is in front of the car now instead
+            # of showing whatever a run taught it last.
+            import vision
+            vision.reset_lane_track()
+        except Exception:
+            pass
         with _lock:
             if _running == name and _stop_event is stop_event:
                 _running = None

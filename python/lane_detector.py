@@ -202,8 +202,14 @@ class LaneDetector:
         # comes from the vanishing point, and offset from the bottom row.
         if left and right and abs(left.slope - right.slope) > 0.05:
             y_vp = (right.intercept - left.intercept) / (left.slope - right.slope)
-            if -h < y_vp < roi_top:
-                # Remember the horizon row for frames with only one line.
+            lo_h = getattr(config, "LANE_HORIZON_MIN_FRAC", 0.0) * h
+            hi_h = min(roi_top, getattr(config, "LANE_HORIZON_MAX_FRAC", 1.0) * h)
+            # Remember the horizon row for frames with only one line, but
+            # only from a pair the floor fit accepted and a row where the
+            # floor's horizon can actually be. Two unrelated lines (mid lane
+            # change) meet anywhere, and a wrong horizon breaks the floor fit
+            # for every frame after it.
+            if confirmed and lo_h < y_vp < hi_h:
                 self._horizon = y_vp if self._horizon is None else \
                     0.9 * self._horizon + 0.1 * y_vp
         y_vp = self._horizon if self._horizon is not None else config.LANE_HORIZON_FRAC * h
