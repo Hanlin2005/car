@@ -36,12 +36,7 @@ def _pure_pursuit_omega(offset, heading, target_offset, speed, gain=None):
     dead = getattr(config, "PURE_PURSUIT_DEADZONE_M", 0.0)
     if abs(err) < dead:
         err = 0.0
-    # Lookahead grows with speed so the response stays as smooth at 0.5 m/s
-    # as at 0.3 (see config). Equal to PURE_PURSUIT_LOOKAHEAD_M at the
-    # reference speed, so the tuned behaviour there is unchanged.
-    ld = config.PURE_PURSUIT_LOOKAHEAD_M + getattr(config, "PURE_PURSUIT_LOOKAHEAD_PER_MPS", 0.0) * (
-        abs(speed) - getattr(config, "PURE_PURSUIT_LOOKAHEAD_REF_MPS", 0.30))
-    ld = max(getattr(config, "PURE_PURSUIT_LOOKAHEAD_MIN_M", 0.30), ld)
+    ld = config.PURE_PURSUIT_LOOKAHEAD_M
     cos_h = math.cos(heading)
     sin_h = math.sin(heading)
     # Path point (target is already removed via err) at (0, ld) in path frame
