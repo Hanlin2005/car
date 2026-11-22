@@ -435,7 +435,7 @@ def _run_drive(stop_event, script=None):
         if planner.avoiding:
             changing += f" avoiding (home lane {planner.home_lane})"
         detail = (f"lane {planner.lane_index} | {state}{changing} | {seen} | "
-                  f"{pose_txt} | turn {follower.omega:+.2f} | "
+                  f"{pose_txt} | turn {follower.omega:+.2f} trim {follower.trim * 100:+.1f} | "
                   f"rejected {follower.rejected} | "
                   f"L {left:.2f} R {right:.2f} m/s | front {front}")
         if now - last_print > 0.5:

@@ -38,6 +38,12 @@ MAX_OMEGA = 0.8              # rad/s, hardest turn allowed. Was 1.2: at 0.2 m/s 
 MAX_OMEGA_RATE = 6.0         # rad/s per second, how fast the turn rate can change
 TURN_SLOWDOWN = 0.40         # at the hardest turn, drive this fraction slower (was 0.70; keeps the inner wheel rolling)
 PURE_PURSUIT_DEADZONE_M = 0.02  # ignore cross-track smaller than this (reduces fidgeting)
+# Integral trim: a residual offset that pure pursuit (proportional, with the
+# dead zone above) never quite removes, typically 2-4 cm after a merge because
+# the caster is cocked the other way, is integrated into a target shift.
+TRIM_KI = 0.5                # target shift per second per unit of offset error (3 cm error -> 3 cm shift in ~2 s)
+TRIM_MAX_M = 0.05            # most the trim may shift the target (controller units, 1 lane = LANE_WIDTH_M)
+TRIM_BAND_M = 0.10           # only integrate when the error is smaller than this (not mid lane-change)
 # Heading-rate damping: steer against the car's heading CHANGING, not just
 # its error. The caster sticks and then lets go, swinging the nose 30 deg in
 # half a second; this counters the swing as it starts. 0 = off.
@@ -185,8 +191,19 @@ SHOW_LANES = True            # draw the detected lines on the camera video
 # the V floor is what keeps the tape out. The shape filters below are the
 # second line of defence: tape is a long thin diagonal, the print is compact.
 # Check the "Obstacle mask" preview on the web page if the tape lights up.
-OBSTACLE_HSV_RANGES = [((0, 60, 190), (22, 255, 255)),
-                       ((165, 60, 190), (179, 255, 255))]
+# Re-measured 2026-11-22 under the evening lights: the box is no longer
+# overexposed and reads H 2-5, S 73-87, V 118-166; the red tape H 1-5,
+# S 65-79, V 130-140. Colour cannot tell them apart any more, so the V
+# floor is down to 110 (catches the box, and the tape) and the tape is
+# removed by geometry instead: obstacle_detector blanks a corridor along
+# every red line the lane detector fitted (OBSTACLE_TAPE_ERASE_PX) before
+# looking for blobs, and a blob narrower than OBSTACLE_MIN_WIDTH_PX is
+# never an obstacle.
+OBSTACLE_HSV_RANGES = [((0, 55, 110), (22, 255, 255)),
+                       ((165, 55, 110), (179, 255, 255))]
+OBSTACLE_TAPE_ERASE_PX = 14  # half-width of the corridor blanked along each fitted red line (bottom row;
+                             # it narrows toward the horizon with the lane width)
+OBSTACLE_MIN_WIDTH_PX = 10   # blobs thinner than this are tape or noise, not a printed obstacle
 OBSTACLE_ROI_TOP = 0.30      # ignore the top 30% of the image (tall objects still reach below it)
 OBSTACLE_MIN_AREA_FRAC = 0.002   # blobs smaller than 0.2% of the frame are noise
 OBSTACLE_MAX_ASPECT = 2.5    # wider than 2.5x its height = a streak on the floor, not an object

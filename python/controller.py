@@ -69,6 +69,8 @@ class LaneFollower:
         self._offset = None
         self._heading = None
         self._seen_odom = None     # odometer reading at the last accepted camera frame
+        self.trim = 0.0            # integral trim applied to the target offset (see TRIM_KI)
+        self._last_target = None
         # Filtered rate of change of the fused heading, for damping.
         self._prev_theta = None
         self._theta_rate = 0.0
@@ -96,6 +98,11 @@ class LaneFollower:
             self._rejects = 0
             self._offset = None
             self._heading = None
+            self.trim = 0.0
+        # A new lane-change target: start the trim over.
+        if self._last_target is not None and abs(target_offset - self._last_target) > 0.05:
+            self.trim = 0.0
+        self._last_target = target_offset
 
         if telemetry is not None:
             if self.pose.locked:
@@ -159,8 +166,18 @@ class LaneFollower:
 
         # Follow x = target_offset using the fused pose (encoders bridge camera gaps).
         self.lane_lost = cam_age > config.LANE_LOST_TIMEOUT_S
+        # Integral trim: a small error that persists shifts the target the
+        # other way until the car actually sits on it. Only inside TRIM_BAND_M
+        # (not while crossing lanes) and only on a fresh camera frame, so
+        # odometry-only stretches do not wind it up.
+        ki = getattr(config, "TRIM_KI", 0.0)
+        if ki > 0 and lane is not None:
+            err = self.pose.x - target_offset
+            if abs(err) < getattr(config, "TRIM_BAND_M", 0.10):
+                lim = getattr(config, "TRIM_MAX_M", 0.05)
+                self.trim = _clamp(self.trim + ki * err * dt, lim)
         target_omega = _pure_pursuit_omega(
-            self.pose.x, self.pose.theta, target_offset, speed,
+            self.pose.x, self.pose.theta, target_offset - self.trim, speed,
             gain=config.VISION_GAIN * gain_scale)
         # Damping: oppose the heading's rate of change. theta + is nose right;
         # omega + turns left (theta down). A swing to the right (rate > 0)
