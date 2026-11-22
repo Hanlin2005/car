@@ -160,6 +160,11 @@ LANE_REF_BEHIND_CAMERA_M = 0.0  # judge the lane at this point behind the camera
 LANE_ROI_TOP = 0.55          # ignore the top 55% of the image (above the road; the floor's horizon is ~52%)
 LANE_BANDS = 8               # row bands used to fit each line
 LANE_MIN_PIXELS = 60         # fewer matching pixels than this = line not seen
+LANE_LINK_MAX_SLOPE_SWING = 0.5  # px of x per px of y (~27 deg). A band point that would bend a
+                             # track's direction by more than this starts a new track instead.
+                             # Stops a leaning near tape being stitched to the far tape (2026-11-22).
+LANE_LINK_MAX_BAND_SKIP = 2  # a track that has missed this many bands is finished; points above
+                             # it start a new track rather than extending it across the gap
 LANE_MIN_BAND_PIXELS = 4
 LANE_DEFAULT_WIDTH_FRAC = 0.8   # lane width guess (fraction of image width) before both lines seen
 LANE_MIN_WIDTH_FRAC = 0.4       # narrower than this = bad detection, don't learn it (a real lane is ~0.7-0.9 here)

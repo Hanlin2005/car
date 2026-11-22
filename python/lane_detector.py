@@ -389,27 +389,65 @@ class LaneDetector:
         known = self._lane_px if self._lane_px is not None else 0.45 * width
         # Split two tapes, but keep one tape's pixels in a single cluster.
         # Link a tape to itself in the next row band, not across to the next lane.
-        split_gap = max(12.0, 0.22 * known)
-        link_gap = max(28.0, 0.55 * known)
+        # Both gaps are set by the lane width AT THAT ROW: tapes converge
+        # toward the horizon, so a gap sized for the bottom row (where the
+        # lane is ~known px wide) swallows two tapes near the top, where
+        # they are a quarter of that apart. (2026-11-22: this is what made
+        # the near tape's fit lean toward the far tape during lane changes.)
+        h = roi_top + rows
+        y_bot = h - 1
+        horizon = self._horizon if self._horizon is not None else config.LANE_HORIZON_FRAC * h
+        span = max(1.0, y_bot - horizon)
+
+        def width_at(y):
+            return known * max(0.12, (y - horizon) / span)
+
         band_points = []
+        band_gap = []
         for i in range(bands):
             y0 = rows * i // bands
             y1 = rows * (i + 1) // bands
             cols = np.nonzero(mask[y0:y1])[1]
             y = roi_top + (y0 + y1) / 2.0
+            split_gap = max(6.0, 0.22 * width_at(y))
             band_points.append(self._cluster_medians(cols, y, split_gap))
+            band_gap.append(max(10.0, 0.35 * width_at(y)))
 
         # Bottom band first, so each tape is anchored where the car is.
+        # A point joins the track whose PREDICTED x at this row (its last
+        # point carried on at its own slope) is nearest, so a tape that
+        # leans across the image links to itself rather than to the next
+        # tape over. A point that would bend the track more than
+        # LANE_LINK_MAX_SLOPE_SWING, or sits more than LANE_LINK_MAX_BAND_SKIP
+        # bands above its last point, starts a new track instead: real tape
+        # is straight and continuous, a stitch between two tapes is neither.
+        band_h = max(1.0, rows / float(bands))
+        max_swing = getattr(config, "LANE_LINK_MAX_SLOPE_SWING", 0.5)
+        max_skip = getattr(config, "LANE_LINK_MAX_BAND_SKIP", 2)
         tracks = []
-        for points in reversed(band_points):
+        for points, link_gap in zip(reversed(band_points), reversed(band_gap)):
             fresh = []
             for y, x in points:
                 best = None
                 best_d = link_gap
                 for track in tracks:
-                    dist = abs(x - track[-1][1])
-                    if dist < best_d:
-                        best, best_d = track, dist
+                    y_last, x_last = track[-1]
+                    if (y_last - y) > (max_skip + 0.5) * band_h:
+                        continue                       # track ended lower down
+                    slope = None
+                    if len(track) >= 2:
+                        y_prev, x_prev = track[-2]
+                        if y_last != y_prev:
+                            slope = (x_last - x_prev) / (y_last - y_prev)
+                    predicted = x_last if slope is None else x_last + slope * (y - y_last)
+                    dist = abs(x - predicted)
+                    if dist >= best_d:
+                        continue
+                    if slope is not None and y != y_last:
+                        new_slope = (x - x_last) / (y - y_last)
+                        if abs(new_slope - slope) > max_swing:
+                            continue                   # would bend the line: another tape
+                    best, best_d = track, dist
                 if best is None:
                     fresh.append([(y, x)])
                 else:
