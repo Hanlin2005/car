@@ -126,10 +126,16 @@ class LaneFollower:
                 self._heading = heading
                 both = lane.left_lane_exists and lane.right_lane_exists
                 blend = config.ODOM_CAMERA_BLEND if both else 0.5 * config.ODOM_CAMERA_BLEND
+                # One line only, and the car is sitting on it (mid lane change):
+                # the line runs under the camera and its slope is not a heading.
+                # Take the offset, keep the odometry heading.
+                on_line = (not both and abs(abs(lane.offset) - config.LANE_WIDTH_M / 2)
+                           < getattr(config, "SINGLE_LINE_HEADING_BAND_M", 0.0))
+                heading_blend = 0.0 if on_line else None
                 if not self.pose.locked:
-                    self.pose.lock(lane.offset, heading)
+                    self.pose.lock(lane.offset, 0.0 if on_line else heading)
                 else:
-                    self.pose.correct(lane.offset, heading, blend)
+                    self.pose.correct(lane.offset, heading, blend, heading_blend=heading_blend)
             self._last_seen = now
             self.lane_lost = False
             if telemetry is not None:

@@ -64,9 +64,11 @@ class LanePose:
         self.theta = float(heading)
         self.locked = True
 
-    def correct(self, offset, heading, blend):
-        """Pull pose toward the camera. blend 1 = trust camera fully, 0 = ignore it."""
+    def correct(self, offset, heading, blend, heading_blend=None):
+        """Pull pose toward the camera. blend 1 = trust camera fully, 0 = ignore it.
+        heading_blend overrides blend for theta (0 keeps the odometry heading)."""
         blend = max(0.0, min(1.0, float(blend)))
+        hb = blend if heading_blend is None else max(0.0, min(1.0, float(heading_blend)))
         self.x = (1.0 - blend) * self.x + blend * float(offset)
-        self.theta = (1.0 - blend) * self.theta + blend * float(heading)
+        self.theta = (1.0 - hb) * self.theta + hb * float(heading)
         self.locked = True

@@ -47,6 +47,11 @@ HEADING_RATE_FILTER = 0.4    # 0-1, how much each new heading-rate sample counts
 ODOM_CAMERA_BLEND = 0.6      # was 0.25. The caster yaws the car without the encoders seeing it,
                              # so the camera has to carry more of the heading estimate.
 LANE_MAX_HEADING = 0.5       # rad (~30 deg). Larger headings are clamped, not discarded
+SINGLE_LINE_HEADING_BAND_M = 0.08  # one boundary seen and the car within this of sitting on it
+                             # (|offset| ~ half a lane): the line runs under the camera and its
+                             # slope is not a usable heading. Keep the offset, hold heading from
+                             # odometry. Merge-left used to stall on the yellow line for ~3 s with a
+                             # phantom 0.4 rad heading from exactly this (run 2026-11-22 21:28).
 LANE_JUMP_M = 0.08           # offset jumping more than this in one frame is ignored...
 LANE_JUMP_CONFIRM = 4        # ...unless it shows up this many frames in a row
 LANE_LOST_TIMEOUT_S = 0.5    # camera gone this long -> UI "LANE_LOST" (still may roll on odom)
@@ -197,6 +202,13 @@ AVOID_RETURN_TIMEOUT_S = 6.0 # could not merge back within this long after passi
 AVOID_RETURN_DWELL_S = 1.0   # stay centred in the new lane at least this long before merging back
 AVOID_RETURN_CENTRED_M = 0.04    # centred: offset smaller than this ...
 AVOID_RETURN_HEADING = 0.10  # ... and heading smaller than this (rad) for the whole dwell
+LANE_CHANGE_PATH = True      # follow a planned S-curve (lanepath.py) instead of sliding the target
+                             # over LANE_CHANGE_RAMP_S. The curve is laid along the odometer when the
+                             # change starts and re-planned once when the camera locks the new lane.
+LANE_CHANGE_LENGTH_M = 0.80  # track length of the S-curve at Merge 1.0x (odometer metres). Merge 2.0x
+                             # halves it. With the path on, the Merge slider only sets this length.
+PLAN_SHOW = True             # draw the followed path and the lookahead point on the video and top-down view
+PLAN_RANGE_M = 1.0           # how far ahead the path is drawn (true metres)
 MERGE_SHARPNESS = 1.0        # how hard a lane change steers. The page's Merge slider sets this.
                              # During CHANGE_LANE it multiplies the pure-pursuit gain and divides
                              # LANE_CHANGE_RAMP_S, so 2.0 crosses about twice as fast, 0.5 half.

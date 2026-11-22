@@ -26,6 +26,7 @@ import math
 import time
 
 import config
+import lanepath
 
 IDLE = "IDLE"
 FOLLOW_LANE = "FOLLOW_LANE"
@@ -60,6 +61,8 @@ class Planner:
         self._centred_since = None     # how long the car has sat centred in the new lane
         self._jump_frames = 0          # consecutive frames the centre has read as the new pair
         self._odom = 0.0
+        self.path = None               # lanepath.LanePath during a lane change (LANE_CHANGE_PATH)
+        self._lane = None              # this frame's LaneInfo
 
     def start(self):
         self.state = FOLLOW_LANE
@@ -76,6 +79,7 @@ class Planner:
         self._return_since = None
         self._request = None
         self._auto = False
+        self.path = None
 
     def request(self, direction):
         """Ask to change lanes. Ignored unless that side is available."""
@@ -93,6 +97,7 @@ class Planner:
         now = time.monotonic()
         self.relock = False
         self.ahead = ahead or {}
+        self._lane = lane
         self._odom = 0.5 * (float(telemetry.get("left_dist", 0.0))
                             + float(telemetry.get("right_dist", 0.0)))
         if (lane is not None and lane.lane_confirmed
@@ -278,6 +283,15 @@ class Planner:
         self._settle_since = None
         self._last_offset = None
         self._jump_frames = 0
+        self.path = None
+        if getattr(config, "LANE_CHANGE_PATH", False):
+            # Plan the S-curve now: from where the car is in this lane to the
+            # centre of the next one, LANE_CHANGE_LENGTH_M of track long (the
+            # Merge slider shortens it).
+            sign = -1.0 if direction == "left" else 1.0
+            length = config.LANE_CHANGE_LENGTH_M / max(getattr(config, "MERGE_SHARPNESS", 1.0), 0.1)
+            x0 = self._lane.offset if self._lane is not None else 0.0
+            self.path = lanepath.LanePath(self._odom, x0, sign * config.LANE_WIDTH_M, length)
         self.left_available = False
         self.right_available = False
 
@@ -312,12 +326,18 @@ class Planner:
                     self._settle_since = None
                     self.relock = True
                     self._last_offset = lane.offset
-                    return self.state, self._change_speed(obstacles), 0.0
+                    if self.path is not None:
+                        # The camera now measures against the new pair: re-plan
+                        # the rest of the curve from here to its centre.
+                        self.path.rebase(self._odom, lane.offset, 0.0)
+                    return self.state, self._change_speed(obstacles), self._path_target()
             side = obstacles.left if direction == "left" else obstacles.right
             if side <= config.SIDE_CLEAR_DISTANCE:
                 return self._cancel(lane, obstacles)
             if lane is not None and self._jump_frames == 0:
                 self._last_offset = lane.offset
+            if self.path is not None:
+                return self.state, self._change_speed(obstacles), self._path_target()
             ramp_s = config.LANE_CHANGE_RAMP_S / max(getattr(config, "MERGE_SHARPNESS", 1.0), 0.1)
             ramp = min(1.0, (now - self._phase_t0) / max(ramp_s, 1e-3))
             return self.state, self._change_speed(obstacles), sign * config.LANE_WIDTH_M * ramp
@@ -332,6 +352,7 @@ class Planner:
                 self.change_direction = None
                 self.phase = None
                 self._last_offset = None
+                self.path = None
                 if self.avoiding and self.lane_index == self.home_lane:
                     self.avoiding = False      # merged back
                     self.home_lane = None
@@ -340,13 +361,22 @@ class Planner:
                 return self._resume(lane, obstacles)
         else:
             self._settle_since = None
-        return self.state, self._change_speed(obstacles), 0.0
+        return self.state, self._change_speed(obstacles), self._path_target()
+
+    def _path_target(self):
+        """The point on the planned curve one lookahead ahead of the car (the
+        controller's target offset), or 0 when there is no curve."""
+        if self.path is None:
+            return 0.0
+        look_true = config.PURE_PURSUIT_LOOKAHEAD_M / lanepath.lane_scale()
+        return self.path.offset_at(self._odom + look_true)
 
     def _cancel(self, lane, obstacles):
         """The destination closed up. Stay in this lane."""
         self.change_direction = None
         self.phase = None
         self._last_offset = None
+        self.path = None
         return self._resume(lane, obstacles)
 
     def _resume(self, lane, obstacles):
@@ -366,3 +396,4 @@ class Planner:
         self.phase = None
         self.change_direction = None
         self._last_offset = None
+        self.path = None

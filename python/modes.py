@@ -301,6 +301,7 @@ def _run_drive(stop_event, script=None):
     through request(now, planner, lane), watch every tick through
     observe(...), and end the run by setting finished."""
     global detail
+    import lanepath
     import vision
     from controller import LaneFollower
     from lidar import Lidar
@@ -365,12 +366,25 @@ def _run_drive(stop_event, script=None):
             ramp = min(1.0, (now - go_at) / config.DRIVE_RAMP_S)
             speed *= config.DRIVE_RAMP_START + (1.0 - config.DRIVE_RAMP_START) * max(0.0, ramp)
         set_lane_availability(planner.left_available, planner.right_available)
-        # Lane changes steer harder or softer by the page's Merge slider.
-        gain_scale = config.MERGE_SHARPNESS if planner.state == CHANGE_LANE else 1.0
+        # Lane changes steer harder or softer by the page's Merge slider
+        # (with the planned path on, the slider sets the path length instead).
+        gain_scale = (config.MERGE_SHARPNESS
+                      if planner.state == CHANGE_LANE and not config.LANE_CHANGE_PATH else 1.0)
         left, right = follower.update(
             lane, speed, target, telemetry=car_link.telemetry, relock=planner.relock,
             gain_scale=gain_scale)
         car_link.set_wheel_speeds(left, right)
+        if config.PLAN_SHOW and planner.state != IDLE:
+            # Share the followed path with the vision thread for the overlays.
+            pose = follower.pose
+            t = car_link.telemetry
+            odom = 0.5 * (float(t.get("left_dist", 0.0)) + float(t.get("right_dist", 0.0)))
+            pts, look = lanepath.vehicle_points(
+                planner.path, odom, pose.x if pose.locked else 0.0,
+                pose.theta if pose.locked else 0.0, config.PURE_PURSUIT_LOOKAHEAD_M)
+            lanepath.publish({"t": time.monotonic(), "pts": pts, "look": look,
+                              "state": planner.state, "phase": planner.phase,
+                              "length_m": planner.path.length if planner.path else 0.0})
         if rec is not None and planner.state != IDLE:
             rec.add(frame_id, lane, follower, planner.state, left, right)
         if script is not None:
@@ -421,6 +435,7 @@ def _run_drive(stop_event, script=None):
             print(detail)
     set_lane_availability(False, False)
     take_lane_request()
+    lanepath.publish(None)
 
 
 def _run_merge_test(stop_event):

@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import config
+import lanepath
 
 _lock = threading.Lock()
 _state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
@@ -166,12 +167,15 @@ def _loop():
             shown = detector.draw(frame) if config.SHOW_LANES else frame
             if config.SHOW_OBSTACLES:
                 shown = obstacles.draw(shown)
+            plan = lanepath.current() if config.PLAN_SHOW else None
+            if plan is not None:
+                shown = lanepath.draw_camera(shown, plan, detector)
             ok, buf = cv2.imencode(".jpg", shown, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
             top = None
             with _lock:
                 watched = time.monotonic() - _birdseye_wanted < 2.0
             if watched:
-                top_ok, top_buf = cv2.imencode(".jpg", birdseye.render(shown, detector),
+                top_ok, top_buf = cv2.imencode(".jpg", lanepath.draw_birdseye(birdseye.render(shown, detector), plan, birdseye),
                                                [int(cv2.IMWRITE_JPEG_QUALITY), 60])
                 top = top_buf.tobytes() if top_ok else None
             with _lock:
