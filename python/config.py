@@ -28,7 +28,15 @@ SLOW_SPEED = 0.15
 VISION_CONTROL = True       # off: drive straight, ignore the lane lines
 VISION_GAIN = 1.0           # scales pure-pursuit curvature. Page Strength can raise this
 # How far ahead on the lane-center path to aim (meters).
-PURE_PURSUIT_LOOKAHEAD_M = 0.45  # was 0.60; shorter reacts faster to the caster yawing the car
+PURE_PURSUIT_LOOKAHEAD_M = 0.45  # lookahead at the reference speed below (was 0.60; shorter reacts
+                                 # faster to the caster yawing the car)
+PURE_PURSUIT_LOOKAHEAD_REF_MPS = 0.30   # the speed the 0.45 m lookahead was tuned at
+PURE_PURSUIT_LOOKAHEAD_PER_MPS = 0.70   # lookahead grows this much per m/s above/below the reference:
+                                 # 0.45 m at 0.30 m/s, 0.63 m at 0.56 m/s. A fixed lookahead made
+                                 # the car weave at 0.56 (2026-11-22): turn rate scales with speed
+                                 # while camera and encoder lag do not. Longer lookahead at speed
+                                 # keeps the phase margin. 0 restores a fixed lookahead.
+PURE_PURSUIT_LOOKAHEAD_MIN_M = 0.30
 # Kept for reference / old notes. Pure pursuit no longer uses these P gains.
 KP_OFFSET = 5.0
 KP_HEADING = 1.5
@@ -154,6 +162,15 @@ LANE_SWITCH_HYST = 0.15      # lane widths past a line before the detector calls
 LANE_REF_BEHIND_CAMERA_M = 0.0  # judge the lane at this point behind the camera (0 = camera; set to the camera-to-axle distance to judge at the wheels)
 LANE_ROI_TOP = 0.55          # ignore the top 55% of the image (above the road; the floor's horizon is ~52%)
 LANE_BANDS = 8               # row bands used to fit each line
+# Temporal smoothing of each tape's fitted line: the line used is the median
+# of its last LANE_SMOOTH_FRAMES fits (1 = raw per-frame fit), and a tape that
+# drops out keeps its last median for LANE_COAST_FRAMES frames (0 = none).
+# At ~20 fps, 5 frames lags the raw fit by about 0.1 s. Replayed on the
+# 2026-11-22 runs: heading jitter p90 2.2 -> 1.1 deg, no lane flip-flop.
+LANE_SMOOTH_FRAMES = 5
+LANE_COAST_FRAMES = 3
+LANE_MIN_TRACK_FRAMES = 1    # a tape has to be fitted this many frames in a row before it is used (1 = at once; 2 drops one-frame specks at the cost of a frame of lag)
+LANE_SWITCH_FRAMES = 4       # a ONE-line floor fit has to name a different lane this many frames in a row before the detector switches (two agreeing lines switch at once)
 LANE_MIN_PIXELS = 60         # fewer matching pixels than this = line not seen
 LANE_MIN_BAND_PIXELS = 4
 LANE_DEFAULT_WIDTH_FRAC = 0.8   # lane width guess (fraction of image width) before both lines seen
