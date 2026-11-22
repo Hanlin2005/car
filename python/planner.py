@@ -182,11 +182,17 @@ class Planner:
         if not sides:
             return                     # boxed in: SLOW / STOP handle it
         if len(sides) == 2:
-            # Pass on the side the obstacle is not on. lane_pos is in lane
-            # widths from the left red line, so its fraction says which half
-            # of the lane the obstacle sits in.
+            # Pass on the side the obstacle is not on, when it clearly sits
+            # on one side; a box near the lane centre takes the preferred
+            # side so the choice does not flip on a centimetre of noise.
             frac = (lane_pos - math.floor(lane_pos)) if lane_pos is not None else 0.5
-            direction = "left" if frac >= 0.5 else "right"
+            margin = getattr(config, "AVOID_SIDE_MARGIN", 0.0)
+            if frac >= 0.5 + margin:
+                direction = "left"
+            elif frac <= 0.5 - margin:
+                direction = "right"
+            else:
+                direction = getattr(config, "AVOID_PREFER_SIDE", "right")
         else:
             direction = sides[0]
         if not self.avoiding:
@@ -206,15 +212,25 @@ class Planner:
         # Settled means centred with a small heading for AVOID_RETURN_DWELL_S
         # without a break. Starting the second change while still crabbing
         # from the first one overshoots the home lane.
+        if self._pass_odom is not None and self._odom < self._pass_odom:
+            self._centred_since = None
+            return
+        if self._return_since is None:
+            self._return_since = now
         centred = (lane is not None
                    and abs(lane.offset) < config.AVOID_RETURN_CENTRED_M
                    and abs(lane.heading) < config.AVOID_RETURN_HEADING)
-        if not centred:
+        # Relaxed: offset small for a while but the heading never reads
+        # small (an edge lane's pair carries a heading bias). Go anyway.
+        relaxed = (lane is not None
+                   and abs(lane.offset) < 1.5 * config.AVOID_RETURN_CENTRED_M
+                   and now - self._return_since > getattr(config, "AVOID_RETURN_RELAXED_S", 1e9))
+        if not centred and not relaxed:
             self._centred_since = None
             return
         if self._centred_since is None:
             self._centred_since = now
-        if now - self._centred_since < config.AVOID_RETURN_DWELL_S:
+        if not relaxed and now - self._centred_since < config.AVOID_RETURN_DWELL_S:
             return
         if not getattr(config, "AVOID_RETURN", True):
             self.avoiding = False
@@ -222,11 +238,7 @@ class Planner:
         if self.home_lane == self.lane_index:
             self.avoiding = False      # already there (the camera re-labelled the lane)
             return
-        if self._pass_odom is not None and self._odom < self._pass_odom:
-            return
-        if self._return_since is None:
-            self._return_since = now
-        elif now - self._return_since > config.AVOID_RETURN_TIMEOUT_S:
+        if now - self._return_since > config.AVOID_RETURN_TIMEOUT_S:
             self.avoiding = False      # give up, keep this lane
             self.home_lane = None
             return

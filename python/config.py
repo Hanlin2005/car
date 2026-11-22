@@ -224,7 +224,13 @@ AVOID_LANE_BLOCKED_M = 1.2   # a lane with an obstacle closer than this ahead is
 AVOID_RETURN = True          # merge back into the lane the car left
 AVOID_RETURN_MARGIN_M = 0.5  # drive this far past where the obstacle was first (box depth + car length)
 AVOID_RETURN_TIMEOUT_S = 6.0 # could not merge back within this long after passing -> keep the new lane
+AVOID_PREFER_SIDE = "right"  # from the middle lane, pass on this side unless the box clearly sits on
+                             # it (its position is more than AVOID_SIDE_MARGIN from the lane centre)
+AVOID_SIDE_MARGIN = 0.20     # lane widths. Below this the box counts as centred and the preference wins
 AVOID_RETURN_DWELL_S = 1.0   # stay centred in the new lane at least this long before merging back
+AVOID_RETURN_RELAXED_S = 2.5 # waited this long past the return point with the offset small but the heading
+                             # never under AVOID_RETURN_HEADING (the red|yellow pair reads a steady
+                             # 0.1-0.17 rad bias): merge back anyway
 AVOID_RETURN_CENTRED_M = 0.04    # centred: offset smaller than this ...
 AVOID_RETURN_HEADING = 0.10  # ... and heading smaller than this (rad) for the whole dwell
 LANE_CHANGE_PATH = True      # follow a planned S-curve (lanepath.py) instead of sliding the target
@@ -254,7 +260,11 @@ CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as no
 # (CAMERA_HFOV_DEG, learned horizon ~103) read the same placements as 0.62/0.95/1.22/1.51 m;
 # it stays as it is because the steering and turn-test tuning depend on it.
 # None = use the lane detector's pose instead.
-OBSTACLE_POSE = (298.0, 111.2, 0.053)
+OBSTACLE_POSE = (298.0, 111.2, 0.1016)  # 2026-11-22 evening: height back to the real 4 in. The 0.053
+                             # fit absorbed the old V>=190 mask cutting the bottom ~5 cm off the box;
+                             # with the full box masked that read half the true distance (0.38 m for
+                             # a row the lane geometry puts at 0.69 m). Re-fit focal/horizon if the
+                             # tape measure disagrees by more than ~5 cm at 1 m.
 # Top-down view on the web page (birdseye.py). Only drawn while the page shows it.
 BIRDSEYE_RANGE_M = 1.2       # how far ahead of the camera it shows
 BIRDSEYE_HALF_WIDTH_M = 0.45 # how far to each side
