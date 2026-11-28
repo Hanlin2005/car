@@ -65,9 +65,8 @@ class LaneFollower:
         self.rejected = 0
         self.lane_lost = False
         self.omega = 0.0
-        # Last camera values (for the log / overlay text).
+        # Last accepted camera offset, for rejecting one-frame jumps.
         self._offset = None
-        self._heading = None
         self._seen_odom = None     # odometer reading at the last accepted camera frame
         self.trim = 0.0            # integral trim applied to the target offset (see TRIM_KI)
         self._last_target = None
@@ -97,7 +96,6 @@ class LaneFollower:
             self.pose.reset()
             self._rejects = 0
             self._offset = None
-            self._heading = None
             self.trim = 0.0
         # A new lane-change target: start the trim over.
         if self._last_target is not None and abs(target_offset - self._last_target) > 0.05:
@@ -130,7 +128,6 @@ class LaneFollower:
             if accept:
                 self._rejects = 0
                 self._offset = lane.offset
-                self._heading = heading
                 both = lane.left_lane_exists and lane.right_lane_exists
                 blend = config.ODOM_CAMERA_BLEND if both else 0.5 * config.ODOM_CAMERA_BLEND
                 # One line only, and the car is sitting on it (mid lane change):
@@ -198,11 +195,3 @@ class LaneFollower:
 
         half_base = config.WHEEL_BASE_M / 2
         return v - self._omega * half_base, v + self._omega * half_base
-
-
-_default = LaneFollower()
-
-
-def compute_wheel_speeds(lane, speed, target_offset):
-    """Return (left, right) wheel speeds in m/s. Kept for older callers."""
-    return _default.update(lane, speed, target_offset)

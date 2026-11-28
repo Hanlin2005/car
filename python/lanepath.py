@@ -58,9 +58,6 @@ class LanePath:
         """Lateral target at odometer position s."""
         return self.x0 + (self.x1 - self.x0) * self._blend((s - self.s0) / self.length)
 
-    def done(self, s):
-        return s >= self.s_end
-
     def rebase(self, s, x_now, x_end=0.0, min_remaining=0.25):
         """Re-plan from the car's position now to x_end, keeping the end
         point along the track (or at least min_remaining ahead)."""
