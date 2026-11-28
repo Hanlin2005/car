@@ -29,10 +29,6 @@ VISION_CONTROL = True       # off: drive straight, ignore the lane lines
 VISION_GAIN = 1.0           # scales pure-pursuit curvature. Page Strength can raise this
 # How far ahead on the lane-center path to aim (meters).
 PURE_PURSUIT_LOOKAHEAD_M = 0.45  # was 0.60; shorter reacts faster to the caster yawing the car
-# Kept for reference / old notes. Pure pursuit no longer uses these P gains.
-KP_OFFSET = 5.0
-KP_HEADING = 1.5
-LANE_FILTER = 0.2            # unused by pose tracker; camera blend is ODOM_CAMERA_BLEND
 MAX_OMEGA = 0.8              # rad/s, hardest turn allowed. Was 1.2: at 0.2 m/s that stalled the
                              # inner wheel (below ~0.08 m/s it sticks) and the car pivoted on it.
 MAX_OMEGA_RATE = 6.0         # rad/s per second, how fast the turn rate can change
@@ -105,12 +101,10 @@ LANE_CHANGE_DONE_HEADING = 0.20  # and heading smaller than this (radians, ~11 d
 # Last-resort stop inside the motor loop, closer than STOP_DISTANCE.
 # Keep this equal to STOP_DISTANCE_M in sketch/sketch.ino. The VL53L1X and the lidar both use it.
 ESTOP_DISTANCE_M = 0.15
-# Bench tests leave the lidar staring at a wall, so the emergency stop
-# stays off for those. "drive", "heading_align", and "straight_test" still stop.
-# "web" blocks forward itself when the front is too close, so reverse
-# still works. It is not in this list.
-ESTOP_MODES = ("drive", "heading_align", "straight_test")
-CMD_TIMEOUT_S = 0.30         # coast if wheel commands stop arriving
+# Which modes the emergency stop applies to, and how long the wheels keep
+# running with no command, are decided in sketch/sketch.ino (wantEstop,
+# CMD_TIMEOUT_MS, WEB_TIMEOUT_MS). Bench tests leave the lidar staring at a
+# wall, so the stop is off for those; "web" blocks forward itself instead.
 
 # --- Camera (MIPI-CSI camera on the UNO Media Carrier) ---
 CAMERA_SOURCE = "csi"        # "csi" = Media Carrier camera via libcamera, "usb" = USB webcam
@@ -249,30 +243,19 @@ CAR_IP = "10.194.91.71"      # the Uno Q's address; the server still listens on 
 WEB_PORT = 8080
 WEB_MAX_SPEED = 0.75         # m/s, each wheel, manual driving (100% duty in the air; less on the floor)
 # Manual Left/Right (see web.py speeds): tank steer — one wheel forward, one reverse.
-WEB_CMD_TIMEOUT_S = 0.75     # coast if the page stops sending commands
 WEB_HEARTBEAT_S = 3.0        # self-driving modes stop if the page is gone this long
-KP_STRAIGHT_HOLD = 4.0       # m/s of wheel trim per meter the wheels differ, driving straight
 
 # --- Lidar (STL19P / LD19) ---
 # Wired to the microcontroller: lidar TX -> D0, 5V -> Uno 5V, GND shared.
-# Angle offset and sector width are in sketch/sketch.ino.
-LIDAR_PORT = "D0"
+# The angle offset and sector width are in sketch/sketch.ino.
 LIDAR_BAUD = 230400
-LIDAR_ANGLE_OFFSET_DEG = 0   # rotate if the lidar's 0 deg isn't the car's front
-LIDAR_HALF_WIDTH_DEG = 15    # each direction covers +/- this many degrees
 
 # --- Wheel speed controller ---
-# Feed-forward from the duty-cycle benchmark (speed is close to linear in duty):
-#   left 100% -> 0.75 m/s, right 100% -> 0.78 m/s (DRV8833, in the air, 2026-11-19)
-# Same units as METERS_PER_TICK. Re-run the benchmark if you change it again.
-KF_LEFT = 331.0              # PWM (0-255 scale) per m/s
-KF_RIGHT = 322.0
-# Foam breakaway (sketch uses these). Air was ~15 each; right is stickier on the mat.
-PWM_OFFSET_LEFT = 40.0       # ~16% duty (breakaway guess for the DRV8833; the PI covers the rest)
-PWM_OFFSET_RIGHT = 40.0
-KP_SPEED = 300.0             # the sketch averages speed over 100 ms, so P can be firm
-KI_SPEED = 250.0             # integrates only inside I_BAND (0.08 m/s) in the sketch
-I_LIMIT = 50.0               # max PWM the integral can add
+# Lives entirely in sketch/sketch.ino (KF_LEFT/KF_RIGHT feed-forward from the
+# duty-cycle benchmark, PWM_OFFSET_* breakaway, KP_SPEED/KI_SPEED/I_LIMIT, and
+# KP_STRAIGHT_HOLD). Python only sends target wheel speeds, so there is nothing
+# to set here. Re-run the duty-cycle test and edit the sketch if the battery,
+# the driver, or METERS_PER_TICK changes.
 
 # --- Loop ---
 LOOP_HZ = 20

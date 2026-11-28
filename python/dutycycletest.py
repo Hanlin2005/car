@@ -9,7 +9,6 @@ import statistics
 import time
 
 import car_link
-import config
 
 DUTY_CYCLES = [20, 30, 40, 50, 60, 70, 80, 90, 100]   # percent
 SETTLE_S = 1.0          # let the motor reach speed before measuring

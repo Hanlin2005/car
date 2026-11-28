@@ -19,6 +19,7 @@ _lock = threading.Lock()
 _state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
           "birdseye": None, "obstacles": [], "obstacle_mask": None,
           "obstacle_debug": {}}
+_stream_wanted = 0.0      # monotonic time the camera video was last asked for
 _birdseye_wanted = 0.0    # monotonic time the top-down view was last asked for
 _mask_wanted = 0.0        # monotonic time the obstacle mask preview was last asked for
 _started = False
@@ -92,6 +93,14 @@ def latest_frame():
         return _state["id"], _state["frame"]
 
 
+def latest_stream():
+    """The newest overlay JPEG for the page's video. Asking keeps it being drawn."""
+    global _stream_wanted
+    with _lock:
+        _stream_wanted = time.monotonic()
+        return _state["jpeg"]
+
+
 def latest_birdseye():
     """The newest top-down view JPEG, or None. Asking keeps it being drawn."""
     global _birdseye_wanted
@@ -139,12 +148,15 @@ def _loop():
     obstacles = ObstacleDetector()
     birdseye = BirdsEye()
     previous_offset = 0
+    stats = {"n": 0, "t0": time.monotonic(), "detect": 0.0, "obst": 0.0,
+             "draw": 0.0, "since_read": 0.0}
     while True:
         try:
             frame = camera.read()
             if frame is None:
                 time.sleep(0.1)
                 continue
+            t_read = time.monotonic()
             with _lock:
                 do_reset = _reset_track
                 _reset_track = False
@@ -156,39 +168,72 @@ def _loop():
             elif do_reset:
                 detector.reset_track()
             lane = detector.detect(frame, hue_offset=offset)
+            t_detect = time.monotonic()
             found = obstacles.detect(frame, detector, lane=lane, hue_offset=offset)
-            with _lock:
-                mask_watched = time.monotonic() - _mask_wanted < 2.0
-            mask_jpeg = None
-            if mask_watched:
-                m_ok, m_buf = cv2.imencode(".jpg", obstacles.preview(frame),
-                                           [int(cv2.IMWRITE_JPEG_QUALITY), 60])
-                mask_jpeg = m_buf.tobytes() if m_ok else None
-            shown = detector.draw(frame) if config.SHOW_LANES else frame
-            if config.SHOW_OBSTACLES:
-                shown = obstacles.draw(shown)
-            plan = lanepath.current() if config.PLAN_SHOW else None
-            if plan is not None:
-                shown = lanepath.draw_camera(shown, plan, detector)
-            ok, buf = cv2.imencode(".jpg", shown, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
-            top = None
-            with _lock:
-                watched = time.monotonic() - _birdseye_wanted < 2.0
-            if watched:
-                top_ok, top_buf = cv2.imencode(".jpg", lanepath.draw_birdseye(birdseye.render(shown, detector), plan, birdseye),
-                                               [int(cv2.IMWRITE_JPEG_QUALITY), 60])
-                top = top_buf.tobytes() if top_ok else None
+            t_obst = time.monotonic()
+
+            # Publish what the controller needs NOW, before any drawing or JPEG
+            # work, so lane following never waits on the page's video. The
+            # video JPEG is replaced below; until then the old one stays.
             with _lock:
                 _state["id"] += 1
-                _state["time"] = time.monotonic()
+                _state["time"] = t_obst
                 _state["lane"] = lane
                 _state["obstacles"] = found
                 _state["obstacle_debug"] = obstacles.debug
-                _state["obstacle_mask"] = mask_jpeg
                 _state["frame"] = frame
-                if ok:
-                    _state["jpeg"] = buf.tobytes()
+                now = time.monotonic()
+                video_watched = now - _stream_wanted < 2.0
+                top_watched = now - _birdseye_wanted < 2.0
+                mask_watched = now - _mask_wanted < 2.0
+                need_first_jpeg = _state["jpeg"] is None
+
+            # The overlay and JPEGs are only for the page. Skip them when
+            # nothing is watching (the first one is always made, so
+            # camera_ok() turns true).
+            jpeg = mask_jpeg = top = None
+            if need_first_jpeg or video_watched or top_watched or mask_watched:
+                if mask_watched:
+                    m_ok, m_buf = cv2.imencode(".jpg", obstacles.preview(frame),
+                                               [int(cv2.IMWRITE_JPEG_QUALITY), 60])
+                    mask_jpeg = m_buf.tobytes() if m_ok else None
+                shown = detector.draw(frame) if config.SHOW_LANES else frame
+                if config.SHOW_OBSTACLES:
+                    shown = obstacles.draw(shown)
+                plan = lanepath.current() if config.PLAN_SHOW else None
+                if plan is not None:
+                    shown = lanepath.draw_camera(shown, plan, detector)
+                ok, buf = cv2.imencode(".jpg", shown, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
+                jpeg = buf.tobytes() if ok else None
+                if top_watched:
+                    top_ok, top_buf = cv2.imencode(
+                        ".jpg",
+                        lanepath.draw_birdseye(birdseye.render(shown, detector), plan, birdseye),
+                        [int(cv2.IMWRITE_JPEG_QUALITY), 60])
+                    top = top_buf.tobytes() if top_ok else None
+            t_draw = time.monotonic()
+            with _lock:
+                if jpeg is not None:
+                    _state["jpeg"] = jpeg
+                _state["obstacle_mask"] = mask_jpeg
                 _state["birdseye"] = top
+
+            # One line every 5 s: where each frame's time goes.
+            stats["n"] += 1
+            stats["detect"] += t_detect - t_read
+            stats["obst"] += t_obst - t_detect
+            stats["draw"] += t_draw - t_obst
+            stats["since_read"] += t_obst - t_read
+            if t_draw - stats["t0"] >= 5.0:
+                n = stats["n"]
+                print(f"vision: {n / (t_draw - stats['t0']):.1f} fps | per frame ms: "
+                      f"lane {1000 * stats['detect'] / n:.0f}, "
+                      f"obstacles {1000 * stats['obst'] / n:.0f}, "
+                      f"overlay+JPEG {1000 * stats['draw'] / n:.0f} | "
+                      f"frame read -> lane published {1000 * stats['since_read'] / n:.0f} ms | "
+                      f"video {'watched' if video_watched else 'idle'}"
+                      f"{', birdseye' if top_watched else ''}{', mask' if mask_watched else ''}")
+                stats.update(n=0, t0=t_draw, detect=0.0, obst=0.0, draw=0.0, since_read=0.0)
         except Exception as exc:
             print(f"Camera read failed: {exc}")
             time.sleep(0.5)

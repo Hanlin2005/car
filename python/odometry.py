@@ -2,7 +2,6 @@
 
 Lane frame (matches lane_detector / controller):
   x      meters right of the lane center
-  s      meters traveled along the lane
   theta  radians; 0 = pointed along the lane, + = nose pointed right of the lane
 
 Encoders propagate the pose between camera frames. A good lane reading nudges
@@ -20,7 +19,6 @@ class LanePose:
 
     def reset(self):
         self.x = 0.0
-        self.s = 0.0
         self.theta = 0.0
         self.locked = False
         self._prev_left = None
@@ -55,7 +53,6 @@ class LanePose:
         dtheta = (dl - dr) / max(config.WHEEL_BASE_M, 1e-3)
         mid = self.theta + 0.5 * dtheta
         self.x += ds * math.sin(mid)
-        self.s += ds * math.cos(mid)
         self.theta += dtheta
 
     def lock(self, offset, heading):

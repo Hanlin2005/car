@@ -8,7 +8,6 @@ Self-driving modes stop if the page goes away (modes.py watchdog).
 
 import json
 import socket
-import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -1009,7 +1008,7 @@ class _Handler(BaseHTTPRequestHandler):
                     since = 0
                 self._json(200, self._status(since))
             elif url.path == "/stream.mjpg":
-                self._stream(lambda: vision.latest()[3])
+                self._stream(vision.latest_stream)
             elif url.path == "/birdseye.mjpg":
                 self._stream(vision.latest_birdseye)
             elif url.path == "/obstacles.mjpg":

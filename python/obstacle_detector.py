@@ -32,12 +32,6 @@ class Obstacle:
     lane_pos: float = None   # sideways position in lane widths from the left red line (0..3)
     lane_index: int = None   # 0 red|yellow, 1 yellow|yellow, 2 yellow|red; None if unknown
 
-    @property
-    def distance_m(self):
-        if self.forward_m is None:
-            return None
-        return math.hypot(self.forward_m, self.lateral_m)
-
 
 class ObstacleDetector:
     def __init__(self):
@@ -49,10 +43,6 @@ class ObstacleDetector:
         self.obstacles = []      # nearest first
         self.mask = None         # last orange mask (full frame), for the preview
         self.debug = {}          # why blobs were dropped on the last frame, for /status
-
-    @property
-    def nearest(self):
-        return self.obstacles[0] if self.obstacles else None
 
     def detect(self, frame, lane_detector, lane=None, hue_offset=0):
         """Find orange blobs. Returns the obstacles, nearest first.

@@ -28,7 +28,6 @@ import vision
 
 SETTLE_S = 1.0          # stand still this long before/after each sample
 SAMPLE_S = 1.0          # average the camera heading over this long
-MAX_SAMPLE_S = 8.0      # give up on a sample after this long
 MIN_FRAMES = 5
 
 _stop = None
