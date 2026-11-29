@@ -1,5 +1,7 @@
-"""Straight-line test: drives forward a set distance and uses the encoders
-to keep both wheels travelling the same distance, so the car goes straight.
+"""Straight-line test: drives forward a set distance with BOTH wheels at the
+same fixed PWM duty. Nothing corrects it: no speed control and no steering. The
+encoders are only read, to stop at the distance and to report how far each wheel
+went, so any drift is the car's own (motors, slip, caster).
 
 Run it from the web page: pick "Straight-line test", press Run.
 """
@@ -9,8 +11,8 @@ import time
 import car_link
 import config
 
-TEST_DISTANCE = 1.00    # m to drive before stopping
-KP_STRAIGHT = 4.0       # how hard to correct drift (rad/s per rad of heading error)
+TEST_DISTANCE = 100     # cm to drive before stopping
+DUTY_PCT = 55.0         # PWM duty, percent, the same for both wheels (55 % is about the cruise speed)
 START_DELAY_S = 3.0     # time to put the car down before it moves
 MAX_TIME_S = 10.0       # safety: stop after this long no matter what
 
@@ -57,8 +59,9 @@ def loop():
     right_dist = t["right_dist"] - _start_dist[1]
     travelled = (left_dist + right_dist) / 2
 
-    # If one wheel has gone further, the car has turned: heading > 0 means turned left
-    heading = (right_dist - left_dist) / config.WHEEL_BASE_M
+    # If one wheel has gone further, the car has turned: heading > 0 means turned left.
+    # Only reported, never corrected.
+    heading = (right_dist - left_dist) / config.WHEEL_BASE_CM
 
     elapsed = time.time() - _go_time
 
@@ -73,7 +76,7 @@ def loop():
     # A wheel counting backwards while driving forward would make the speed
     # control run away: stop as soon as it shows, and say which encoder to flip
     for side, dist in (("left", left_dist), ("right", right_dist)):
-        if dist < -0.005:
+        if dist < -0.5:      # cm
             car_link.set_wheel_speeds(0.0, 0.0)
             _done = True
             flag = "INVERT_LEFT_ENCODER" if side == "left" else "INVERT_RIGHT_ENCODER"
@@ -87,17 +90,13 @@ def loop():
         _done = True
         reason = "obstacle" if t["estop"] else "timeout" if timed_out else "distance reached"
         print(f"Straight-line test DONE ({reason}): "
-              f"L={left_dist:.3f} m  R={right_dist:.3f} m  "
-              f"diff={right_dist - left_dist:+.3f} m  heading={heading:+.3f} rad")
+              f"L={left_dist:.1f} cm  R={right_dist:.1f} cm  "
+              f"diff={right_dist - left_dist:+.1f} cm  heading={heading:+.3f} rad")
         return
 
-    # Steer back toward the starting heading
-    omega = -KP_STRAIGHT * heading
-    half_base = config.WHEEL_BASE_M / 2
-    left = config.CRUISE_SPEED - omega * half_base
-    right = config.CRUISE_SPEED + omega * half_base
-    car_link.set_wheel_speeds(left, right)
+    # Same duty on both wheels, sent every cycle (the MCU stops if it goes quiet).
+    car_link.set_duty(DUTY_PCT, DUTY_PCT)
 
-    print(f"L={left_dist:.3f} R={right_dist:.3f} heading={heading:+.3f} "
-          f"cmd L={left:.2f} R={right:.2f}")
+    print(f"L={left_dist:.1f} R={right_dist:.1f} heading={heading:+.3f} "
+          f"duty L={DUTY_PCT:.0f}% R={DUTY_PCT:.0f}%")
     time.sleep(1 / config.LOOP_HZ)

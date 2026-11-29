@@ -5,7 +5,7 @@ encoders only count wheel rotation and cannot tell slip from turning.
 
 Part 1, spin in place: TURN_TEST_SPIN_TURNS whole turns by encoder count,
 then read the camera's residual heading once the lane is back in view.
-Effective wheel base = WHEEL_BASE_M x encoder angle / (whole turns + residual).
+Effective wheel base = WHEEL_BASE_CM x encoder angle / (whole turns + residual).
 Whole turns make the breakaway slip (a few cm per wheel) negligible.
 Part 2, timed gentle arcs: compares the turn rate the camera sees with the
 one commanded. If the car turns much less than commanded while rolling, the
@@ -55,7 +55,7 @@ def _enc():
 
 def _front_blocked():
     front = car_link.telemetry.get("tof_front", -1.0)
-    return 0 <= front < config.STOP_DISTANCE
+    return 0 <= front < config.STOP_DISTANCE_CM
 
 
 def _camera_heading(seconds, label):
@@ -85,7 +85,7 @@ def _camera_heading(seconds, label):
 
 
 def _drive(left, right, label, enc_target=None, seconds=None):
-    """Drive wheels at (left, right) m/s until the encoders show enc_target rad
+    """Drive wheels at (left, right) cm/s until the encoders show enc_target rad
     of yaw, or for `seconds`. Returns (encoder yaw, seconds, mean measured
     left/right speeds) or None.
     """
@@ -96,7 +96,7 @@ def _drive(left, right, label, enc_target=None, seconds=None):
         limit = seconds + 1.0
     else:
         # Whole turns at this wheel speed take 2*pi*turns*B/(2*v); allow double.
-        expect = abs(enc_target) * config.WHEEL_BASE_M / (abs(left) + abs(right))
+        expect = abs(enc_target) * config.WHEEL_BASE_CM / (abs(left) + abs(right))
         limit = 2.0 * expect + 5.0
     while not _stop.is_set():
         if _front_blocked():
@@ -105,16 +105,16 @@ def _drive(left, right, label, enc_target=None, seconds=None):
             return None
         car_link.set_wheel_speeds(left, right)
         l, r = _enc()
-        angle = ((l - l0) - (r - r0)) / config.WHEEL_BASE_M   # + = nose right
+        angle = ((l - l0) - (r - r0)) / config.WHEEL_BASE_CM   # + = nose right
         t = car_link.telemetry
         speeds_l.append(float(t["left_speed"]))
         speeds_r.append(float(t["right_speed"]))
         elapsed = time.monotonic() - t0
         if _trace is not None:
             _trace.write(f"{_trace_label},{elapsed:.3f},{left:.3f},{right:.3f},"
-                         f"{t['left_speed']:.3f},{t['right_speed']:.3f},{angle:.4f}\n")
+                         f"{t['left_speed']:.2f},{t['right_speed']:.2f},{angle:.4f}\n")
         _detail(f"{label}: enc {math.degrees(angle):+.0f} deg, {elapsed:.1f} s | "
-                f"L {left:+.2f} R {right:+.2f} m/s")
+                f"L {left:+.1f} R {right:+.1f} cm/s")
         reached = (enc_target is not None and
                    ((enc_target > 0 and angle >= enc_target) or
                     (enc_target < 0 and angle <= enc_target)))
@@ -146,7 +146,7 @@ def _sample(kind, sign, csv):
         v, w = config.TURN_TEST_ARC_SPEED, config.TURN_TEST_ARC_OMEGA
         # omega > 0 turns left (right wheel faster), as in controller.py.
         omega = -sign * w
-        half = config.WHEEL_BASE_M / 2
+        half = config.WHEEL_BASE_CM / 2
         left, right = v - omega * half, v + omega * half
         enc_target = None
         seconds = config.TURN_TEST_ARC_S
@@ -174,26 +174,26 @@ def _sample(kind, sign, csv):
     if kind == "spin":
         # True rotation = the whole turns plus what the camera sees left over.
         true_angle = sign * 2 * math.pi * config.TURN_TEST_SPIN_TURNS + cam_delta
-        base = config.WHEEL_BASE_M * enc_angle / true_angle
+        base = config.WHEEL_BASE_CM * enc_angle / true_angle
         if abs(cam_delta) > 0.6:
             note += ("  LARGE RESIDUAL: near the camera's limit, treat as approximate; "
-                     "set WHEEL_BASE_M nearer this value and rerun")
+                     "set WHEEL_BASE_CM nearer this value and rerun")
         _say(f"{label}: {config.TURN_TEST_SPIN_TURNS} turns by encoder in {elapsed:.1f} s, "
              f"camera residual {math.degrees(cam_delta):+.1f} deg -> "
-             f"wheel base {base * 100:.1f} cm; wheels measured "
-             f"L {meas_l:+.2f} R {meas_r:+.2f} m/s{note}")
+             f"wheel base {base:.2f} cm; wheels measured "
+             f"L {meas_l:+.1f} R {meas_r:+.1f} cm/s{note}")
         rate = true_angle / elapsed
     else:
         true_angle = cam_delta
         rate = cam_delta / elapsed
-        base = (config.WHEEL_BASE_M * enc_angle / cam_delta
+        base = (config.WHEEL_BASE_CM * enc_angle / cam_delta
                 if abs(cam_delta) > 0.02 else float("nan"))
         want = -sign * config.TURN_TEST_ARC_OMEGA
         _say(f"{label}: {elapsed:.1f} s, encoders {math.degrees(enc_angle):+.1f} deg, "
              f"camera {math.degrees(cam_delta):+.1f} deg -> actual turn rate "
              f"{rate:+.2f} rad/s vs commanded {-want:+.2f} (camera sign); "
              f"wheels commanded L {left:.2f} R {right:.2f}, measured "
-             f"L {meas_l:.2f} R {meas_r:.2f} m/s{note}")
+             f"L {meas_l:.1f} R {meas_r:.1f} cm/s{note}")
     csv.write(f"{kind},{sign},{enc_angle:.4f},{true_angle:.4f},{elapsed:.3f},"
               f"{left:.3f},{right:.3f},{meas_l:.3f},{meas_r:.3f},"
               f"{int(before[2] and after[2])}\n")
@@ -250,13 +250,13 @@ def run(stop_event, on_progress=None):
     spins = [r[1] for r in results if r[0] == "spin" and not math.isnan(r[1])]
     arcs = [r for r in results if r[0] == "arc" and not math.isnan(r[1])]
     print("=== Turn test results ===")
-    print(f"Current WHEEL_BASE_M = {config.WHEEL_BASE_M:.3f}")
+    print(f"Current WHEEL_BASE_CM = {config.WHEEL_BASE_CM:.2f}")
     if spins:
         med = statistics.median(spins)
-        spread = (max(spins) - min(spins)) * 100
-        print(f"Spin in place: effective wheel base {med * 100:.1f} cm "
+        spread = max(spins) - min(spins)
+        print(f"Spin in place: effective wheel base {med:.2f} cm "
               f"(n={len(spins)}, spread {spread:.1f} cm). "
-              f"Set WHEEL_BASE_M = {med:.3f} in python/config.py.")
+              f"Set WHEEL_BASE_CM = {med:.2f} in python/config.py.")
     else:
         print("Spin in place: no usable samples.")
     if arcs:
@@ -266,9 +266,9 @@ def run(stop_event, on_progress=None):
         inner_cmd = min(abs(arcs[0][3]), abs(arcs[0][4]))
         inner_meas = statistics.median(min(abs(r[5]), abs(r[6])) for r in arcs)
         print(f"Arcs: commanded turn rate {want:.2f} rad/s, actual (camera) {got:.2f} rad/s "
-              f"({got / want * 100:.0f}%). Inner wheel commanded {inner_cmd:.2f} m/s, "
-              f"measured {inner_meas:.2f} m/s."
-              + (f" Wheel base implied by arcs {statistics.median(bases) * 100:.1f} cm."
+              f"({got / want * 100:.0f}%). Inner wheel commanded {inner_cmd:.1f} cm/s, "
+              f"measured {inner_meas:.1f} cm/s."
+              + (f" Wheel base implied by arcs {statistics.median(bases):.2f} cm."
                  if bases else ""))
         if got < 0.7 * want:
             print("The car turns much less than commanded while rolling: the wheels "
@@ -276,6 +276,6 @@ def run(stop_event, on_progress=None):
                   "freely; if it does, the speed loops need more authority.")
     else:
         print("Arcs: no usable samples.")
-    summary = (f"done | base {statistics.median(spins) * 100:.1f} cm" if spins else
+    summary = (f"done | base {statistics.median(spins):.2f} cm" if spins else
                "done | no usable spin samples")
     _say(summary + f" | {path}")

@@ -1,0 +1,6 @@
+name: Car Benchmark
+description: "Runs both motors at a fixed PWM you set, times each run from Go to Stop, and records the encoder ticks, so you can relate PWM, encoder speed and real speed. Separate from the driving app, so stop that one first."
+ports:
+  - 8080
+bricks: []
+icon: 📏

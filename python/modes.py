@@ -23,7 +23,7 @@ MODES = collections.OrderedDict([
              "Drive with the buttons or WASD / arrow keys. Releasing stops the car.",
              False)),
     ("drive", ("Lane following",
-               "Tracks a 2D lane-center path with wheel odometry. Three lanes, "
+               "Tracks a 2D lane-center path from the camera. Three lanes, "
                "red|yellow, yellow|yellow, yellow|red; the camera tells which one. "
                "Left and Right appear while this is running. "
                "Press one to move into that lane and stay there; each change prints its time, "
@@ -38,11 +38,12 @@ MODES = collections.OrderedDict([
     ("turn_test", ("Turn test",
                    "Calibrates turning. Spins in place +/-20 deg three times each way, "
                    "then arcs, comparing encoder angle with camera heading. Prints the "
-                   "effective wheel base to set as WHEEL_BASE_M. Car on the floor in a "
+                   "effective wheel base to set as WHEEL_BASE_CM. Car on the floor in a "
                    "lane with both lines in view. Starts 3 s after Run.",
                    True)),
     ("straight_test", ("Straight-line test",
-                       "Drives 1 m straight using the wheel encoders. Car on the floor. "
+                       "Drives 100 cm with both wheels at the same PWM and no correction, "
+                       "then prints how far each went. Car on the floor. "
                        "Starts 3 s after Run.",
                        True)),
     ("motor_test", ("Motor test",
@@ -296,7 +297,6 @@ def _watchdog():
 def start_watchdog():
     threading.Thread(target=_watchdog, name="mode-watchdog", daemon=True).start()
 
-
 # ---------------------------------------------------------------- the modes
 
 def _run_web(stop_event):
@@ -327,6 +327,12 @@ def _run_drive(stop_event, script=None):
     last_id = None
     last_print = 0.0
     lost_since = None
+    # Distance driven. The pose comes from the camera only (config.POSE_FROM_ENCODERS),
+    # so the distance is the wheel speed we command added up over time. The planner
+    # and the follower read it as the odometer.
+    odom_cm = 0.0
+    odom_t = time.monotonic()
+    sent_l = sent_r = 0.0
     rec = _Recorder() if config.RECORD_DRIVE else None
     if script is None:
         # Measure every lane change (buttons or avoidance) and print a verdict.
@@ -347,27 +353,39 @@ def _run_drive(stop_event, script=None):
         if frame_id == last_id or now - frame_time > 0.3:
             lane = None            # no fresh frame: treat as no lane
         last_id = frame_id
+        if config.POSE_FROM_ENCODERS:
+            drive_tel = car_link.telemetry
+        else:
+            odom_cm += 0.5 * (sent_l + sent_r) * (now - odom_t)
+            drive_tel = {"left_dist": odom_cm, "right_dist": odom_cm,
+                         "estop": car_link.telemetry.get("estop")}
+        odom_t = now
 
         if planner.state == IDLE and now >= go_at:
             planner.start()
             print("Lane following: GO")
         obstacles = lidar.read()
-        # Camera obstacles: the nearest one in each lane, as (forward_m, lane_pos).
+        # Camera obstacles: the nearest one in each lane, as (forward_cm, lane_pos).
         ahead = {}
         cam_time, cam_obstacles = vision.latest_obstacles()
         if now - cam_time < config.CAMERA_OBSTACLE_STALE_S:
             for o in cam_obstacles:
-                if o.lane_index is None or o.forward_m is None:
+                if o.lane_index is None or o.forward_cm is None:
                     continue
                 best = ahead.get(o.lane_index)
-                if best is None or o.forward_m < best[0]:
-                    ahead[o.lane_index] = (o.forward_m, o.lane_pos)
+                if best is None or o.forward_cm < best[0]:
+                    ahead[o.lane_index] = (o.forward_cm, o.lane_pos)
         request = take_lane_request()
         if script is not None:
             request = script.request(now, planner, lane) or request
         if request and planner.state in (IDLE, FOLLOW_LANE, SLOW):
             planner.request(request)
-        state, speed, target = planner.update(lane, obstacles, car_link.telemetry, ahead=ahead)
+        state, speed, target = planner.update(lane, obstacles, drive_tel, ahead=ahead)
+        # Speed slider at 0: observe. Everything runs as if driving at
+        # OBSERVE_SPEED, and only the wheel command below is zeroed.
+        observe = config.CRUISE_SPEED <= 0.0
+        if observe and planner.state != IDLE:
+            speed = config.OBSERVE_SPEED
         if planner.state != IDLE and speed > 0 and config.DRIVE_RAMP_S > 0:
             # Ease into cruise: the caster swings the nose hardest when the
             # car lurches off from rest, and the controller cannot catch that.
@@ -379,20 +397,31 @@ def _run_drive(stop_event, script=None):
         gain_scale = (config.MERGE_SHARPNESS
                       if planner.state == CHANGE_LANE and not config.LANE_CHANGE_PATH else 1.0)
         left, right = follower.update(
-            lane, speed, target, telemetry=car_link.telemetry, relock=planner.relock,
+            lane, speed, target, telemetry=drive_tel, relock=planner.relock,
             gain_scale=gain_scale)
-        car_link.set_wheel_speeds(left, right)
+        if observe:
+            car_link.set_wheel_speeds(0.0, 0.0)     # left/right stay as "what it would send"
+            sent_l = sent_r = 0.0
+        else:
+            car_link.set_wheel_speeds(left, right)
+            sent_l, sent_r = left, right
         if config.PLAN_SHOW and planner.state != IDLE:
             # Share the followed path with the vision thread for the overlays.
             pose = follower.pose
-            t = car_link.telemetry
-            odom = 0.5 * (float(t.get("left_dist", 0.0)) + float(t.get("right_dist", 0.0)))
+            odom = 0.5 * (float(drive_tel.get("left_dist", 0.0)) + float(drive_tel.get("right_dist", 0.0)))
             pts, look = lanepath.vehicle_points(
                 planner.path, odom, pose.x if pose.locked else 0.0,
-                pose.theta if pose.locked else 0.0, config.PURE_PURSUIT_LOOKAHEAD_M)
+                pose.theta if pose.locked else 0.0, config.PURE_PURSUIT_LOOKAHEAD_CM)
+            if follower.aim is not None:
+                look = list(follower.aim)       # exactly what the controller steers at
             lanepath.publish({"t": time.monotonic(), "pts": pts, "look": look,
                               "state": planner.state, "phase": planner.phase,
-                              "length_m": planner.path.length if planner.path else 0.0})
+                              "length_cm": planner.path.length if planner.path else 0.0,
+                              "observe": observe,
+                              "hud": {"pose_x": pose.x, "pose_theta": pose.theta,
+                                      "target": follower.target, "trim": follower.trim,
+                                      "omega": follower.omega, "kappa": follower.kappa,
+                                      "left": left, "right": right}})
         if rec is not None and planner.state != IDLE:
             rec.add(frame_id, lane, follower, planner.state, left, right)
         if script is not None:
@@ -422,28 +451,31 @@ def _run_drive(stop_event, script=None):
         elif follower.lane_lost and speed > 0:
             state = "LANE_LOST"
         seen = "no lane" if lane is None else \
-            f"off {lane.offset * 100:+.1f} cm, head {lane.heading:+.2f}"
+            f"off {lane.offset:+.1f} cm, head {lane.heading:+.2f}"
         pose = follower.pose
-        pose_txt = (f"pose x {pose.x * 100:+.1f} cm th {pose.theta:+.2f}"
+        pose_txt = (f"pose x {pose.x:+.1f} cm th {pose.theta:+.2f}"
                     if pose.locked else "pose unlocked")
-        front = "---" if planner.front == float("inf") else f"{planner.front:.2f} m"
+        front = "---" if planner.front == float("inf") else f"{planner.front:.0f} cm"
         if ahead:
-            front += " cam " + " ".join(f"L{i}:{d:.2f}" for i, (d, _) in sorted(ahead.items()))
+            front += " cam " + " ".join(f"L{i}:{d:.0f}" for i, (d, _) in sorted(ahead.items()))
         changing = f" {planner.change_direction} {planner.phase}" if planner.phase else ""
         if script is not None and not getattr(script, "passive", False):
             changing += f" [{script.status}]"
+        if observe and planner.state != IDLE:
+            changing += " [observe: wheels off]"
         if planner.avoiding:
             changing += f" avoiding (home lane {planner.home_lane})"
         detail = (f"lane {planner.lane_index} | {state}{changing} | {seen} | "
-                  f"{pose_txt} | turn {follower.omega:+.2f} trim {follower.trim * 100:+.1f} | "
+                  f"{pose_txt} | turn {follower.omega:+.2f} trim {follower.trim:+.1f} | "
                   f"rejected {follower.rejected} | "
-                  f"L {left:.2f} R {right:.2f} m/s | front {front}")
+                  f"L {left:.1f} R {right:.1f} cm/s | front {front}")
         if now - last_print > 0.5:
             last_print = now
             print(detail)
     set_lane_availability(False, False)
     take_lane_request()
     lanepath.publish(None)
+
 
 
 def _run_merge_test(stop_event):
@@ -545,7 +577,7 @@ def _run_heading_align(stop_event):
             car_link.set_wheel_speeds(left, right)
             detail = (f"aligning | head {heading:+.2f} rad "
                       f"({heading * 57.3:+.0f} deg) | "
-                      f"L {left:+.2f} R {right:+.2f} m/s")
+                      f"L {left:+.1f} R {right:+.1f} cm/s")
 
         if now - last_print > 0.5:
             last_print = now
@@ -566,7 +598,7 @@ class _Recorder:
         self.dir = os.path.join(base, time.strftime("drive-%Y%m%d-%H%M%S"))
         os.makedirs(self.dir, exist_ok=True)
         self.csv = open(os.path.join(self.dir, "log.csv"), "w")
-        self.csv.write("t,frame,file,seen,offset_m,heading_rad,left_line,right_line,"
+        self.csv.write("t,frame,file,seen,offset_cm,heading_rad,left_line,right_line,"
                        "state,turn,rejected,cmd_left,cmd_right,meas_left,meas_right\n")
         self.t0 = time.monotonic()
         self.count = 0

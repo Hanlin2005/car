@@ -11,7 +11,7 @@ import car_link
 import hardware
 from lidar import Lidar
 
-_SPEED = 0.20
+_SPEED = 20      # cm/s
 _PHASES = (("forward", 1.5), ("pause", 0.5), ("back", 1.5), ("pause", 0.5))
 _lidar = Lidar()
 
@@ -22,12 +22,12 @@ def _lux():
 
 
 def _tof():
-    distance = hardware.sensors["tof_m"]
-    return "no reading" if distance < 0 else f"{distance:.2f} m"
+    distance = hardware.sensors["tof_cm"]
+    return "no reading" if distance < 0 else f"{distance:.0f} cm"
 
 
-def _meters(value):
-    return "  ---  " if value == float("inf") else f"{value:5.2f} m"
+def _cm(value):
+    return "  ---  " if value == float("inf") else f"{value:5.0f} cm"
 
 
 def light_loop(stop_event):
@@ -46,8 +46,8 @@ def sensor_loop(stop_event):
         obstacles = _lidar.read()
         lights = "on" if hardware.sensors["lights_on"] else "off"
         print(f"ToF {_tof()} | {_lux()} | lights {lights} | "
-              f"front {_meters(obstacles.front)} | back {_meters(obstacles.back)} | "
-              f"left {_meters(obstacles.left)} | right {_meters(obstacles.right)}")
+              f"front {_cm(obstacles.front)} | back {_cm(obstacles.back)} | "
+              f"left {_cm(obstacles.left)} | right {_cm(obstacles.right)}")
         stop_event.wait(0.5)
 
 
@@ -59,7 +59,7 @@ def motor_loop(stop_event, which):
     right = which == "motor1"
     label = "Motor1" if right else "Motor2"
     side = "right" if right else "left"
-    print(f"{label}: commanding the {side} wheel only at {_SPEED:.2f} m/s. "
+    print(f"{label}: commanding the {side} wheel only at {_SPEED:.1f} cm/s. "
           "The other wheel stays stopped.")
     step = 0
     phase_until = 0.0
@@ -77,7 +77,7 @@ def motor_loop(stop_event, which):
                 car_link.set_wheel_speeds(speed, 0.0)
         t = car_link.telemetry
         print(f"{label} {phase_name} | "
-              f"left {t['left_dist']:.3f} m {t['left_speed']:+.2f} m/s | "
-              f"right {t['right_dist']:.3f} m {t['right_speed']:+.2f} m/s")
+              f"left {t['left_dist']:.1f} cm {t['left_speed']:+.1f} cm/s | "
+              f"right {t['right_dist']:.1f} cm {t['right_speed']:+.1f} cm/s")
         stop_event.wait(0.5)
     car_link.stop()

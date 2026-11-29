@@ -15,7 +15,7 @@ static_assert(LIDAR_RX == 0, "lidar TX is wired to Serial1 RX");
 const bool MOTOR_TEST = false;
 
 // ---------- Settings ----------
-const float STOP_DISTANCE_M = 0.15;        // VL53L1X and lidar emergency stop distance
+const float STOP_DISTANCE_CM = 15;         // VL53L1X and lidar emergency stop distance (cm)
 const float LIGHT_ON_LUX = 20;             // lamps on when darker than this
 const float LIGHT_OFF_LUX = 60;            // lamps off when brighter than this
 const unsigned long LIGHT_PERIOD_MS = 200; // BH1750 is read about 5 times a second
@@ -23,22 +23,22 @@ const unsigned long CMD_TIMEOUT_MS = 300;  // stop if Python goes quiet
 const unsigned long WEB_TIMEOUT_MS = 750;  // manual driving, the page sends slower
 const unsigned long CONTROL_PERIOD_MS = 20;    // 50 Hz speed control
 const unsigned long TELEMETRY_PERIOD_MS = 50;  // 20 Hz telemetry
-const float METERS_PER_TICK = 0.00098;     // wheel circumference / ticks per rev. Calibrated 2026-11-19
-                                           // from two tape-measured runs (1.005 m enc -> 1.918 m at 0.0005;
-                                           // 1.016 m enc -> 1.054 m at 0.00095).
-const float KP_STRAIGHT_HOLD = 4.0;        // m/s of trim per meter the wheels differ
+const float CM_PER_TICK = 0.098;           // wheel circumference / ticks per rev, in cm. Calibrated 2026-11-19
+                                           // from two tape-measured runs (100.5 cm enc -> 191.8 cm at 0.05;
+                                           // 101.6 cm enc -> 105.4 cm at 0.095).
+const float KP_STRAIGHT_HOLD = 4.0;        // cm/s of trim per cm the wheels differ (same number in m or cm)
 
 // ---------- State ----------
-float targetLeft = 0, targetRight = 0;     // m/s from Python
+float targetLeft = 0, targetRight = 0;     // cm/s from Python
 bool openLoop = false;                     // true = raw duty cycle, no speed control
 int dutyLeft = 0, dutyRight = 0;           // -255..255, used when openLoop
-float speedLeft = 0, speedRight = 0;       // m/s measured
-float distLeft = 0, distRight = 0;         // m travelled since start
+float speedLeft = 0, speedRight = 0;       // cm/s measured
+float distLeft = 0, distRight = 0;         // cm travelled since start
 volatile long ticksLeft = 0, ticksRight = 0;
 unsigned long lastCmdMs = 0;
 bool estop = false;
-float frontM = 10;
-float tofM = -1;                           // VL53L1X meters, -1 if there is no reading
+float frontCm = 1000;
+float tofCm = -1;                          // VL53L1X cm, -1 if there is no reading
 float lux = -1;                            // BH1750, -1 if there is no reading
 bool lightsOn = false;
 bool forceLightsOn = false;
@@ -48,8 +48,8 @@ bool lightOk = false;
 VL53L1X tof;
 BH1750 lightMeter;
 String runMode = "idle";
-bool speedControlEnabled = true;   // web page can turn the per-wheel encoder PI off
-bool straightHoldEnabled = true;   // web page can turn encoder straightening off
+bool speedControlEnabled = false;  // web page can turn the per-wheel encoder PI on (off: PWM from the measured line only)
+bool straightHoldEnabled = false;  // web page can turn encoder straightening on
 bool straightHoldOn = false;
 float straightRef = 0;
 
@@ -118,7 +118,7 @@ void setupEncoders() {
 }
 
 // Speed is averaged over the last SPEED_WINDOW control periods (100 ms at
-// 50 Hz). One period alone is only ~4 ticks at 0.2 m/s, so the speed would
+// 50 Hz). One period alone is only ~4 ticks at 20 cm/s, so the speed would
 // jump in 5 cm/s steps and the PI gains would have to stay tiny.
 const int SPEED_WINDOW = 5;
 long winTicksL[SPEED_WINDOW] = {0}, winTicksR[SPEED_WINDOW] = {0};
@@ -130,8 +130,8 @@ void updateMeasuredSpeeds(float dt) {
   long l = ticksLeft, r = ticksRight;
   ticksLeft = ticksRight = 0;
   interrupts();
-  distLeft += l * METERS_PER_TICK;
-  distRight += r * METERS_PER_TICK;
+  distLeft += l * CM_PER_TICK;
+  distRight += r * CM_PER_TICK;
   winTicksL[winIdx] = l;
   winTicksR[winIdx] = r;
   winDt[winIdx] = dt;
@@ -144,106 +144,136 @@ void updateMeasuredSpeeds(float dt) {
     sumDt += winDt[i];
   }
   if (sumDt <= 0) sumDt = dt;
-  speedLeft = sumL * METERS_PER_TICK / sumDt;
-  speedRight = sumR * METERS_PER_TICK / sumDt;
+  speedLeft = sumL * CM_PER_TICK / sumDt;
+  speedRight = sumR * CM_PER_TICK / sumDt;
 }
 
 // ========== Motors ==========
+// PWM. analogWrite() on this board is fixed at 500 Hz (PWM_HZ(500) in the board
+// definition). For 20 kHz the timer period is set directly with Zephyr's pwm_set_dt(),
+// using the same channel list the core builds from the board definition. Index of each
+// motor pin in that list (the board's "pwms" order: D2 D3 D5 D6 D7 D8 D9 D10 ...).
+#define PWM_SPEC(n, p, i) PWM_DT_SPEC_GET_BY_IDX(n, i),
+static const struct pwm_dt_spec pwmSpecs[] = {DT_FOREACH_PROP_ELEM(DT_PATH(zephyr_user), pwms, PWM_SPEC)};
+
+int pwmIndex(int pin) {
+  switch (pin) {
+    case 5:  return 2;    // TIM1 ch4
+    case 6:  return 3;    // TIM3 ch4
+    case 9:  return 6;    // TIM4 ch3
+    case 10: return 7;    // TIM4 ch4
+    default: return -1;
+  }
+}
+
+// DRV8833 drive style, measured with the Car Benchmark app: fast decay at 20 kHz.
+//   fast decay: forward = PWM on IN1 with IN2 low (backward: PWM on IN2, IN1 low);
+//               the motor coasts between pulses.
+//   slow decay: forward = IN1 high, PWM on IN2 with the duty inverted; brakes between pulses.
+// With slow decay the right motor ran at full speed whatever the duty was, so the
+// measured speed lines below are for fast decay. Change these two together with them.
+const bool FAST_DECAY = true;
+const bool PWM_20KHZ = true;       // false: analogWrite's 500 Hz
+
+// value 0..255 as analogWrite. The pin must have had one analogWrite() call first
+// (setupMotors does that), which applies the channel's pin mux. If the direct call
+// fails, fall back to analogWrite.
+void writePwm(int pin, int value) {
+  value = constrain(value, 0, 255);
+  int idx = pwmIndex(pin);
+  if (!PWM_20KHZ || idx < 0) {
+    analogWrite(pin, value);
+    return;
+  }
+  const uint32_t period = PWM_USEC(50);                       // 20 kHz
+  const uint32_t pulse = (uint32_t)(((uint64_t)period * value) / 255);
+  if (pwm_set_dt(&pwmSpecs[idx], period, pulse) != 0) analogWrite(pin, value);
+}
+
 void setupMotors() {
   pinMode(LEFT_IN1, OUTPUT);  pinMode(LEFT_IN2, OUTPUT);
   pinMode(RIGHT_IN1, OUTPUT); pinMode(RIGHT_IN2, OUTPUT);
+  analogWrite(LEFT_IN1, 0);   analogWrite(LEFT_IN2, 0);       // sets up each pin's PWM channel
+  analogWrite(RIGHT_IN1, 0);  analogWrite(RIGHT_IN2, 0);
 }
 
 // DRV8833, one IN1/IN2 pair per wheel:
 //   IN1  IN2   result
-//   1    PWM'  forward, slow decay (brakes between pulses)
-//   PWM' 1     backward, slow decay
-//   PWM  0     forward, fast decay (coasts between pulses)
-//   0    PWM   backward, fast decay
+//   1    0     forward drive
+//   0    1     backward drive
 //   0    0     coast
 //   1    1     brake
-// PWM' is the inverted duty, 255 - power. Slow decay keeps speed close to
-// linear in duty, which the feed-forward below relies on.
-// The DRV8833 pulls a disconnected input low, so with one wire missing,
-// "brake" drives that wheel at full speed. Idle and timeouts coast; only the
-// emergency stop brakes.
-const bool SLOW_DECAY = true;
-
+// The DRV8833 pulls a disconnected input low, so with one wire missing the motor
+// can be driven at full speed. Idle and timeouts coast; only the emergency stop brakes.
 void driveMotor(int in1, int in2, int power) {  // power: -255..255
   power = constrain(power, -255, 255);
   int duty = abs(power);
   if (power == 0) {
-    analogWrite(in1, 0);
-    analogWrite(in2, 0);
-  } else if (SLOW_DECAY) {
+    writePwm(in1, 0);
+    writePwm(in2, 0);
+  } else if (!FAST_DECAY) {
     if (power > 0) {
-      analogWrite(in1, 255);
-      analogWrite(in2, 255 - duty);
+      writePwm(in1, 255);
+      writePwm(in2, 255 - duty);
     } else {
-      analogWrite(in1, 255 - duty);
-      analogWrite(in2, 255);
+      writePwm(in1, 255 - duty);
+      writePwm(in2, 255);
     }
   } else {
     if (power > 0) {
-      analogWrite(in1, duty);
-      analogWrite(in2, 0);
+      writePwm(in1, duty);
+      writePwm(in2, 0);
     } else {
-      analogWrite(in1, 0);
-      analogWrite(in2, duty);
+      writePwm(in1, 0);
+      writePwm(in2, duty);
     }
   }
 }
 
 void stopMotors() {  // coast
-  analogWrite(LEFT_IN1, 0);  analogWrite(LEFT_IN2, 0);
-  analogWrite(RIGHT_IN1, 0); analogWrite(RIGHT_IN2, 0);
+  writePwm(LEFT_IN1, 0);  writePwm(LEFT_IN2, 0);
+  writePwm(RIGHT_IN1, 0); writePwm(RIGHT_IN2, 0);
 }
 
 void brakeMotors() {
-  analogWrite(LEFT_IN1, 255);  analogWrite(LEFT_IN2, 255);
-  analogWrite(RIGHT_IN1, 255); analogWrite(RIGHT_IN2, 255);
+  writePwm(LEFT_IN1, 255);  writePwm(LEFT_IN2, 255);
+  writePwm(RIGHT_IN1, 255); writePwm(RIGHT_IN2, 255);
 }
 
-// ========== Speed control (feed-forward + PI, per wheel) ==========
-// Feed-forward from the duty-cycle benchmark (speed is close to linear in duty):
-//   left 100% -> 0.75 m/s, right 100% -> 0.78 m/s (right is ~3-4% FASTER)
-// Measured on the DRV8833, wheels in the air, 2026-11-19 (python/dutycycletest.py).
-// Linear fit: left 331 PWM per m/s, right 322. Re-run whenever the battery,
-// the driver, or METERS_PER_TICK changes.
-const float KF_LEFT = 331.0;    // PWM per m/s
-const float KF_RIGHT = 322.0;
-// Breakaway PWM on the foam (air was ~15 each). Right needs more on the mat.
-// "Both" started at ~33 when the caster was straight; single-wheel needs more
-// because the car yaws and the caster scrubs. Use the per-wheel mat values.
-// In the air the fit crosses zero at ~6 PWM; on the floor the wheels need more
-// to break away. 51/64 came from the old driver on the mat; 40 each is a
-// middle value for the DRV8833 and the PI integral (+/-80) covers the rest.
-const float PWM_OFFSET_LEFT = 40.0;   // ~16% duty
-const float PWM_OFFSET_RIGHT = 40.0;
-// Loop gain KP/KF ~1.4: a 10% speed error at 0.2 m/s now gives ~6 PWM of
-// correction instead of 2. Only possible because the speed is averaged over
-// SPEED_WINDOW periods (see updateMeasuredSpeeds). Raised 2026-11-19 after
-// the turn test showed wheels running ~3 cm/s off their commands uncorrected.
-const float KP_SPEED = 300.0;   // PWM per m/s of error
-const float KI_SPEED = 250.0;   // PWM per m/s per second. 600 wound up on every speed
-                                // change and the wheels overshot ~0.5 s late, which made
-                                // lane following oscillate (run 2026-11-19 16:42).
-const float I_BAND = 0.08;      // m/s: only integrate inside this error band (anti-windup)
+// ========== Wheel speed -> PWM ==========
+// The speed comes from a line measured with the Car Benchmark app (2026-11-29): the real
+// speed of the car over the floor, from a tape-measured distance and the run time, against
+// the right motor's PWM percent, with the motors on fast decay at 20 kHz:
+//     real speed (cm/s) = FF_CMPS_PER_PCT * percent + FF_INTERCEPT_CMPS     (R2 0.90, 8 runs)
+// The left motor needs LEFT_EXTRA_PCT more PWM than the right one for the same speed.
+// Measured only from 10 to 21 cm/s (50% to 59%): outside that the line is an
+// extrapolation, so add runs with the benchmark app and update these numbers.
+// No encoder is read to set the speed. The encoder correction below (KP/KI, on top of
+// the line) is off unless the page turns it on.
+const float FF_CMPS_PER_PCT = 1.15;
+const float FF_INTERCEPT_CMPS = -48.7;
+const float LEFT_EXTRA_PCT = 1.0;
+// Optional encoder correction on top, PI per wheel (speedControlEnabled, off by default).
+const float KP_SPEED = 3.0;     // PWM per cm/s of error
+const float KI_SPEED = 2.5;     // PWM per cm/s per second
+const float I_BAND = 8.0;       // cm/s: only integrate inside this error band (anti-windup)
 const float I_LIMIT = 50.0;     // max PWM the integral can add
 
-// With speed control off, only the feed-forward is used: power comes from
-// the target speed alone and the encoders don't correct it.
-int speedToPower(SpeedPI& pi, float kf, float offset, float target, float measured, float dt) {
+int speedToPower(SpeedPI& pi, bool isLeft, float target, float measured, float dt) {
   if (target == 0) { pi.integral = 0; return 0; }
-  float ff = kf * target + (target > 0 ? offset : -offset);
-  if (!speedControlEnabled) { pi.integral = 0; return (int)ff; }
-  float error = target - measured;
-  // Big errors are transients (just started, or a step in the command): let
-  // the feed-forward and P term handle those and only integrate the residual.
-  if (fabs(error) < I_BAND) {
-    pi.integral = constrain(pi.integral + KI_SPEED * error * dt, -I_LIMIT, I_LIMIT);
+  float pct = (fabs(target) - FF_INTERCEPT_CMPS) / FF_CMPS_PER_PCT;
+  if (isLeft) pct += LEFT_EXTRA_PCT;
+  float power = constrain(pct, 0.0f, 100.0f) * 2.55f;       // percent -> 0..255
+  if (speedControlEnabled) {
+    float sign = target > 0 ? 1.0f : -1.0f;
+    float error = target - measured;
+    if (fabs(error) < I_BAND) {
+      pi.integral = constrain(pi.integral + KI_SPEED * error * dt, -I_LIMIT, I_LIMIT);
+    }
+    return (int)(sign * power + KP_SPEED * error + pi.integral);
   }
-  return (int)(ff + KP_SPEED * error + pi.integral);
+  pi.integral = 0;
+  return (int)(target > 0 ? power : -power);
 }
 
 // ========== VL53L1X, BH1750, and lamps ==========
@@ -259,6 +289,15 @@ void writeLights(bool on) {
   digitalWrite(HEADLIGHTS, on ? HIGH : LOW);
 }
 
+// True if something acknowledges this I2C address. The sensor libraries' own
+// init is only run when it does, so the car still boots and drives with a
+// sensor unplugged (its readings stay -1).
+const uint8_t TOF_ADDRESS = 0x29;
+bool i2cPresent(uint8_t address) {
+  Wire.beginTransmission(address);
+  return Wire.endTransmission() == 0;
+}
+
 void setupSensors() {
   pinMode(REAR_LIGHT_1, OUTPUT);
   pinMode(REAR_LIGHT_2, OUTPUT);
@@ -268,17 +307,18 @@ void setupSensors() {
   Wire.begin();
   tof.setBus(&Wire);
   tof.setTimeout(500);
-  tofOk = tof.init();
+  tofOk = i2cPresent(TOF_ADDRESS) && tof.init();
   if (!tofOk) {
     Serial.println("VL53L1X not found on SDA/SCL");
   } else {
-    // Short mode reaches about 1.3 m, plenty for the stop distance, and allows
+    // Short mode reaches about 130 cm, plenty for the stop distance, and allows
     // the 20 ms minimum budget. The period must be at least the budget.
     tof.setDistanceMode(VL53L1X::Short);
     tof.setMeasurementTimingBudget(20000);
     tof.startContinuous(25);
   }
-  lightOk = lightMeter.begin(BH1750::CONTINUOUS_HIGH_RES_MODE, BH1750_ADDRESS, &Wire);
+  lightOk = i2cPresent(BH1750_ADDRESS) &&
+            lightMeter.begin(BH1750::CONTINUOUS_HIGH_RES_MODE, BH1750_ADDRESS, &Wire);
   if (!lightOk) Serial.println("BH1750 not found on SDA/SCL");
 }
 
@@ -286,20 +326,20 @@ void setupSensors() {
 // until the next one is ready.
 float readTofFront() {
   if (!tofOk) {
-    tofM = -1;
-    return tofM;
+    tofCm = -1;
+    return tofCm;
   }
   if (tof.dataReady()) {
     uint16_t mm = tof.read(false);
     lastTofMs = millis();
     // Out of range, low signal, and wrap-around come back as a non-valid
     // status with a meaningless distance (often 0). None is an obstacle.
-    if (tof.ranging_data.range_status == VL53L1X::RangeValid) tofM = mm / 1000.0f;
-    else tofM = -1;
+    if (tof.ranging_data.range_status == VL53L1X::RangeValid) tofCm = mm / 10.0f;
+    else tofCm = -1;
   } else if (millis() - lastTofMs > TOF_STALE_MS) {
-    tofM = -1;
+    tofCm = -1;
   }
-  return tofM;
+  return tofCm;
 }
 
 void updateLights() {
@@ -445,7 +485,7 @@ void lidarPoll() {
   }
 }
 
-// Nearest valid distance in meters within +/- half-width of centerDeg, or -1
+// Nearest valid distance in cm within +/- half-width of centerDeg, or -1
 float lidarSector(int centerDeg) {
   uint32_t now = millis();
   uint16_t best = 0;
@@ -455,7 +495,7 @@ float lidarSector(int centerDeg) {
       if (best == 0 || lidarMm[a] < best) best = lidarMm[a];
     }
   }
-  return best ? best / 1000.0 : -1.0;
+  return best ? best / 10.0 : -1.0;       // mm -> cm
 }
 
 // ========== Main ==========
@@ -557,18 +597,18 @@ void loop() {
     lastControl = now;
 
     float front = lidarSector(LIDAR_ANGLE_OFFSET_DEG);
-    frontM = front < 0 ? 10.0 : front;
+    frontCm = front < 0 ? 1000.0 : front;
     updateMeasuredSpeeds(dt);
 
     // Safety: stop on its own, no matter what Python says.
     // An obstacle brakes. Python going quiet coasts (see driveMotor).
     readTofFront();
-    bool tofClose = tofM >= 0 && tofM < STOP_DISTANCE_M;
+    bool tofClose = tofCm >= 0 && tofCm < STOP_DISTANCE_CM;
     bool wantEstop = runMode == "drive" || runMode == "heading_align" ||
                      runMode == "straight_test";
     unsigned long timeout = runMode == "web" ? WEB_TIMEOUT_MS : CMD_TIMEOUT_MS;
     bool pythonSilent = lastCmdMs == 0 || (now - lastCmdMs) > timeout;
-    estop = wantEstop && (tofClose || (front >= 0 && front < STOP_DISTANCE_M));
+    estop = wantEstop && (tofClose || (front >= 0 && front < STOP_DISTANCE_CM));
     if (estop || pythonSilent) {
       if (estop) brakeMotors();
       else stopMotors();
@@ -587,16 +627,16 @@ void loop() {
       }
       holdStraight(left, right);
       driveMotor(LEFT_IN1, LEFT_IN2,
-                 speedToPower(piLeft, KF_LEFT, PWM_OFFSET_LEFT, left, speedLeft, dt));
+                 speedToPower(piLeft, true, left, speedLeft, dt));
       driveMotor(RIGHT_IN1, RIGHT_IN2,
-                 speedToPower(piRight, KF_RIGHT, PWM_OFFSET_RIGHT, right, speedRight, dt));
+                 speedToPower(piRight, false, right, speedRight, dt));
     }
   }
 
   if (now - lastTelemetry >= TELEMETRY_PERIOD_MS) {
     lastTelemetry = now;
-    Bridge.notify("telemetry", speedLeft, speedRight, distLeft, distRight, frontM, estop);
-    Bridge.notify("sensors", tofM, lux, lightsOn);
+    Bridge.notify("telemetry", speedLeft, speedRight, distLeft, distRight, frontCm, estop);
+    Bridge.notify("sensors", tofCm, lux, lightsOn);
 
     float pdL, offL, pdR, offR;
     readTiming(timingLeft, pdL, offL);

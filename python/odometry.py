@@ -1,7 +1,7 @@
 """2D pose of the car in the lane frame, from wheel encoders + camera fixes.
 
 Lane frame (matches lane_detector / controller):
-  x      meters right of the lane center
+  x      right of the lane center, in real cm
   theta  radians; 0 = pointed along the lane, + = nose pointed right of the lane
 
 Encoders propagate the pose between camera frames. A good lane reading nudges
@@ -11,6 +11,7 @@ x and theta back toward what the camera sees so drift does not run away.
 import math
 
 import config
+import lanepath
 
 
 class LanePose:
@@ -46,13 +47,14 @@ class LanePose:
         dr = right - self._prev_right
         self._prev_left, self._prev_right = left, right
         # Telemetry reset or glitch.
-        if abs(dl) > 0.5 or abs(dr) > 0.5:
+        if abs(dl) > 50 or abs(dr) > 50:      # cm
             return
         ds = 0.5 * (dl + dr)
         # Vision heading +: nose right. Right wheel farther => turn left => theta down.
-        dtheta = (dl - dr) / max(config.WHEEL_BASE_M, 1e-3)
+        dtheta = (dl - dr) / max(config.WHEEL_BASE_CM, 0.1)
         mid = self.theta + 0.5 * dtheta
-        self.x += ds * math.sin(mid)
+        # ds and x are both real cm (lane_scale() is 1.0 since the controller works in real cm).
+        self.x += ds * math.sin(mid) * lanepath.lane_scale()
         self.theta += dtheta
 
     def lock(self, offset, heading):

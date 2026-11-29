@@ -16,7 +16,7 @@ telemetry = {
     "right_speed": 0.0,
     "left_dist": 0.0,
     "right_dist": 0.0,
-    "tof_front": 0.0,        # front lidar distance, meters
+    "tof_front": 0.0,        # front distance, cm
     "estop": False,
     "left_pd": 0.0,
     "left_ab": 0.0,
@@ -25,7 +25,7 @@ telemetry = {
 }
 
 sensors = {
-    "tof_m": -1.0,           # VL53L1X distance, meters; -1 if there is no reading
+    "tof_cm": -1.0,          # VL53L1X distance, cm; -1 if there is no reading
     "lux": -1.0,             # BH1750; -1 if there is no reading
     "lights_on": False,
 }
@@ -48,8 +48,8 @@ _pending = {
     "left": 0.0,
     "right": 0.0,
     "mode": "idle",
-    "speed_control": True,   # per-wheel encoder PI, web page toggle
-    "straight_hold": True,   # encoder-difference straightening, web page toggle
+    "speed_control": False,  # encoder PI on top of the measured PWM line, web page toggle
+    "straight_hold": False,  # encoder-difference straightening, web page toggle
     "all_lights": False,
     "rear1": False,
     "rear2": False,
@@ -75,21 +75,21 @@ def _on_timing(left_pd, left_ab, right_pd, right_ab):
     telemetry["right_ab"] = float(right_ab)
 
 
-def _on_sensors(tof_m, lux, lights_on):
-    sensors["tof_m"] = float(tof_m)
+def _on_sensors(tof_cm, lux, lights_on):
+    sensors["tof_cm"] = float(tof_cm)
     sensors["lux"] = float(lux)
     sensors["lights_on"] = bool(lights_on)
 
 
 def _on_lidar(front, back, left, right, good, bad, nbytes):
-    def meters(value):
+    def cm(value):
         value = float(value)
         return value if value >= 0 else float("inf")
 
-    lidar_stats["front"] = meters(front)
-    lidar_stats["back"] = meters(back)
-    lidar_stats["left"] = meters(left)
-    lidar_stats["right"] = meters(right)
+    lidar_stats["front"] = cm(front)
+    lidar_stats["back"] = cm(back)
+    lidar_stats["left"] = cm(left)
+    lidar_stats["right"] = cm(right)
     lidar_stats["good"] = int(good)
     lidar_stats["bad"] = int(bad)
     lidar_stats["bytes"] = int(nbytes)
@@ -285,7 +285,7 @@ def motor_test(stop_event=None):
             stop()
             moved_l = telemetry["left_dist"] - start_l
             moved_r = telemetry["right_dist"] - start_r
-            tick = config.METERS_PER_TICK or 1
+            tick = config.CM_PER_TICK or 1
             print(f"  encoder ticks  left={moved_l / tick:.0f}  right={moved_r / tick:.0f}")
             if not _wait(1.0, stop_event):
                 break

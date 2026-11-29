@@ -104,15 +104,15 @@ def run_sweep():
 
     # --- Table: same duty cycle on both motors ---
     print()
-    print("Duty |  Left m/s (±sd)   | Right m/s (±sd)   |  R-L m/s | R vs L  | Steadiness L / R")
+    print("Duty |  Left cm/s (±sd)  | Right cm/s (±sd)  | R-L cm/s | R vs L  | Steadiness L / R")
     print("-----+-------------------+-------------------+----------+---------+-----------------")
     for r in results:
         diff = r["right"] - r["left"]
         pct = 100 * diff / r["left"] if r["left"] > 0 else float("nan")
         cv_l = 100 * r["left_sd"] / r["left"] if r["left"] > 0 else float("nan")
         cv_r = 100 * r["right_sd"] / r["right"] if r["right"] > 0 else float("nan")
-        print(f"{r['duty']:3d}% | {r['left']:.3f} (±{r['left_sd']:.3f}) | "
-              f"{r['right']:.3f} (±{r['right_sd']:.3f}) | {diff:+.3f}   | {pct:+6.1f}% | "
+        print(f"{r['duty']:3d}% | {r['left']:.1f} (±{r['left_sd']:.1f}) | "
+              f"{r['right']:.1f} (±{r['right_sd']:.1f}) | {diff:+.1f}   | {pct:+6.1f}% | "
               f"{cv_l:5.1f}% / {cv_r:5.1f}%")
     print("(Steadiness = speed jitter as % of speed; lower is more consistent)")
 

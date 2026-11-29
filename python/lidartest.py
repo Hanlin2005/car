@@ -11,8 +11,8 @@ lidar = Lidar()
 _last_warning = 0.0
 
 
-def _fmt(meters):
-    return "  ---  " if meters == float("inf") else f"{meters:5.2f} m"
+def _fmt(cm):
+    return "  ---  " if cm == float("inf") else f"{cm:5.0f} cm"
 
 
 def _warn(message):

@@ -6,12 +6,12 @@ it. That mapping needs the camera's focal length, tilt, and height:
   focal length  from CAMERA_HFOV_DEG
   tilt          from the horizon row the lane detector learns (where the
                 lane lines meet), or LANE_HORIZON_FRAC before it has one
-  height        from the lane width: the tape LANE_WIDTH_M apart appears
+  height        from the lane width: the tape LANE_WIDTH_CM apart appears
                 lane_width_px apart on the bottom row, which only fits one
                 camera height
 
 So the view needs no extra measurements, but its scale is only as right as
-LANE_WIDTH_M. Straight tape should come out as two parallel lines; if they
+LANE_WIDTH_CM. Straight tape should come out as two parallel lines; if they
 splay apart or pinch together far away, the horizon (tilt) is off.
 """
 
@@ -21,7 +21,7 @@ import config
 
 
 def camera_pose(width, height, horizon_row, lane_px):
-    """(focal_px, tilt_rad, camera_height_m), or None if the geometry is unusable.
+    """(focal_px, tilt_rad, camera_height_cm), or None if the geometry is unusable.
 
     tilt is how far the optical axis points below horizontal.
     """
@@ -33,10 +33,10 @@ def camera_pose(width, height, horizon_row, lane_px):
     below = tilt + math.atan2(bottom - cy, focal)
     if below <= 0.01 or lane_px <= 0:
         return None
-    # The bottom row hits the floor this far ahead, per meter of camera height.
+    # The bottom row hits the floor this far ahead, per cm of camera height.
     ahead_per_h = 1 / math.tan(below)
     depth_per_h = math.sin(tilt) + ahead_per_h * math.cos(tilt)
-    cam_h = focal * config.LANE_WIDTH_M / (lane_px * depth_per_h)
+    cam_h = focal * config.LANE_WIDTH_CM / (lane_px * depth_per_h)
     return focal, tilt, cam_h
 
 
@@ -45,15 +45,15 @@ class BirdsEye:
         import cv2
         import numpy as np
         self._cv2, self._np = cv2, np
-        self.scale = config.BIRDSEYE_PX_PER_M
-        self.half_w = config.BIRDSEYE_HALF_WIDTH_M
-        self.ahead = config.BIRDSEYE_RANGE_M
-        self.behind = 0.22    # room below the camera to draw the car
+        self.scale = config.BIRDSEYE_PX_PER_CM
+        self.half_w = config.BIRDSEYE_HALF_WIDTH_CM
+        self.ahead = config.BIRDSEYE_RANGE_CM
+        self.behind = 22    # room below the camera to draw the car
         self.size = (int(2 * self.half_w * self.scale),
                      int((self.ahead + self.behind) * self.scale))
 
     def _to_px(self, x_m, z_m):
-        """Floor point (meters right, meters ahead of the camera) -> view pixel."""
+        """Floor point (cm right, cm ahead of the camera) -> view pixel."""
         return (int(round(self.size[0] / 2 + x_m * self.scale)),
                 int(round((self.ahead - z_m) * self.scale)))
 
@@ -94,14 +94,14 @@ class BirdsEye:
 
         self._grid(out)
         self._car(out)
-        self._text(out, f"cam {cam_h * 100:.0f} cm up, tilt {math.degrees(tilt):+.0f} deg",
+        self._text(out, f"cam {cam_h:.0f} cm up, tilt {math.degrees(tilt):+.0f} deg",
                    (200, 200, 200))
         return out
 
     def _grid(self, img):
         cv2 = self._cv2
         grey = (70, 70, 70)
-        step = 0.1
+        step = 10
         x = 0.0
         while x <= self.half_w:
             for sx in ((x, -x) if x else (0.0,)):
@@ -111,15 +111,15 @@ class BirdsEye:
         while z <= self.ahead + 1e-6:
             y = self._to_px(0, z)[1]
             cv2.line(img, (0, y), (self.size[0], y), grey, 1)
-            if z > 0 and abs(z * 10 - round(z * 10)) < 1e-6 and round(z * 10) % 5 == 0:
-                cv2.putText(img, f"{z:.1f} m", (3, y - 3), cv2.FONT_HERSHEY_SIMPLEX,
+            if z > 0 and abs(z - round(z)) < 1e-6 and round(z) % 50 == 0:
+                cv2.putText(img, f"{z:.0f} cm", (3, y - 3), cv2.FONT_HERSHEY_SIMPLEX,
                             0.35, (160, 160, 160), 1, cv2.LINE_AA)
             z += step
 
     def _car(self, img):
         cv2 = self._cv2
-        half = config.WHEEL_BASE_M / 2 + 0.02
-        cv2.rectangle(img, self._to_px(-half, -0.02), self._to_px(half, -self.behind + 0.01),
+        half = config.WHEEL_BASE_CM / 2 + 2
+        cv2.rectangle(img, self._to_px(-half, -2), self._to_px(half, -self.behind + 1),
                       (0, 200, 0), 2)
         cv2.circle(img, self._to_px(0, 0), 3, (255, 255, 255), -1)
 

@@ -6,7 +6,7 @@ rest of the program uses: set a speed, set a raw duty cycle, or read telemetry.
 
 import hardware
 
-# Latest wheel data. Speeds are m/s, distances are meters since startup.
+# Latest wheel data. Speeds are cm/s, distances are cm since startup.
 telemetry = hardware.telemetry
 
 

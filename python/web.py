@@ -15,7 +15,9 @@ from urllib.parse import parse_qs, urlparse
 import car_link
 import config
 import hardware
+import lanepath
 import modes
+import rowcal
 import vision
 
 _command = {"left": 0.0, "right": 0.0, "blocked": False}
@@ -29,7 +31,15 @@ _PAGE = r"""<!DOCTYPE html>
 <style>
   body { margin: 0; background: #14160f; color: #ece7da;
          font: 16px/1.4 "Segoe UI", sans-serif; }
-  main { max-width: 680px; margin: 0 auto; padding: 16px; }
+  main { max-width: 1060px; margin: 0 auto; padding: 16px; }
+  /* Everything but the two views stays in a narrow column. */
+  main > *:not(.views) { max-width: 680px; margin-left: auto; margin-right: auto; }
+  .views { display: grid; grid-template-columns: 21fr 10fr; gap: 12px; align-items: start; }
+  .views .floor { position: relative; background: #000; }
+  .views .floor img { display: block; width: 100%; height: auto; image-rendering: pixelated; }
+  .views .floor .cap { position: absolute; left: 6px; top: 4px; margin: 0; font-size: 12px;
+                       color: #c8c2b2; text-shadow: 0 0 3px #000; pointer-events: none; }
+  @media (max-width: 760px) { .views { grid-template-columns: 1fr; } }
   h1 { font-size: 20px; font-weight: 600; margin: 0 0 12px; }
   h2 { font-size: 15px; font-weight: 600; margin: 18px 0 8px; color: #c8c2b2; }
   .view { position: relative; background: #000; }
@@ -62,6 +72,14 @@ _PAGE = r"""<!DOCTYPE html>
   .lanes3 .cell.blocked { box-shadow: inset 0 0 0 2px #ff7a1a; }
   .lanes3 .cell.blocked::after { content: " \25A0"; color: #ff7a1a; }
   #lane-text { color: #c8c2b2; font-size: 14px; min-width: 7em; }
+  .steer { display: flex; align-items: center; gap: 8px; flex: 1; max-width: 320px; }
+  .steer .arrow { font-size: 22px; color: #46493c; transition: color 0.1s; }
+  .steer .arrow.l.on, #steer-l.on { color: #00c8ff; }
+  #steer-r.on { color: #ffa500; }
+  .steer .gauge { position: relative; flex: 1; height: 14px; background: #26291e; border-radius: 7px; overflow: hidden; }
+  .steer .gauge .fill { position: absolute; top: 0; bottom: 0; width: 0; }
+  .steer .gauge .mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ece7da; }
+  #steer-text { color: #c8c2b2; font-size: 14px; min-width: 11em; }
   details { margin: 12px 0 0; }
   summary { cursor: pointer; color: #c8c2b2; font-weight: 600; font-size: 15px; }
   img.birdseye { display: block; margin: 8px auto 0; max-width: 100%; height: auto;
@@ -97,17 +115,42 @@ _PAGE = r"""<!DOCTYPE html>
   #log { background: #0b0c08; border: 1px solid #33372a; border-radius: 6px;
          height: 220px; overflow-y: auto; margin: 0; padding: 8px;
          font: 12px/1.35 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; }
+  .rowline { position: absolute; left: 0; right: 0; height: 0; border-top: 2px solid #ff3bd0; z-index: 6;
+             cursor: ns-resize; touch-action: none; }
+  .rowline::before { content: ""; position: absolute; left: 0; right: 0; top: -12px; height: 24px; }
+  .rowline span { position: absolute; left: 6px; top: -22px; background: rgba(20,22,15,0.85); color: #ff9bea;
+                  padding: 1px 6px; border-radius: 4px; font: 13px ui-monospace, Menlo, monospace; pointer-events: none; }
+  .rowtick { position: absolute; right: 0; height: 0; border-top: 1px solid rgba(255,255,255,0.35); width: 34px;
+             z-index: 5; pointer-events: none; }
+  .rowtick span { position: absolute; right: 2px; top: -14px; color: #c8c2b2; font: 11px ui-monospace, Menlo, monospace;
+                  text-shadow: 0 0 3px #000; }
+  #rowcal table { width: 100%; border-collapse: collapse; font: 13px ui-monospace, Menlo, monospace; margin-top: 8px; }
+  #rowcal td, #rowcal th { padding: 3px 6px; text-align: right; border-bottom: 1px solid #2a2d20; }
+  #rowcal th:first-child, #rowcal td:first-child { text-align: left; }
+  #rowcal input[type=number] { width: 90px; font: inherit; padding: 4px 6px; color: #ece7da; background: #0b0c08;
+                               border: 1px solid #5e654c; border-radius: 4px; }
+  #rowcal button { height: auto; font-size: 14px; padding: 4px 10px; }
+  #rowcal .rowtools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 </style>
 </head>
 <body>
 <main>
   <h1>Car</h1>
+  <div class="views">
   <div class="view">
     <img id="video" src="/stream.mjpg" alt="Camera">
+    <div id="rowticks"></div>
+    <div id="rowline" class="rowline hidden"><span id="rowlabel"></span></div>
     <p id="novideo" class="novideo">No camera frame yet. Check the camera ribbon cable on the Media Carrier.</p>
     <button type="button" id="lane-left" class="lanebtn left hidden" disabled title="Merge left">&#9664;<span>Left</span></button>
     <button type="button" id="lane-right" class="lanebtn right hidden" disabled title="Merge right"><span>Right</span>&#9654;</button>
   </div>
+  <div class="floor">
+    <img id="birdseye" src="/birdseye.mjpg" alt="Top-down view of the floor ahead">
+    <p class="cap">Top-down</p>
+  </div>
+  </div>
+  <p class="note">Left: the camera with the lane lines found, the distance from the car to each line (cm), and the aim point pure pursuit steers at. Right: the same floor seen from above; grid squares are 10 cm, the green box is the car. The scale comes from LANE_WIDTH_CM, so it is only as right as that number.</p>
   <div class="lanebar">
     <span class="title">Lane</span>
     <div class="lanes3" id="lane-diagram" aria-label="Which lane the camera sees">
@@ -118,22 +161,44 @@ _PAGE = r"""<!DOCTYPE html>
     </div>
     <span id="lane-text">No lane</span>
   </div>
+  <div class="lanebar" id="steer-bar">
+    <span class="title">Steering</span>
+    <div class="steer" aria-label="Which way the car is correcting">
+      <span class="arrow" id="steer-l">&#9664;</span>
+      <div class="gauge"><div class="fill" id="steer-fill"></div><div class="mid"></div></div>
+      <span class="arrow" id="steer-r">&#9654;</span>
+    </div>
+    <span id="steer-text">not driving</span>
+  </div>
 
   <div class="lanebar">
     <span class="title">Obstacle</span>
     <span id="obstacle-text">None seen</span>
   </div>
 
+  <details id="rowcal">
+    <summary>Distance calibration (image row to real distance)</summary>
+    <p class="note">1. Put an object on the floor at a measured distance from the lens. 2. Drag the pink line on the camera view to the object's bottom edge, where it touches the floor (or use the buttons / arrow keys). 3. Type the real distance and press Record. Repeat at 5 or more distances (for example 25, 30, 40, 50, 75, 100 cm). The short marks on the right edge of the video are where the current calibration puts those distances.</p>
+    <div class="rowtools">
+      <label>Row <input id="row-input" type="number" min="0" max="239.5" step="0.5"></label>
+      <button type="button" id="row-up">&#9650; 1</button><button type="button" id="row-down">&#9660; 1</button>
+      <span>current calibration says: <b id="row-model">-</b></span>
+    </div>
+    <div class="rowtools">
+      <label>Real distance (cm) <input id="row-real" type="number" min="1" step="0.5" inputmode="decimal"></label>
+      <button type="button" id="row-record">Record</button>
+      <button type="button" id="row-clear">Clear all</button>
+      <a href="/rowpoints.csv" download="row-distance-points.csv" style="color:#c8c2b2">Download CSV</a>
+    </div>
+    <table><thead><tr><th>#</th><th>row</th><th>real cm</th><th>model cm</th><th>error</th><th></th></tr></thead><tbody id="row-table"></tbody></table>
+    <pre id="row-fit" style="white-space:pre-wrap;font:13px/1.4 ui-monospace,Menlo,monospace;color:#9fd77a;margin:8px 0 0"></pre>
+    <p class="note">The points are saved on the car (row-distance-points.json in the app folder), so I can read them. The fit keeps the camera height from config and adjusts the horizon (and the focal length with 3 or more points).</p>
+  </details>
+
   <details id="obstacle-panel">
     <summary>Obstacle mask (orange segmentation)</summary>
     <img id="obstacle-mask" class="birdseye" alt="Camera view with only the orange pixels lit">
     <p class="hint">Lit pixels are what counts as orange. Boxes are blobs that passed the shape checks. Adjust OBSTACLE_HSV_RANGES in config.py until the obstacle is lit and the red tape is not.</p>
-  </details>
-
-  <details id="birdseye-panel">
-    <summary>Top-down view</summary>
-    <img id="birdseye" class="birdseye" alt="Top-down view of the floor ahead">
-    <p class="note">The camera image mapped onto the floor. Grid squares are 10 cm; the green box is the car. Straight tape should show as two parallel lines one lane width apart. The scale comes from LANE_WIDTH_M, so it is only as right as that number.</p>
   </details>
 
   <label class="check">
@@ -163,16 +228,16 @@ _PAGE = r"""<!DOCTYPE html>
   <p id="all-lights-error" class="bad" role="status" hidden></p>
 
   <label class="speed">Speed
-    <input id="speed" type="range" min="0.05" max="0.75" step="0.01" value="0.30">
-    <span id="speed-label">0.30 m/s</span>
+    <input id="speed" type="range" min="0" max="75" step="1" value="30">
+    <span id="speed-label">30 cm/s</span>
   </label>
-  <p class="note">Manual driving, lane following, and the straight-line test use this speed. A close obstacle uses half of it.</p>
+  <p class="note">Manual driving and lane following use this speed. A close obstacle uses half of it. At 0, lane following runs but the wheels stay still ("observe"): push the car by hand along the lane and watch the aim point on the video.</p>
   <label class="check">
-    <input id="speed-control" type="checkbox" checked>
-    Wheel speed control (encoders)
-    <span id="speed-control-label" class="state">On</span>
+    <input id="speed-control" type="checkbox">
+    Encoder correction on top of the measured PWM line
+    <span id="speed-control-label" class="state">Off</span>
   </label>
-  <p class="note">On: each wheel's encoder corrects its power to hold the commanded speed. Off: power comes from the speed alone, so the wheels can run at different speeds. Applies to every driving mode.</p>
+  <p class="note">Off (normal): each wheel's PWM comes only from the speed line measured with the Car Benchmark app (the encoders are not used to set the speed). On: the wheel encoders also add a correction (PI) on top. Applies to every driving mode.</p>
 
   <h2>Vision lane following</h2>
   <label class="check">
@@ -189,7 +254,7 @@ _PAGE = r"""<!DOCTYPE html>
     <input id="merge" type="range" min="0.5" max="3.0" step="0.1" value="1.0">
     <span id="merge-label">1.0×</span>
   </label>
-  <p class="note">How sharply the car changes lanes (buttons and obstacle avoidance). 1.0 crosses in 0.8 m of track at cruise speed. Higher is sharper: the crossing gets shorter and the car slows for it (2.0 = 0.4 m at half speed). Below 1.0 is a long gentle drift.</p>
+  <p class="note">How sharply the car changes lanes (buttons and obstacle avoidance). 1.0 crosses in 80 cm of track at cruise speed. Higher is sharper: the crossing gets shorter and the car slows for it (2.0 = 40 cm at half speed). Below 1.0 is a long gentle drift.</p>
 
   <div id="lanes" class="hidden">
     <p class="note">Merge with the Left / Right buttons on the video. A greyed button means that lane is not in view, not clear, or the car is already at that edge. Each change prints its time, heading, overshoot and a verdict below.</p>
@@ -219,9 +284,9 @@ _PAGE = r"""<!DOCTYPE html>
       <span id="correction-label">Off</span>
     </label>
     <label class="check">
-      <input id="straight-hold" type="checkbox" checked>
-      Lane following via encoder difference
-      <span id="straight-hold-label" class="state">On</span>
+      <input id="straight-hold" type="checkbox">
+      Straight driving via encoder difference
+      <span id="straight-hold-label" class="state">Off</span>
     </label>
     <p class="note">On while driving straight: the wheel that has travelled further is slowed. Turning leaves this off.</p>
     <div class="pad">
@@ -374,6 +439,7 @@ function apply(data) {
   showLanes(data);
   showCurrentLane(data.lane);
   showObstacle(data.obstacle);
+  showSteer(data.steer);
   runBtn.disabled = running !== null;
   haltBtn.disabled = running === null;
   stateEl.classList.toggle("bad", data.result && data.result.startsWith("error"));
@@ -420,11 +486,11 @@ function show(data, ok) {
     link.textContent = "No connection to the Uno Q";
     return;
   }
-  const l = data.left.toFixed(2);
-  const r = data.right.toFixed(2);
+  const l = data.left.toFixed(1);
+  const r = data.right.toFixed(1);
   link.textContent = data.blocked
-    ? "Front is blocked. Reverse still works. Wheels " + l + " / " + r + " m/s"
-    : "Wheels " + l + " / " + r + " m/s";
+    ? "Front is blocked. Reverse still works. Wheels " + l + " / " + r + " cm/s"
+    : "Wheels " + l + " / " + r + " cm/s";
 }
 
 function breakDuties() {
@@ -479,13 +545,15 @@ async function send() {
 }
 
 function showSpeed() {
-  speedLabel.textContent = Number(speed.value).toFixed(2) + " m/s";
+  speedLabel.textContent = Number(speed.value) === 0 ? "0 (observe only)"
+                                                      : Number(speed.value).toFixed(0) + " cm/s";
 }
-const savedSpeed = Number(localStorage.getItem("speed"));
-if (savedSpeed >= 0.05 && savedSpeed <= 0.75) speed.value = String(savedSpeed);
+// New key: the old "speed" was saved in m/s.
+const savedSpeed = Number(localStorage.getItem("speedCm"));
+if (localStorage.getItem("speedCm") !== null && savedSpeed >= 0 && savedSpeed <= 75) speed.value = String(savedSpeed);
 showSpeed();
 function postSpeed() {
-  localStorage.setItem("speed", speed.value);
+  localStorage.setItem("speedCm", speed.value);
   showSpeed();
   post("/speed", {speed: Number(speed.value)}).catch(() => {});
 }
@@ -497,8 +565,8 @@ speed.addEventListener("input", postSpeed);
 speed.addEventListener("change", () => { speedDragging = false; postSpeed(); });
 
 function showSensors(data) {
-  const tof = typeof data.tof_m === "number" && data.tof_m >= 0
-    ? data.tof_m.toFixed(2) + " m" : "no reading";
+  const tof = typeof data.tof_cm === "number" && data.tof_cm >= 0
+    ? data.tof_cm.toFixed(0) + " cm" : "no reading";
   const level = typeof data.lux === "number" && data.lux >= 0
     ? Math.round(data.lux) + " lux" : "no reading";
   sensorsEl.textContent = "ToF " + tof + " | " + level + " | lights " + (data.lights_on ? "on" : "off");
@@ -528,6 +596,25 @@ obstaclePanel.addEventListener("toggle", () => {
   localStorage.setItem("obstacleMask", obstaclePanel.open ? "1" : "0");
   showObstacleMask();
 });
+const steerL = document.getElementById("steer-l"), steerR = document.getElementById("steer-r");
+const steerFill = document.getElementById("steer-fill"), steerText = document.getElementById("steer-text");
+function showSteer(s) {
+  steerL.classList.remove("on"); steerR.classList.remove("on");
+  steerFill.style.width = "0";
+  if (!s) { steerText.textContent = "not driving"; return; }
+  const pct = Math.round(s.fraction * 50);              // each side of the centre is 50% of the gauge
+  if (s.direction === "left") {
+    steerL.classList.add("on"); steerFill.style.background = "#00c8ff";
+    steerFill.style.left = (50 - pct) + "%"; steerFill.style.width = pct + "%";
+    steerText.textContent = "correcting LEFT";
+  } else if (s.direction === "right") {
+    steerR.classList.add("on"); steerFill.style.background = "#ffa500";
+    steerFill.style.left = "50%"; steerFill.style.width = pct + "%";
+    steerText.textContent = "correcting RIGHT";
+  } else {
+    steerText.textContent = "straight";
+  }
+}
 function showObstacle(o) {
   const blocked = o && typeof o.lane === "number" ? o.lane : null;
   laneCells.forEach((cell) => {
@@ -535,30 +622,16 @@ function showObstacle(o) {
   });
   if (!o) { obstacleText.textContent = "None seen"; return; }
   let txt = (o.count > 1 ? o.count + " seen, nearest " : "");
-  if (o.forward_m === null) txt += "distance unknown";
+  if (o.forward_cm === null) txt += "distance unknown";
   else {
-    const side = o.lateral_m < -0.02 ? " left" : o.lateral_m > 0.02 ? " right" : "";
-    txt += o.forward_m.toFixed(2) + " m ahead, " + Math.abs(o.lateral_m * 100).toFixed(0) + " cm" + side;
+    const side = o.lateral_cm < -2 ? " left" : o.lateral_cm > 2 ? " right" : "";
+    txt += o.forward_cm.toFixed(0) + " cm ahead, " + Math.abs(o.lateral_cm).toFixed(0) + " cm" + side;
   }
   const names = ["left lane (1)", "middle lane (2)", "right lane (3)"];
   if (blocked !== null) txt += " · in the " + names[blocked];
-  else if (o.forward_m !== null) txt += " · lane unknown";
+  else if (o.forward_cm !== null) txt += " · lane unknown";
   obstacleText.textContent = txt;
 }
-const birdseyePanel = document.getElementById("birdseye-panel");
-const birdseyeImg = document.getElementById("birdseye");
-function showBirdseye() {
-  // Only stream while open: the car draws the view only while someone watches.
-  if (birdseyePanel.open) birdseyeImg.src = "/birdseye.mjpg";
-  else birdseyeImg.removeAttribute("src");
-}
-birdseyePanel.open = localStorage.getItem("birdseye") === "1";
-showBirdseye();
-birdseyePanel.addEventListener("toggle", () => {
-  localStorage.setItem("birdseye", birdseyePanel.open ? "1" : "0");
-  showBirdseye();
-});
-
 function showBreakDuty() {
   const duty = Number(breakDuty.value);
   const pwm = Math.round(duty * 255 / 100);
@@ -602,11 +675,12 @@ breakSpin.addEventListener("lostpointercapture", endBreakSpin);
 function showSpeedControl() {
   speedControlLabel.textContent = speedControl.checked ? "On" : "Off";
 }
-const savedSpeedControl = localStorage.getItem("speedControl");
-speedControl.checked = savedSpeedControl === null ? true : savedSpeedControl === "1";
+// New keys (V2): the car now sets wheel PWM from the measured speed line, so these start off.
+const savedSpeedControl = localStorage.getItem("speedControlV2");
+speedControl.checked = savedSpeedControl === "1";
 showSpeedControl();
 speedControl.addEventListener("change", () => {
-  localStorage.setItem("speedControl", speedControl.checked ? "1" : "0");
+  localStorage.setItem("speedControlV2", speedControl.checked ? "1" : "0");
   showSpeedControl();
   post("/speed-control", {enabled: speedControl.checked}).catch(() => {});
 });
@@ -614,11 +688,11 @@ speedControl.addEventListener("change", () => {
 function showStraightHold() {
   straightHoldLabel.textContent = straightHold.checked ? "On" : "Off";
 }
-const savedHold = localStorage.getItem("straightHold");
-straightHold.checked = savedHold === null ? true : savedHold === "1";
+const savedHold = localStorage.getItem("straightHoldV2");
+straightHold.checked = savedHold === "1";
 showStraightHold();
 straightHold.addEventListener("change", () => {
-  localStorage.setItem("straightHold", straightHold.checked ? "1" : "0");
+  localStorage.setItem("straightHoldV2", straightHold.checked ? "1" : "0");
   showStraightHold();
   post("/straight-hold", {enabled: straightHold.checked}).catch(() => {});
 });
@@ -872,9 +946,9 @@ async function refresh() {
     }
     // The server owns the speed: another page (or device) may have moved it.
     if (typeof data.speed === "number" && !speedDragging &&
-        Math.abs(data.speed - Number(speed.value)) > 0.001) {
+        Math.abs(data.speed - Number(speed.value)) > 0.01) {
       speed.value = String(data.speed);
-      localStorage.setItem("speed", speed.value);
+      localStorage.setItem("speedCm", speed.value);
       showSpeed();
     }
     if (running === "light_test" && data.lamps &&
@@ -897,6 +971,127 @@ async function refresh() {
     novideo.classList.remove("hidden");
   }
 }
+
+// ---------------------------------------------------------------- distance calibration
+const rowcal = document.getElementById("rowcal");
+const rowline = document.getElementById("rowline");
+const rowticks = document.getElementById("rowticks");
+const rowlabel = document.getElementById("rowlabel");
+const rowInput = document.getElementById("row-input");
+const videoImg = document.getElementById("video");
+let calInfo = {frame_w: 320, frame_h: 240, pose: [321.3, 110.6, 10.16]};
+let rowVal = Number(localStorage.getItem("rowcal_row") || 160);
+let rowPoints = [];
+function modelDist(row, hz, f) {
+  const H = calInfo.frame_h, ch = calInfo.pose[2];
+  f = f === undefined ? calInfo.pose[0] : f; hz = hz === undefined ? calInfo.pose[1] : hz;
+  const ang = Math.atan2(H / 2 - hz, f) + Math.atan((row - H / 2) / f);
+  return ang > 0.002 ? ch / Math.tan(ang) : Infinity;
+}
+function modelRow(z) {
+  const H = calInfo.frame_h, [f, hz, ch] = calInfo.pose;
+  const tilt = Math.atan2(H / 2 - hz, f), s = Math.sin(tilt), c = Math.cos(tilt);
+  return H / 2 + f * (ch * c - z * s) / (ch * s + z * c);
+}
+function imgGeom() {
+  const r = videoImg.getBoundingClientRect(), w = videoImg.parentElement.getBoundingClientRect();
+  return {top: r.top - w.top, height: r.height, rectTop: r.top};
+}
+function layoutRowcal() {
+  const open = rowcal.open;
+  rowline.classList.toggle("hidden", !open);
+  rowticks.innerHTML = "";
+  if (!open) return;
+  const g = imgGeom();
+  rowline.style.top = (g.top + rowVal / calInfo.frame_h * g.height) + "px";
+  rowlabel.textContent = "row " + rowVal.toFixed(1);
+  rowInput.value = rowVal;
+  const d = modelDist(rowVal);
+  document.getElementById("row-model").textContent = isFinite(d) ? d.toFixed(1) + " cm" : "above the horizon";
+  for (const z of [25, 30, 40, 50, 60, 75, 100, 150]) {
+    const row = modelRow(z);
+    if (row < 0 || row > calInfo.frame_h) continue;
+    const t = document.createElement("div");
+    t.className = "rowtick"; t.style.top = (g.top + row / calInfo.frame_h * g.height) + "px";
+    t.innerHTML = "<span>" + z + "</span>";
+    rowticks.appendChild(t);
+  }
+}
+function setRow(v) {
+  v = Math.max(0, Math.min(calInfo.frame_h - 0.5, Math.round(Number(v) * 2) / 2));
+  if (!isFinite(v)) return;
+  rowVal = v; localStorage.setItem("rowcal_row", String(v)); layoutRowcal();
+}
+rowline.addEventListener("pointerdown", (e) => { rowline.setPointerCapture(e.pointerId); e.preventDefault(); });
+rowline.addEventListener("pointermove", (e) => {
+  if (!rowline.hasPointerCapture(e.pointerId)) return;
+  const g = imgGeom();
+  setRow((e.clientY - g.rectTop) / g.height * calInfo.frame_h);
+});
+rowInput.addEventListener("change", () => setRow(rowInput.value));
+document.getElementById("row-up").addEventListener("click", () => setRow(rowVal - 1));
+document.getElementById("row-down").addEventListener("click", () => setRow(rowVal + 1));
+rowInput.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowUp") { e.preventDefault(); setRow(rowVal - 0.5); }
+  if (e.key === "ArrowDown") { e.preventDefault(); setRow(rowVal + 0.5); }
+});
+rowcal.addEventListener("toggle", layoutRowcal);
+window.addEventListener("resize", layoutRowcal);
+videoImg.addEventListener("load", layoutRowcal);
+
+async function savePoints() {
+  try { const r = await post("/rowpoints", {points: rowPoints}); rowPoints = r.points || rowPoints; } catch (e) {}
+  renderPoints();
+}
+document.getElementById("row-record").addEventListener("click", async () => {
+  const cm = Number(document.getElementById("row-real").value);
+  if (!(cm > 0)) { alert("Type the real distance in cm first."); return; }
+  rowPoints.push({row: rowVal, cm: cm, t: Date.now()});
+  document.getElementById("row-real").value = "";
+  await savePoints();
+});
+document.getElementById("row-clear").addEventListener("click", async () => {
+  if (confirm("Delete all recorded points?")) { rowPoints = []; await savePoints(); }
+});
+document.getElementById("row-table").addEventListener("click", async (e) => {
+  if (e.target.dataset.del !== undefined) { rowPoints.splice(Number(e.target.dataset.del), 1); await savePoints(); }
+});
+function fitRows(pts, freeFocal) {
+  const err = (h, f) => { let s = 0; for (const p of pts) { const d = modelDist(p.row, h, f); if (!isFinite(d)) return Infinity; s += ((d - p.cm) / p.cm) ** 2; } return Math.sqrt(s / pts.length); };
+  let best = {e: Infinity, h: calInfo.pose[1], f: calInfo.pose[0]};
+  const fs = freeFocal ? Array.from({length: 86}, (_, i) => 180 + i * 4) : [calInfo.pose[0]];
+  for (const f of fs) for (let h = 40; h <= 160; h += 0.25) { const e = err(h, f); if (e < best.e) best = {e: e, h: h, f: f}; }
+  return best;
+}
+function renderPoints() {
+  const rows = rowPoints.map((p, i) => {
+    const m = modelDist(p.row);
+    const e = isFinite(m) ? ((m - p.cm) / p.cm * 100) : NaN;
+    return "<tr><td>" + (i + 1) + "</td><td>" + p.row.toFixed(1) + "</td><td>" + p.cm + "</td><td>" +
+      (isFinite(m) ? m.toFixed(1) : "-") + "</td><td>" + (isFinite(e) ? (e >= 0 ? "+" : "") + e.toFixed(0) + "%" : "-") +
+      "</td><td><button data-del='" + i + "'>x</button></td></tr>";
+  });
+  document.getElementById("row-table").innerHTML = rows.join("");
+  const out = [];
+  if (rowPoints.length >= 1) {
+    const cur = fitRows(rowPoints.map((p) => p), false); // horizon only
+    const f = fitRows(rowPoints, false);
+    let curErr = 0; for (const p of rowPoints) curErr += ((modelDist(p.row) - p.cm) / p.cm) ** 2;
+    out.push("current calibration, rms error: " + (Math.sqrt(curErr / rowPoints.length) * 100).toFixed(0) + "%");
+    out.push("fit, horizon only (focal " + calInfo.pose[0] + ", height " + calInfo.pose[2] + " kept): horizon " + f.h.toFixed(2) + ", rms error " + (f.e * 100).toFixed(1) + "%");
+    if (rowPoints.length >= 3) {
+      const g = fitRows(rowPoints, true);
+      out.push("fit, horizon + focal: horizon " + g.h.toFixed(2) + ", focal " + g.f.toFixed(0) + " px, rms error " + (g.e * 100).toFixed(1) + "%");
+      out.push("  -> OBSTACLE_POSE = (" + g.f.toFixed(1) + ", " + g.h.toFixed(1) + ", " + calInfo.pose[2] + ")");
+    }
+  }
+  document.getElementById("row-fit").textContent = out.join("\n");
+}
+(async () => {
+  try { calInfo = await (await fetch("/calibration")).json(); } catch (e) {}
+  try { rowPoints = (await (await fetch("/rowpoints")).json()).points || []; } catch (e) {}
+  renderPoints(); layoutRowcal();
+})();
 setInterval(refresh, 400);
 refresh();
 </script>
@@ -927,18 +1122,18 @@ def _clamp_duty(value):
     return max(-100.0, min(100.0, duty))
 
 
-def _front_m():
-    """Nearest front lidar distance in meters, or None if there is no reading."""
+def _front_cm():
+    """Nearest front lidar distance in cm, or None if there is no reading."""
     front = hardware.lidar_stats["front"]
     if isinstance(front, float) and (front != front or front == float("inf") or front == float("-inf")):
         return None
     return front
 
 
-def _tof_m():
-    """VL53L1X distance in meters, or None if the sensor has no reading."""
+def _tof_cm():
+    """VL53L1X distance in cm, or None if the sensor has no reading."""
     try:
-        distance = float(hardware.sensors.get("tof_m"))
+        distance = float(hardware.sensors.get("tof_cm"))
     except (TypeError, ValueError):
         return None
     if distance < 0 or distance != distance or distance in (float("inf"), float("-inf")):
@@ -947,10 +1142,10 @@ def _tof_m():
 
 
 def _front_blocked():
-    front = _front_m()
-    tof = _tof_m()
-    lidar_blocked = front is not None and front < config.ESTOP_DISTANCE_M
-    tof_blocked = tof is not None and tof < config.ESTOP_DISTANCE_M
+    front = _front_cm()
+    tof = _tof_cm()
+    lidar_blocked = front is not None and front < config.ESTOP_DISTANCE_CM
+    tof_blocked = tof is not None and tof < config.ESTOP_DISTANCE_CM
     return lidar_blocked or tof_blocked
 
 
@@ -1009,6 +1204,13 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(200, self._status(since))
             elif url.path == "/stream.mjpg":
                 self._stream(vision.latest_stream)
+            elif url.path == "/calibration":
+                self._json(200, {"frame_w": config.FRAME_WIDTH, "frame_h": config.FRAME_HEIGHT,
+                                 "pose": list(config.OBSTACLE_POSE) if config.OBSTACLE_POSE else [321.3, 110.6, 10.16]})
+            elif url.path == "/rowpoints":
+                self._json(200, {"points": rowcal.load()})
+            elif url.path == "/rowpoints.csv":
+                self._send(200, rowcal.csv_text(), "text/csv; charset=utf-8")
             elif url.path == "/birdseye.mjpg":
                 self._stream(vision.latest_birdseye)
             elif url.path == "/obstacles.mjpg":
@@ -1078,6 +1280,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._lamps()
             elif path == "/all-lights":
                 self._all_lights()
+            elif path == "/rowpoints":
+                self._json(200, {"points": rowcal.save(self._body().get("points"))})
             elif path == "/lane-change":
                 self._lane_change()
             else:
@@ -1181,7 +1385,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             self._json(400, {"error": str(exc)})
             return
-        speed = max(0.05, min(config.WEB_MAX_SPEED, speed))
+        speed = max(0.0, min(config.WEB_MAX_SPEED, speed))
         config.CRUISE_SPEED = speed
         config.SLOW_SPEED = speed / 2.0
         self._json(200, {"speed": config.CRUISE_SPEED})
@@ -1243,6 +1447,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _status(self, since):
         out = modes.status()
+        info = lanepath.steer_info(lanepath.current())
+        out["steer"] = None if info is None else {"direction": info[0], "fraction": info[1]}
         out.update({
             "camera": vision.camera_ok(),
             "hue_calibration": vision.hue_calibration(),
@@ -1250,8 +1456,8 @@ class _Handler(BaseHTTPRequestHandler):
             "right": _command["right"],
             "blocked": _command["blocked"] or _front_blocked(),
             "estop": bool(hardware.telemetry.get("estop")),
-            "front": _front_m(),
-            "tof_m": hardware.sensors["tof_m"],
+            "front": _front_cm(),
+            "tof_cm": hardware.sensors["tof_cm"],
             "lux": hardware.sensors["lux"],
             "lights_on": bool(hardware.sensors["lights_on"]),
             "all_lights": hardware.all_lights_enabled(),
@@ -1305,8 +1511,8 @@ def _current_obstacle():
     o = obstacles[0]
     return {
         "count": len(obstacles),
-        "forward_m": None if o.forward_m is None else round(float(o.forward_m), 2),
-        "lateral_m": None if o.lateral_m is None else round(float(o.lateral_m), 2),
+        "forward_cm": None if o.forward_cm is None else round(float(o.forward_cm), 1),
+        "lateral_cm": None if o.lateral_cm is None else round(float(o.lateral_cm), 1),
         "box": [int(o.x), int(o.y), int(o.w), int(o.h)],
         "lane": o.lane_index,
         "lane_pos": None if o.lane_pos is None else round(float(o.lane_pos), 2),

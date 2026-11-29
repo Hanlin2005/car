@@ -12,7 +12,7 @@ INF = float("inf")
 
 @dataclass
 class Obstacles:
-    front: float   # meters to nearest object (inf = nothing seen)
+    front: float   # cm to nearest object (inf = nothing seen)
     back: float
     left: float
     right: float
@@ -24,6 +24,6 @@ class Lidar:
         return hardware.lidar_stats
 
     def read(self):
-        """Return the nearest distance (m) in front / back / left / right."""
+        """Return the nearest distance (cm) in front / back / left / right."""
         s = hardware.lidar_stats
         return Obstacles(s["front"], s["back"], s["left"], s["right"])

@@ -24,7 +24,7 @@ import config
 from planner import CHANGE_LANE, FOLLOW_LANE, SLOW, STOP
 
 SETTLE_S = 1.0           # centred this long before (each) change
-CENTRED_M = 0.04
+CENTRED_CM = 2.54
 CENTRED_HEADING = 0.10
 CENTRE_HOLD_S = 0.5      # after a change: centred this long = settled
 CENTRE_TIMEOUT_S = 6.0   # give up waiting to settle after this long
@@ -32,12 +32,12 @@ WAIT_AVAILABLE_S = 5.0   # give the planner this long to offer the direction
 
 # Verdict thresholds
 OK_HEADING = 0.35        # rad (~20 deg); more than this and the car swings through the lane
-OK_OVERSHOOT_M = 0.06
+OK_OVERSHOOT_CM = 3.81
 OK_CENTRE_S = 2.0
 
 
 def _centred(lane):
-    return (lane is not None and abs(lane.offset) < CENTRED_M
+    return (lane is not None and abs(lane.offset) < CENTRED_CM
             and abs(lane.heading) < CENTRED_HEADING)
 
 
@@ -97,7 +97,7 @@ class MergeTest:
         self._since = None
         self.status = f"changing {self._next_dir}"
         print(f"Merge test: changing {self._next_dir} from lane {planner.lane_index} "
-              f"(Merge {config.MERGE_SHARPNESS:.1f}x, speed {config.CRUISE_SPEED:.2f} m/s)")
+              f"(Merge {config.MERGE_SHARPNESS:.1f}x, speed {config.CRUISE_SPEED:.0f} cm/s)")
         return self._next_dir
 
     def observe(self, now, planner, lane, follower, left, right):
@@ -191,8 +191,8 @@ class MergeTest:
             problems.append("ended in the wrong lane")
         if leg["max_heading"] > OK_HEADING:
             problems.append(f"heading {math.degrees(leg['max_heading']):.0f} deg (swung too hard: lower Merge)")
-        if leg["overshoot"] > OK_OVERSHOOT_M:
-            problems.append(f"overshoot {leg['overshoot'] * 100:.0f} cm (lower Merge)")
+        if leg["overshoot"] > OK_OVERSHOOT_CM:
+            problems.append(f"overshoot {leg['overshoot']:.0f} cm (lower Merge)")
         if leg["done_t"] is not None and leg["centred_t"] is not None \
                 and leg["centred_t"] - leg["done_t"] > OK_CENTRE_S:
             problems.append(f"took {leg['centred_t'] - leg['done_t']:.1f} s to centre")
@@ -205,12 +205,12 @@ class MergeTest:
         lane_txt = "?" if leg["ok_lane"] is None else ("yes" if leg["ok_lane"] else "NO")
         print(f"Merge test: {leg['dir']:>5} lane {leg['from']}->{leg['to']} | "
               f"time {dur} | max heading {math.degrees(leg['max_heading']):.0f} deg | "
-              f"overshoot {leg['overshoot'] * 100:.0f} cm | centred after {centre} | "
+              f"overshoot {leg['overshoot']:.0f} cm | centred after {centre} | "
               f"right lane: {lane_txt}")
 
     def _report(self):
         print("=== Merge test results ===")
-        print(f"Merge {config.MERGE_SHARPNESS:.1f}x, speed {config.CRUISE_SPEED:.2f} m/s, "
+        print(f"Merge {config.MERGE_SHARPNESS:.1f}x, speed {config.CRUISE_SPEED:.0f} cm/s, "
               f"gain {config.VISION_GAIN:.1f}x, ramp {config.LANE_CHANGE_RAMP_S / max(config.MERGE_SHARPNESS, 0.1):.2f} s")
         if not self.legs:
             print("No lane change was made.")
@@ -229,7 +229,7 @@ class MergeTest:
             self.status = "PASS"
         else:
             slow = any(l["done_t"] is not None and l["done_t"] - l["t0"] > 3.0 for l in self.legs)
-            hard = any(l["max_heading"] > OK_HEADING or l["overshoot"] > OK_OVERSHOOT_M for l in self.legs)
+            hard = any(l["max_heading"] > OK_HEADING or l["overshoot"] > OK_OVERSHOOT_CM for l in self.legs)
             hint = ""
             if hard and not slow:
                 hint = " Try a lower Merge value."
