@@ -143,11 +143,14 @@ def _loop():
     if not camera.ok:
         return
     import cv2
+    cv2.setNumThreads(1)     # on the 4-core board the camera's own image processing already uses the
+                             # cores; OpenCV's worker threads just queue behind it (relative-colour step 20 -> 8 ms)
     from birdseye import BirdsEye
     detector = LaneDetector()
     obstacles = ObstacleDetector()
     birdseye = BirdsEye()
     previous_offset = 0
+    last_draw = 0.0
     stats = {"n": 0, "t0": time.monotonic(), "detect": 0.0, "obst": 0.0,
              "draw": 0.0, "since_read": 0.0}
     while True:
@@ -192,31 +195,43 @@ def _loop():
             # nothing is watching (the first one is always made, so
             # camera_ok() turns true).
             jpeg = mask_jpeg = top = None
-            if need_first_jpeg or video_watched or top_watched or mask_watched:
+            draw_due = now - last_draw >= 1.0 / config.STREAM_FPS
+            drew = need_first_jpeg or ((video_watched or top_watched or mask_watched) and draw_due)
+            if drew:
+                last_draw = now
                 if mask_watched:
                     m_ok, m_buf = cv2.imencode(".jpg", obstacles.preview(frame),
                                                [int(cv2.IMWRITE_JPEG_QUALITY), 60])
                     mask_jpeg = m_buf.tobytes() if m_ok else None
-                shown = detector.draw(frame) if config.SHOW_LANES else frame
+                shown = detector.draw(frame) if config.SHOW_LANES else frame.copy()
                 if config.SHOW_OBSTACLES:
                     shown = obstacles.draw(shown)
                 plan = lanepath.current() if config.PLAN_SHOW else None
-                if plan is not None:
-                    shown = lanepath.draw_camera(shown, plan, detector)
-                ok, buf = cv2.imencode(".jpg", shown, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
-                jpeg = buf.tobytes() if ok else None
                 if top_watched:
+                    # Warped before the camera-only overlays (path, aim, text)
+                    # go on; the top-down view draws its own: the fitted lane
+                    # lines carried to the car, then the planned path and aim.
+                    top_img = birdseye.render(shown, detector)
+                    lanepath.draw_lane_lines(top_img, detector, birdseye, frame.shape[1], frame.shape[0])
                     top_ok, top_buf = cv2.imencode(
-                        ".jpg",
-                        lanepath.draw_birdseye(birdseye.render(shown, detector), plan, birdseye),
+                        ".jpg", lanepath.draw_birdseye(top_img, plan, birdseye),
                         [int(cv2.IMWRITE_JPEG_QUALITY), 60])
                     top = top_buf.tobytes() if top_ok else None
+                if plan is not None:
+                    shown = lanepath.draw_camera(shown, plan, detector)
+                shown = lanepath.draw_hud(shown, plan, lane, detector)
+                shown = lanepath.draw_steer(shown, plan)
+                ok, buf = cv2.imencode(".jpg", shown, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
+                jpeg = buf.tobytes() if ok else None
             t_draw = time.monotonic()
             with _lock:
                 if jpeg is not None:
                     _state["jpeg"] = jpeg
-                _state["obstacle_mask"] = mask_jpeg
-                _state["birdseye"] = top
+                # A watched image keeps its last frame until the next redraw.
+                if drew or not mask_watched:
+                    _state["obstacle_mask"] = mask_jpeg
+                if drew or not top_watched:
+                    _state["birdseye"] = top
 
             # One line every 5 s: where each frame's time goes.
             stats["n"] += 1

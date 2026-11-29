@@ -15,6 +15,7 @@ off-center (lane change), it re-locks onto the pair nearest the image center.
 """
 
 import math
+import time
 from dataclasses import dataclass
 
 import birdseye
@@ -23,7 +24,7 @@ import config
 
 @dataclass
 class LaneInfo:
-    offset: float    # meters from lane center (+ = car is right of center)
+    offset: float    # real cm from lane center (+ = car is right of center)
     heading: float   # radians between car and lane direction (+ = pointing right)
     left_lane_exists: bool    # left boundary of this lane was seen this frame
     right_lane_exists: bool   # right boundary of this lane was seen this frame
@@ -77,6 +78,8 @@ class LaneDetector:
         # Frames in a row where lines were seen but the floor fit failed.
         # Many in a row means the learned width is wrong: forget it.
         self._floor_misses = 0
+        # When the lines were last all gone (None while they are in view).
+        self._lost_since = None
         # The last frame's results, for drawing on the web page.
         self.debug = None
 
@@ -127,6 +130,19 @@ class LaneDetector:
             hsv[:, :, 0] = (hsv[:, :, 0].astype(np.int16) + hue_offset) % 180
         red_mask = self._mask(hsv, config.LEFT_LINE_HSV_RANGES)      # red
         yellow_mask = self._mask(hsv, config.RIGHT_LINE_HSV_RANGES)  # yellow
+        if config.LANE_RELATIVE_COLOR and (cv2.countNonZero(red_mask) + cv2.countNonZero(yellow_mask)
+                                           < config.LANE_REL_FALLBACK_PX):
+            # The fixed ranges above found (almost) nothing: dim or washed-out
+            # light. Fall back to tape that is only a little more colourful
+            # than the floor around it. A mask that lights a large part of the
+            # image is a colour edge in the scene (a bright sheet against a
+            # dark wall), not tape: ignore it.
+            rel_red, rel_yellow = self._relative_masks(roi)
+            limit = config.LANE_REL_MAX_FRAC * roi.shape[0] * roi.shape[1]
+            if cv2.countNonZero(rel_red) < limit:
+                red_mask = cv2.bitwise_or(red_mask, rel_red)
+            if cv2.countNonZero(rel_yellow) < limit:
+                yellow_mask = cv2.bitwise_or(yellow_mask, rel_yellow)
 
         reds = self._fit_lines(red_mask, roi_top, w)
         yellows = self._fit_lines(yellow_mask, roi_top, w)
@@ -158,9 +174,10 @@ class LaneDetector:
                         abs(left.slope + right.slope) < 0.3 * abs(left.slope - right.slope))
             if len(reds) + len(yellows) >= 2 and self._lane_px is not None:
                 self._floor_misses += 1
-                if self._floor_misses > 30:
+                if self._floor_misses > config.LANE_RELEARN_FRAMES:
                     # Two or more lines in view that the floor model cannot
-                    # place, for a second: the learned width is wrong.
+                    # place, frame after frame: the learned width is wrong
+                    # (the car was picked up and put down, say).
                     # Start learning again.
                     self._lane_px = None
                     self._horizon = None
@@ -174,7 +191,21 @@ class LaneDetector:
                       "left_mask": red_mask, "right_mask": yellow_mask,
                       "info": None}
         if left is None and right is None:
+            now = time.monotonic()
+            if self._lost_since is None:
+                self._lost_since = now
+            elif now - self._lost_since > config.LANE_FORGET_S:
+                # No tape for this long: the car was probably lifted. Where it is
+                # put down the camera sees the floor from a different height and
+                # tilt, so what was learned about the lane width and horizon is
+                # wrong and would keep misplacing the lines. Learn them afresh.
+                self._lane_px = None
+                self._horizon = None
+                self._prev_left = None
+                self._prev_right = None
+                self._floor_misses = 0
             return None
+        self._lost_since = None
 
         # Lane width in pixels at the bottom row. Only meaningful when the
         # car points along the lines; at an angle the row cuts them obliquely.
@@ -224,7 +255,7 @@ class LaneDetector:
             cx_bot = line.x_at(y_bot) + (lane_px / 2 if left else -lane_px / 2)
 
         # Lane center left of the image center -> car is right of center.
-        offset = (w / 2 - cx_bot) * config.LANE_WIDTH_M / lane_px
+        offset = (w / 2 - cx_bot) * config.LANE_WIDTH_CM / lane_px
         # Vanishing point left of the image center -> car points right.
         heading = math.atan2(w / 2 - x_vp, self._focal_px(w))
         cx_look = cx_bot + (x_vp - cx_bot) * (y_bot - roi_top) / max(y_bot - y_vp, 1)
@@ -287,15 +318,15 @@ class LaneDetector:
                 if dz < 0:
                     dx, dz = -dx, -dz
                 # Signed perpendicular distance from the reference point
-                # (the camera, or LANE_REF_BEHIND_CAMERA_M behind it).
+                # (the camera, or LANE_REF_BEHIND_CAMERA_CM behind it).
                 d = near[0] * dz - near[1] * dx
-                d -= config.LANE_REF_BEHIND_CAMERA_M * dx
-                out.append((line, color, d / config.LANE_WIDTH_M, math.atan2(dx, dz)))
+                d -= config.LANE_REF_BEHIND_CAMERA_CM * dx
+                out.append((line, color, d / config.LANE_WIDTH_CM, math.atan2(dx, dz)))
         return out or None
 
     @staticmethod
     def _to_floor(u, v, w, h, pose):
-        """Image pixel -> floor point (meters right, meters ahead of the camera)."""
+        """Image pixel -> floor point (cm right, cm ahead of the camera)."""
         focal, tilt, cam_h = pose
         a = (u - w / 2) / focal
         b = (v - h / 2) / focal
@@ -378,6 +409,33 @@ class LaneDetector:
         kernel = np.ones((3, 3), np.uint8)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         return mask
+
+    def _relative_masks(self, roi):
+        """(red, yellow) masks from how far each pixel's colour differs from the
+        floor around it, in Lab (a: green-red, b: blue-yellow).
+
+        The camera has no colour calibration, so the floor's tint changes
+        across the frame and the tape's saturation drops in dim light, but
+        thin tape still differs from the floor next to it. The local floor
+        colour is a heavy blur of the region (tape is too thin to move it).
+        Yellow = b up, a not. Red = a up, at least as much as b.
+        """
+        cv2, np = self._cv2, self._np
+        lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB).astype(np.float32)
+        h, w = lab.shape[:2]
+        k = max(1, int(config.LANE_REL_SCALE))
+        small = cv2.resize(lab, (max(w // k, 1), max(h // k, 1)), interpolation=cv2.INTER_AREA)
+        bg = cv2.GaussianBlur(small, (0, 0), config.LANE_REL_SIGMA)
+        bg = cv2.resize(bg, (w, h), interpolation=cv2.INTER_LINEAR)
+        da = lab[:, :, 1] - bg[:, :, 1]
+        db = lab[:, :, 2] - bg[:, :, 2]
+        yellow = (db > config.LANE_REL_YELLOW) & (db > 1.5 * np.maximum(da, 0.0))
+        red = (da > config.LANE_REL_RED) & (da > 0.8 * db)
+        kernel = np.ones((3, 3), np.uint8)
+        out = []
+        for m in (red, yellow):
+            out.append(cv2.morphologyEx(m.astype(np.uint8) * 255, cv2.MORPH_OPEN, kernel))
+        return out[0], out[1]
 
     def _fit_lines(self, mask, roi_top, width):
         """Fit every separate line of this color.
@@ -477,13 +535,10 @@ class LaneDetector:
         if len(cols) < config.LANE_MIN_BAND_PIXELS:
             return []
         cols = np.sort(cols)
-        groups = []
-        start = 0
-        for i in range(1, len(cols)):
-            if cols[i] - cols[i - 1] > gap:
-                groups.append(cols[start:i])
-                start = i
-        groups.append(cols[start:])
+        # Split wherever neighbouring columns are more than gap apart (one numpy
+        # call; this used to be a Python loop over every pixel, the detector's
+        # biggest cost on the Uno Q).
+        groups = np.split(cols, np.nonzero(np.diff(cols) > gap)[0] + 1)
         out = []
         for group in groups:
             if len(group) >= config.LANE_MIN_BAND_PIXELS:
@@ -684,7 +739,7 @@ class LaneDetector:
             if info.lane_pos is not None:
                 kind += f" p{info.lane_pos:.1f}"
             nb = (" <L" if info.neighbor_left else "") + (" R>" if info.neighbor_right else "")
-            text = (f"{kind} off {abs(info.offset) * 100:.0f}cm {side}  "
+            text = (f"{kind} off {abs(info.offset):.0f}cm {side}  "
                     f"head {abs(math.degrees(info.heading)):.0f} {turn}  [{l}|{r}]{nb}")
             self._label(out, text, (0, 255, 0))
         return out

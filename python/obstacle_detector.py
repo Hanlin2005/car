@@ -27,8 +27,8 @@ class Obstacle:
     w: int
     h: int
     area: float       # filled pixels
-    forward_m: float  # meters ahead of the camera along the floor (None if not mapped)
-    lateral_m: float  # meters to the right of the camera axis (None if not mapped)
+    forward_cm: float  # cm ahead of the camera along the floor (None if not mapped)
+    lateral_cm: float  # cm to the right of the camera axis (None if not mapped)
     lane_pos: float = None   # sideways position in lane widths from the left red line (0..3)
     lane_index: int = None   # 0 red|yellow, 1 yellow|yellow, 2 yellow|red; None if unknown
 
@@ -65,6 +65,7 @@ class ObstacleDetector:
             part = cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
             mask = part if mask is None else cv2.bitwise_or(mask, part)
         mask[:roi_top, :] = 0
+        self._erase_tape(mask, lane_detector, w, h)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self._kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self._kernel, iterations=2)
         self.mask = mask
@@ -84,6 +85,9 @@ class ObstacleDetector:
             if bw > config.OBSTACLE_MAX_ASPECT * bh:
                 rejected.append(["aspect", x, y, bw, bh, round(area)])
                 continue                       # a flat streak, not an object
+            if bw < getattr(config, "OBSTACLE_MIN_WIDTH_PX", 0):
+                rejected.append(["thin", x, y, bw, bh, round(area)])
+                continue                       # a sliver of tape, not an object
             if area < config.OBSTACLE_MIN_FILL * bw * bh:
                 rejected.append(["fill", x, y, bw, bh, round(area)])
                 continue                       # a diagonal line (tape), not a solid blob
@@ -92,8 +96,8 @@ class ObstacleDetector:
                 floor = LaneDetector._to_floor(x + bw / 2, y + bh - 1, w, h, pose)
                 if floor is not None:
                     lateral, forward = floor
-                    if forward > config.OBSTACLE_MAX_RANGE_M:
-                        rejected.append(["far", x, y, bw, bh, round(forward, 2)])
+                    if forward > config.OBSTACLE_MAX_RANGE_CM:
+                        rejected.append(["far", x, y, bw, bh, round(forward, 1)])
                         continue               # too far to be real at this size
             lane_pos = lane_index = None
             if forward is not None and lane is not None:
@@ -106,7 +110,7 @@ class ObstacleDetector:
                 # nose points right by h, the lane's rightward direction in
                 # camera terms is (cos h, sin h).
                 across = lateral * math.cos(lane.heading) + forward * math.sin(lane.heading)
-                lane_pos = car_pos + across / config.LANE_WIDTH_TRUE_M
+                lane_pos = car_pos + across / config.LANE_WIDTH_TRUE_CM
                 if -0.2 <= lane_pos <= config.LANE_COUNT + 0.2:
                     lane_index = int(min(config.LANE_COUNT - 1, max(0, math.floor(lane_pos))))
             found.append(Obstacle(x, y, bw, bh, area, forward, lateral, lane_pos, lane_index))
@@ -122,10 +126,43 @@ class ObstacleDetector:
         }
         # Nearest first: mapped ones by forward distance, unmapped ones after
         # (bigger = closer).
-        found.sort(key=lambda o: (o.forward_m is None,
-                                  o.forward_m if o.forward_m is not None else -o.area))
+        found.sort(key=lambda o: (o.forward_cm is None,
+                                  o.forward_cm if o.forward_cm is not None else -o.area))
         self.obstacles = found
         return found
+
+    def _erase_tape(self, mask, lane_detector, w, h):
+        """Blank a corridor along every red tape line the lane detector
+        fitted this frame. The tape and the orange print share a hue under
+        dim light; the tape's geometry is known, the print's is not."""
+        d = getattr(lane_detector, "debug", None)
+        if not d:
+            return
+        lane = d.get("lane", 0)
+        lines = list(d.get("left_extra", []))
+        if lane == 0 and d.get("left") is not None:
+            lines.append(d["left"])
+        if lane == 2 and d.get("right") is not None:
+            lines.append(d["right"])
+        if not lines:
+            return
+        cv2 = self._cv2
+        half = getattr(config, "OBSTACLE_TAPE_ERASE_PX", 14)
+        horizon = lane_detector.horizon_row
+        if horizon is None:
+            horizon = config.LANE_HORIZON_FRAC * h
+        top = int(max(0, horizon))
+        bottom = h - 1
+        span = max(1.0, bottom - horizon)
+        for line in lines:
+            # Draw the corridor as short thick segments so it narrows with
+            # perspective: full width at the bottom row, a few px near the horizon.
+            y = bottom
+            while y > top:
+                y2 = max(top, y - 12)
+                t = max(3, int(round(2 * half * (y - horizon) / span)))
+                cv2.line(mask, (int(line.x_at(y)), y), (int(line.x_at(y2)), y2), 0, t)
+                y = y2
 
     @staticmethod
     def _pose(lane_detector, w, h):
@@ -146,11 +183,11 @@ class ObstacleDetector:
             color = (0, 140, 255) if i == 0 else (0, 200, 255)
             cv2.rectangle(frame, (o.x, o.y), (o.x + o.w, o.y + o.h), color, 2)
             cv2.circle(frame, (o.x + o.w // 2, o.y + o.h - 1), 3, color, -1)
-            if o.forward_m is None:
-                text = "obstacle ?m"
+            if o.forward_cm is None:
+                text = "obstacle ?"
             else:
-                side = "L" if o.lateral_m < -0.02 else "R" if o.lateral_m > 0.02 else ""
-                text = f"obstacle {o.forward_m:.2f}m {abs(o.lateral_m) * 100:.0f}cm{side}"
+                side = "L" if o.lateral_cm < -2 else "R" if o.lateral_cm > 2 else ""
+                text = f"obstacle {o.forward_cm:.0f}cm {abs(o.lateral_cm):.0f}cm{side}"
                 if o.lane_index is not None:
                     text += f" lane {o.lane_index + 1}"
             (tw, _th), _b = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.4, 1)

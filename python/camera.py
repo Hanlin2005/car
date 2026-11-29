@@ -17,7 +17,8 @@ import config
 
 def _pipeline_caps():
     # Scale before converting so videoconvert only touches the small frame.
-    sensor = f"width={config.CAMERA_SENSOR_WIDTH},height={config.CAMERA_SENSOR_HEIGHT}"
+    sensor = (f"width={config.CAMERA_SENSOR_WIDTH},height={config.CAMERA_SENSOR_HEIGHT},"
+              f"framerate={config.CAMERA_FPS}/1")
     size = f"width={config.FRAME_WIDTH},height={config.FRAME_HEIGHT}"
     return (f"libcamerasrc ! video/x-raw,{sensor} ! videoscale "
             f"! video/x-raw,{size} ! videoconvert ! video/x-raw,{size},format=BGR")
