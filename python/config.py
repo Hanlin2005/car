@@ -46,6 +46,59 @@ PURSUIT_GAIN_SCALE = 0.635
 PURE_PURSUIT_LOOKAHEAD_CM = 28.575  # real cm ahead of the camera (was 45 in the old stretched unit; 60 before that)
 MAX_OMEGA = 0.8              # rad/s, hardest turn allowed. Was 1.2: at 20 cm/s that stalled the
                              # inner wheel (below ~8 cm/s it sticks) and the car pivoted on it.
+# --- Steering: which controller follows the lane ---
+# "pid": anglepid.py. A PID on the camera's heading angle sets the raw left/right PWM (no pure pursuit).
+# "pursuit": controller.py. Pure pursuit makes a turn rate, converted to wheel speeds, then to PWM.
+STEERING = "pid"
+# The measured speed line (Car Benchmark, 2026-11-29; same numbers as sketch.ino): the right wheel's PWM
+# percent for a speed, real speed = FF_CMPS_PER_PCT * percent + FF_INTERCEPT_CMPS. The left wheel needs
+# LEFT_EXTRA_PCT more. Used to turn the wanted speed into a base PWM for the PID.
+FF_CMPS_PER_PCT = 1.15
+FF_INTERCEPT_CMPS = -48.7
+LEFT_EXTRA_PCT = 1.0
+# Angle PID (anglepid.py). The target angle follows how far off centre the car is; the PID output is a
+# PWM difference in percent between the wheels.
+PID_OFFSET_TO_ANGLE = 0.03   # rad of target heading per cm off the lane centre (10 cm off -> aim 0.3 rad back)
+PID_MAX_ANGLE = 0.35         # rad: the target angle never goes beyond this
+PID_KP = 50.0                # PWM percent of wheel difference per rad of angle error
+PID_KI = 25.0                # per second
+PID_KD = 6.0                 # PWM percent per rad/s of angle-error rate
+PID_D_FILTER = 0.3           # 0-1, weight of each new sample in the filtered error rate
+PID_I_MAX = 12.0             # PWM percent: the integral part never adds more than this
+PID_PATH_LOOKAHEAD_CM = 28.575   # during a lane change the PID's target offset is the planned curve this far ahead of the car
+                             # (simulation: 28.6 cm completes a change in 3.2-3.8 s with no overshoot; 8 cm is slower)
+PID_PATH_ANGLE_FF = False    # OFF: adding the curve's own heading angle to the target made the car point up to 50 deg,
+                             # past what the camera can read (it clamps at 29 deg), with 3-5 cm of overshoot
+PID_MAX_TOTAL_ANGLE = 0.6    # rad: the target angle including the curve's never goes beyond this
+PID_MAX_DIFF = 30.0          # PWM percent: the biggest left-right PWM difference
+# --- Steering feedback from the camera (controller.YawLearner) ---
+# A wheel-speed difference does not always turn the car: caster drag, stiction and wheel slip eat
+# part of it (your logs: the real turn followed the command very weakly). The camera sees the car's
+# real turn rate (the lane heading changing). The learner compares it with the turn that was
+# applied and learns the real/applied ratio, then the controller scales its turn command by
+# 1 / ratio so the car makes the turn that was asked for. (Off now; see YAW_LEARN.)
+YAW_LEARN = False            # OFF: the learner rescaled the command by a learned ratio. In the recorded runs it fell to its
+                             # floor within 2 s and multiplied the turn about 3x, which pegged the turn at its maximum.
+                             # The car now reacts only through the inner PI loop (YAW_PI below).
+YAW_WINDOW_S = 0.35          # the real turn rate is the slope of the camera heading over this long
+YAW_DELAY_S = 0.20           # the car's turn shows up in the camera heading about this long after it was applied
+YAW_LEARN_RATE = 1.2         # how fast the ratio is learned (per second)
+YAW_LEARN_MIN = 0.06         # rad/s: only learn while the applied turn is at least this big
+YAW_GAIN_MIN = 0.35          # the learned real/applied ratio never goes below this (the command is multiplied by at most 1/this)
+YAW_LEAK_S = 8.0             # with nothing to learn from, the ratio drifts back to 1 over about this long
+# Minimum wheel-speed difference whenever a turn is applied, to beat stiction (dead-zone inversion).
+# 0 = off. The steering test mode measures how big the dead zone really is; set it from that.
+MIN_TURN_DIFF_CMPS = 0.0
+# Inner turn-rate loop: each frame, error = the turn rate the controller wants minus the real
+# turn rate the camera measures; a PI controller turns that into extra turn (extra wheel-PWM
+# difference) until the real turn matches. The integral part keeps growing until the car moves,
+# which beats stiction, slip and caster drag. It sits on top of the learned gain above.
+YAW_PI = True
+YAW_KP = 0.9                 # extra applied turn per rad/s of turn-rate error
+YAW_KI = 2.5                 # per second
+YAW_I_MAX = 0.5              # rad/s: the integral part never adds more than this
+YAW_I_LEAK_S = 2.0           # while no turn is wanted the integral part drains with this time constant
+MIN_TURN_ABOVE = 0.03        # rad/s: the minimum difference applies to turns bigger than this
 STEER_BAR_FULL = 0.3         # rad/s of turn that fills the steering indicator's bar (the car can turn up to MAX_OMEGA;
                              # the small corrections inside a lane are well under this, so they stay visible)
 STEER_SHOW_MIN = 0.02        # rad/s: below this the steering indicator says "straight"

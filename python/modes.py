@@ -311,12 +311,13 @@ def _run_drive(stop_event, script=None):
     global detail
     import lanepath
     import vision
+    from anglepid import AnglePID
     from controller import LaneFollower
     from lidar import Lidar
     from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, Planner
 
     planner = Planner()
-    follower = LaneFollower()
+    follower = AnglePID() if config.STEERING == "pid" else LaneFollower()
     lidar = Lidar()
     vision.reset_lane_track()
     take_lane_request()
@@ -396,12 +397,22 @@ def _run_drive(stop_event, script=None):
         # (with the planned path on, the slider sets the path length instead).
         gain_scale = (config.MERGE_SHARPNESS
                       if planner.state == CHANGE_LANE and not config.LANE_CHANGE_PATH else 1.0)
+        extra = ({"angle_ff": planner.path_angle()}
+                 if getattr(follower, "duty_mode", False) else {})
         left, right = follower.update(
             lane, speed, target, telemetry=drive_tel, relock=planner.relock,
-            gain_scale=gain_scale)
+            gain_scale=gain_scale, **extra)
         if observe:
             car_link.set_wheel_speeds(0.0, 0.0)     # left/right stay as "what it would send"
             sent_l = sent_r = 0.0
+        elif getattr(follower, "duty_mode", False):
+            # The PID gives raw PWM percent. Send it as it is.
+            if left == 0.0 and right == 0.0:
+                car_link.stop()
+            else:
+                car_link.set_duty(left, right)
+            from anglepid import pwm_to_speed
+            sent_l, sent_r = pwm_to_speed(left - config.LEFT_EXTRA_PCT), pwm_to_speed(right)
         else:
             car_link.set_wheel_speeds(left, right)
             sent_l, sent_r = left, right
@@ -421,7 +432,13 @@ def _run_drive(stop_event, script=None):
                               "hud": {"pose_x": pose.x, "pose_theta": pose.theta,
                                       "target": follower.target, "trim": follower.trim,
                                       "omega": follower.omega, "kappa": follower.kappa,
-                                      "left": left, "right": right}})
+                                      "omega_applied": follower.omega_applied, "yaw_meas": follower.yaw.rate,
+                                      "yaw_gain": follower.yaw.gain, "yaw_u": follower.yaw_u,
+                                      "left": left, "right": right,
+                                      "duty": getattr(follower, "duty_mode", False),
+                                      "angle_target": getattr(follower, "angle_target", None),
+                                      "angle_error": getattr(follower, "angle_error", None),
+                                      "u": getattr(follower, "u", None)}})
         if rec is not None and planner.state != IDLE:
             rec.add(frame_id, lane, follower, planner.state, left, right)
         if script is not None:
@@ -468,7 +485,7 @@ def _run_drive(stop_event, script=None):
         detail = (f"lane {planner.lane_index} | {state}{changing} | {seen} | "
                   f"{pose_txt} | turn {follower.omega:+.2f} trim {follower.trim:+.1f} | "
                   f"rejected {follower.rejected} | "
-                  f"L {left:.1f} R {right:.1f} cm/s | front {front}")
+                  f"L {left:.1f} R {right:.1f} {'% PWM' if getattr(follower, 'duty_mode', False) else 'cm/s'} | front {front}")
         if now - last_print > 0.5:
             last_print = now
             print(detail)
@@ -599,7 +616,8 @@ class _Recorder:
         os.makedirs(self.dir, exist_ok=True)
         self.csv = open(os.path.join(self.dir, "log.csv"), "w")
         self.csv.write("t,frame,file,seen,offset_cm,heading_rad,left_line,right_line,"
-                       "state,turn,rejected,cmd_left,cmd_right,meas_left,meas_right\n")
+                       "state,turn,rejected,cmd_left,cmd_right,meas_left,meas_right,"
+                       "turn_applied,yaw_meas,yaw_gain,yaw_u\n")
         self.t0 = time.monotonic()
         self.count = 0
         self.last_saved = None
@@ -624,7 +642,10 @@ class _Recorder:
                          f"{int(lane.left_lane_exists)},{int(lane.right_lane_exists)}")
         self.csv.write(f"{time.monotonic() - self.t0:.3f},{frame_id},{name},{lane_cols},"
                        f"{state},{follower.omega:.3f},{follower.rejected},{left:.3f},{right:.3f},"
-                       f"{t['left_speed']:.3f},{t['right_speed']:.3f}\n")
+                       f"{t['left_speed']:.3f},{t['right_speed']:.3f},"
+                       f"{follower.omega_applied:.3f},"
+                       f"{'' if follower.yaw.rate is None else f'{follower.yaw.rate:.3f}'},"
+                       f"{follower.yaw.gain:.3f},{follower.yaw_u:.3f}\n")
         self.csv.flush()
 
 

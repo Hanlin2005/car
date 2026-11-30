@@ -383,8 +383,18 @@ class Planner:
         controller's target offset), or 0 when there is no curve."""
         if self.path is None:
             return 0.0
-        look_true = config.PURE_PURSUIT_LOOKAHEAD_CM / lanepath.lane_scale()
-        return self.path.offset_at(self._odom + look_true)
+        # Pure pursuit aims a lookahead ahead on the curve. The angle PID follows the
+        # curve where the car is (plus a short lookahead) and is also told the curve's heading.
+        look = (config.PURE_PURSUIT_LOOKAHEAD_CM if config.STEERING != "pid"
+                else config.PID_PATH_LOOKAHEAD_CM)
+        return self.path.offset_at(self._odom + look / lanepath.lane_scale())
+
+    def path_angle(self):
+        """Heading (rad, nose right +) along the planned lane-change curve at the car's
+        position; 0 when not on a curve. The angle PID adds this to its target angle."""
+        if self.state != CHANGE_LANE or self.path is None:
+            return 0.0
+        return math.atan(self.path.slope_at(self._odom))
 
     def _cancel(self, lane, obstacles):
         """The destination closed up. Stay in this lane."""

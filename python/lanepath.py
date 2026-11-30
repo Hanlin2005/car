@@ -58,6 +58,14 @@ class LanePath:
         """Lateral target at odometer position s."""
         return self.x0 + (self.x1 - self.x0) * self._blend((s - self.s0) / self.length)
 
+    def slope_at(self, s):
+        """d(offset)/d(odometer) of the curve at s: how steeply it is moving sideways
+        (0 outside the curve). The angle the car should be pointing along it is atan(slope)."""
+        t = (s - self.s0) / self.length
+        if t <= 0.0 or t >= 1.0:
+            return 0.0
+        return (self.x1 - self.x0) * 30.0 * t * t * (1.0 - t) ** 2 / self.length
+
     def rebase(self, s, x_now, x_end=0.0, min_remaining=25.0):
         """Re-plan from the car's position now to x_end, keeping the end
         point along the track (or at least min_remaining ahead)."""
@@ -387,11 +395,17 @@ def draw_hud(frame, plan, lane, detector):
             lx, lz = plan["look"]
             rows.append(f"aim    {abs(lx) / k:.1f} cm {'right' if lx > 0 else 'left'}, {lz / k:.0f} ahead")
         rows.append(f"turn {d['omega']:+.2f} rad/s  curve {d['kappa'] * k * 100:+.2f} /m")
+        if d.get("yaw_meas") is not None or d.get("yaw_gain") is not None:
+            real = "  -  " if d.get("yaw_meas") is None else f"{d['yaw_meas']:+.2f}"
+            rows.append(f"real turn {real}  applied {d.get('omega_applied', 0.0):+.2f}  gain {d.get('yaw_gain', 1.0):.2f}")
+        unit = "% PWM" if d.get("duty") else "cm/s"
+        if d.get("angle_target") is not None:
+            rows.append(f"angle want {math.degrees(d['angle_target']):+.1f}  err {math.degrees(d['angle_error']):+.1f} deg  PID {d['u']:+.1f}%")
         if plan.get("observe"):
             rows.insert(0, "OBSERVE: wheels off")
-            rows.append(f"would send L {d['left']:.1f}  R {d['right']:.1f} cm/s")
+            rows.append(f"would send L {d['left']:.1f}  R {d['right']:.1f} {unit}")
         else:
-            rows.append(f"wheels L {d['left']:.1f}  R {d['right']:.1f} cm/s")
+            rows.append(f"wheels L {d['left']:.1f}  R {d['right']:.1f} {unit}")
 
     line_h = 12
     box_w = 7 * max(len(r) for r in rows) + 4

@@ -16,6 +16,7 @@ LaneFollower tracks a straight lane-center path in 2D:
 VISION_CONTROL off drives straight. The page sets that and VISION_GAIN.
 """
 
+import collections
 import math
 import time
 
@@ -51,6 +52,72 @@ def _curvature(aim):
     return 0.0 if dist2 < 1e-2 else 2.0 * x / dist2
 
 
+class YawLearner:
+    """How much of an applied turn does the car really make?
+
+    The real turn rate comes from the camera: the lane heading changes as the car yaws
+    (the lanes are straight), so rate = -(slope of the heading over the last
+    YAW_WINDOW_S). It is paired with the turn that was applied YAW_DELAY_S earlier, and
+    gain = real / applied is learned with a normalised LMS update. gain 1 = the car
+    turns as asked; 0.3 = it makes 30% of the turn (stiction, caster, slip).
+    """
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.gain = 1.0
+        self.rate = None             # real turn rate, rad/s, + = turning left
+        self._heads = collections.deque()    # (time, camera heading)
+        self._applied = collections.deque()  # (time, applied turn)
+
+    def add_heading(self, now, heading):
+        self._heads.append((now, heading))
+        while self._heads and now - self._heads[0][0] > config.YAW_WINDOW_S:
+            self._heads.popleft()
+
+    def measure(self, now):
+        n = len(self._heads)
+        if n < 5 or self._heads[-1][0] - self._heads[0][0] < 0.6 * config.YAW_WINDOW_S \
+                or now - self._heads[-1][0] > 0.3:
+            self.rate = None
+            return
+        ts = [h[0] for h in self._heads]
+        hs = [h[1] for h in self._heads]
+        mt, mh = sum(ts) / n, sum(hs) / n
+        var = sum((t - mt) ** 2 for t in ts)
+        if var < 1e-9:
+            self.rate = None
+            return
+        self.rate = -sum((t - mt) * (h - mh) for t, h in zip(ts, hs)) / var   # heading + = nose right
+
+    def learn(self, now, dt, applied):
+        """Call once per control update with the turn that was just applied."""
+        self._applied.append((now, applied))
+        while len(self._applied) > 1 and now - self._applied[1][0] > config.YAW_DELAY_S + config.YAW_WINDOW_S:
+            self._applied.popleft()
+        # the turn applied YAW_DELAY_S ago is what the camera sees now (centre of the window)
+        target_t = now - config.YAW_DELAY_S - 0.5 * config.YAW_WINDOW_S
+        a = None
+        for t, w in self._applied:
+            if t <= target_t:
+                a = w
+        if a is not None and self.rate is not None and abs(a) >= config.YAW_LEARN_MIN:
+            err = self.rate - self.gain * a
+            self.gain += config.YAW_LEARN_RATE * dt * a * err / (a * a + 0.05 ** 2)
+        else:
+            self.gain += (1.0 - self.gain) * min(1.0, dt / config.YAW_LEAK_S)
+        self.gain = _clamp_range(self.gain, config.YAW_GAIN_MIN, 1.3)
+
+    def compensation(self):
+        """Multiply the turn command by this."""
+        return 1.0 / max(self.gain, config.YAW_GAIN_MIN)
+
+
+def _clamp_range(x, lo, hi):
+    return max(lo, min(hi, x))
+
+
 class LaneFollower:
     def __init__(self):
         self.reset()
@@ -64,6 +131,10 @@ class LaneFollower:
         self.rejected = 0
         self.lane_lost = False
         self.omega = 0.0
+        self.omega_applied = 0.0   # the turn actually sent to the wheels (after the learned compensation)
+        self.yaw = YawLearner()
+        self._yaw_i = 0.0          # integral part of the inner turn-rate loop (rad/s)
+        self.yaw_u = 0.0           # what the inner loop is adding to the applied turn (rad/s)
         # What pure pursuit is steering at, for the page: the target offset
         # (after trim), the aim point (x, z) and the curvature to reach it.
         self.target = 0.0
@@ -140,6 +211,8 @@ class LaneFollower:
                 on_line = (not both and abs(abs(lane.offset) - config.LANE_WIDTH_CM / 2)
                            < getattr(config, "SINGLE_LINE_HEADING_BAND_CM", 0.0))
                 heading_blend = 0.0 if on_line else None
+                if not on_line:
+                    self.yaw.add_heading(now, heading)    # a usable heading: feeds the real turn-rate estimate
                 if not self.pose.locked:
                     self.pose.lock(lane.offset, 0.0 if on_line else heading)
                 else:
@@ -196,8 +269,36 @@ class LaneFollower:
         self._omega += _clamp(target_omega - self._omega, step)
         self.omega = self._omega
 
-        turn = abs(self._omega) / max(config.MAX_OMEGA, 1e-3)
+        # The car does not make all of a commanded turn (stiction, caster, slip). Scale the
+        # command by what the camera says it really makes, then add a minimum wheel-speed
+        # difference to beat stiction if one is set.
+        applied = self._omega
+        if config.YAW_LEARN:
+            applied = _clamp(applied * self.yaw.compensation(), config.MAX_OMEGA)
+        if config.YAW_LEARN or config.YAW_PI:
+            self.yaw.measure(now)                 # the real turn rate, from the camera heading
+        if config.YAW_PI:
+            if self.yaw.rate is not None:
+                e = self._omega - self.yaw.rate   # wanted minus real turn rate
+                saturated = abs(applied + self._yaw_i) >= config.MAX_OMEGA and e * applied > 0
+                if not saturated:
+                    self._yaw_i = _clamp(self._yaw_i + config.YAW_KI * e * dt, config.YAW_I_MAX)
+                self.yaw_u = config.YAW_KP * e + self._yaw_i
+            else:
+                self.yaw_u = self._yaw_i          # no measurement this frame: hold the integral part
+            if abs(self._omega) < 0.02:
+                self._yaw_i *= max(0.0, 1.0 - dt / config.YAW_I_LEAK_S)
+                self.yaw_u = self._yaw_i
+            applied = _clamp(applied + self.yaw_u, config.MAX_OMEGA)
+        if config.MIN_TURN_DIFF_CMPS > 0 and abs(applied) > config.MIN_TURN_ABOVE:
+            diff = abs(applied) * config.WHEEL_BASE_CM + config.MIN_TURN_DIFF_CMPS
+            applied = math.copysign(diff / config.WHEEL_BASE_CM, applied)
+        if config.YAW_LEARN:
+            self.yaw.learn(now, dt, applied)
+        self.omega_applied = applied
+
+        turn = abs(applied) / max(config.MAX_OMEGA, 1e-3)
         v = speed * (1.0 - config.TURN_SLOWDOWN * turn)
 
         half_base = config.WHEEL_BASE_CM / 2
-        return v - self._omega * half_base, v + self._omega * half_base
+        return v - applied * half_base, v + applied * half_base
