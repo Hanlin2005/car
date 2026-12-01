@@ -1,16 +1,14 @@
-"""Autonomous car on the Arduino Uno Q.
+"""Autonomous car on the Arduino Uno Q: lane following with a PID.
 
 The Linux side runs this program and the page at http://<uno>:8080.
-The microcontroller runs sketch/sketch.ino: motors, encoders, and the lidar.
+The microcontroller runs sketch/sketch.ino (motors, lamps, obstacle stop).
 Open this folder in Arduino App Lab and run it there.
 """
 
 import threading
 import time
 
-import config
 import hardware
-import modes
 
 
 def _app_loop():
@@ -20,19 +18,17 @@ def _app_loop():
 
 def main():
     from arduino.app_utils import App
-
-    modes.install_log()
-    hardware.start()
+    import drive
     import web
-    if config.MODE == "web":
-        modes.run()
+
+    hardware.start()
     threading.Thread(target=web.serve, name="web", daemon=True).start()
     try:
         App.run(user_loop=_app_loop)
     except KeyboardInterrupt:
         print("\nStopping.")
     finally:
-        modes.stop()
+        drive.stop()
         hardware.shutdown()
 
 

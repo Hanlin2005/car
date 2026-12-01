@@ -1,20 +1,13 @@
 // The only place Uno Q pin numbers are set. sketch/sketch.ino includes this file.
-// For now Motor1 is the right wheel and Motor2 is the left wheel.
 // To swap which physical motor is left, exchange the left and right values.
 
-// Motor2, left wheel, DRV8833 channel A. Forward is pin 6, back is pin 5.
+// Left wheel, DRV8833 channel A. Forward is pin 6, back is pin 5.
 const int LEFT_IN1 = 6;                // DRV8833 AIN1
 const int LEFT_IN2 = 5;                // DRV8833 AIN2
-const int LEFT_ENC_A = 11;             // encoder A, the tick
-const int LEFT_ENC_B = 12;             // encoder B, the direction
-const bool INVERT_LEFT_ENCODER = false;
 
-// Motor1, right wheel, DRV8833 channel B. Forward is pin 10, back is pin 9.
+// Right wheel, DRV8833 channel B. Forward is pin 10, back is pin 9.
 const int RIGHT_IN1 = 10;              // DRV8833 BIN2
 const int RIGHT_IN2 = 9;               // DRV8833 BIN1
-const int RIGHT_ENC_A = 4;
-const int RIGHT_ENC_B = 3;
-const bool INVERT_RIGHT_ENCODER = true; // match the reversed right motor direction
 
 // All three follow the light sensor. Headlights are both lamps on one pin.
 const int REAR_LIGHT_1 = 7;

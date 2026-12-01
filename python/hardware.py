@@ -1,78 +1,24 @@
 """Link to the Uno Q microcontroller (sketch/sketch.ino) over the Bridge.
 
-The sketch drives the DRV8833, reads the encoders, and decodes the lidar.
-This module keeps the same commands and telemetry the rest of the program
-already uses. Bridge calls happen from pump(), which main.py runs on the
-App thread, so the web page and the mode threads can request speeds safely.
+The sketch drives the DRV8833 motors from a raw duty cycle per wheel, brakes when the
+VL53L1X or the lidar sees something close in front, and switches the lamps. This module
+keeps the latest command. pump() sends it every 50 ms (main.py runs it on the App thread),
+so the page and the drive thread only set what they want.
 """
 
 import threading
-import time
 
-import config
-
-telemetry = {
-    "left_speed": 0.0,
-    "right_speed": 0.0,
-    "left_dist": 0.0,
-    "right_dist": 0.0,
-    "tof_front": 0.0,        # front distance, cm
-    "estop": False,
-    "left_pd": 0.0,
-    "left_ab": 0.0,
-    "right_pd": 0.0,
-    "right_ab": 0.0,
-}
-
-sensors = {
-    "tof_cm": -1.0,          # VL53L1X distance, cm; -1 if there is no reading
-    "lux": -1.0,             # BH1750; -1 if there is no reading
-    "lights_on": False,
-}
-
-lidar_stats = {
-    "front": float("inf"),
-    "back": float("inf"),
-    "left": float("inf"),
-    "right": float("inf"),
-    "good": 0,
-    "bad": 0,
-    "bytes": 0,
-    "updates": 0,
-    "error": "",
-}
+telemetry = {"front_cm": float("inf"), "estop": False}
+sensors = {"tof_cm": -1.0, "lux": -1.0, "lights_on": False}   # -1 = no reading
 
 _lock = threading.Lock()
-_pending = {
-    "kind": "stop",          # "stop" | "speed" | "duty"
-    "left": 0.0,
-    "right": 0.0,
-    "mode": "idle",
-    "speed_control": False,  # encoder PI on top of the measured PWM line, web page toggle
-    "straight_hold": False,  # encoder-difference straightening, web page toggle
-    "all_lights": False,
-    "rear1": False,
-    "rear2": False,
-    "head": False,
-}
-_started = False
+_pending = {"left": 0.0, "right": 0.0, "mode": "manual", "all_lights": False}
 _Bridge = None
 
 
-def _on_telemetry(left_speed, right_speed, left_dist, right_dist, front, estop):
-    telemetry["left_speed"] = float(left_speed)
-    telemetry["right_speed"] = float(right_speed)
-    telemetry["left_dist"] = float(left_dist)
-    telemetry["right_dist"] = float(right_dist)
-    telemetry["tof_front"] = float(front)
+def _on_telemetry(front_cm, estop):
+    telemetry["front_cm"] = float(front_cm)
     telemetry["estop"] = bool(estop)
-
-
-def _on_timing(left_pd, left_ab, right_pd, right_ab):
-    telemetry["left_pd"] = float(left_pd)
-    telemetry["left_ab"] = float(left_ab)
-    telemetry["right_pd"] = float(right_pd)
-    telemetry["right_ab"] = float(right_ab)
 
 
 def _on_sensors(tof_cm, lux, lights_on):
@@ -81,97 +27,56 @@ def _on_sensors(tof_cm, lux, lights_on):
     sensors["lights_on"] = bool(lights_on)
 
 
-def _on_lidar(front, back, left, right, good, bad, nbytes):
-    def cm(value):
-        value = float(value)
-        return value if value >= 0 else float("inf")
-
-    lidar_stats["front"] = cm(front)
-    lidar_stats["back"] = cm(back)
-    lidar_stats["left"] = cm(left)
-    lidar_stats["right"] = cm(right)
-    lidar_stats["good"] = int(good)
-    lidar_stats["bad"] = int(bad)
-    lidar_stats["bytes"] = int(nbytes)
-    lidar_stats["updates"] += 1
-    lidar_stats["error"] = ""
-
-
 def start():
     """Register the messages the sketch sends up. Call before App.run()."""
-    global _started, _Bridge
-    if _started:
+    global _Bridge
+    if _Bridge is not None:
         return
     try:
         from arduino.app_utils import Bridge
     except ImportError:
-        raise SystemExit(
-            "This folder runs on the Arduino Uno Q, inside Arduino App Lab."
-        )
+        raise SystemExit("This folder runs on the Arduino Uno Q, inside Arduino App Lab.")
     _Bridge = Bridge
     Bridge.provide("telemetry", _on_telemetry)
-    Bridge.provide("encoder_timing", _on_timing)
-    Bridge.provide("lidar", _on_lidar)
     Bridge.provide("sensors", _on_sensors)
-    with _lock:
-        _pending["mode"] = config.MODE if config.MODE in (
-            "web", "drive", "heading_align", "turn_test", "straight_test", "duty_test",
-            "motor_test", "lidar_test", "light_test", "sensor_test",
-            "motor1_test", "motor2_test",
-        ) else "idle"
-    _started = True
     print("Uno Q: waiting for the microcontroller (pin numbers are in sketch/pins.h).")
 
 
 def pump():
-    """Forward the latest command to the sketch. Call this from the App loop."""
+    """Send the latest command to the sketch. Call this from the App loop."""
     if _Bridge is None:
         return
     with _lock:
-        kind = _pending["kind"]
-        left = _pending["left"]
-        right = _pending["right"]
-        mode = _pending["mode"]
-        speed_control = _pending["speed_control"]
-        straight_hold = _pending["straight_hold"]
-        all_lights = _pending["all_lights"]
-        rear1 = _pending["rear1"]
-        rear2 = _pending["rear2"]
-        head = _pending["head"]
+        left, right = _pending["left"], _pending["right"]
+        mode, lights = _pending["mode"], _pending["all_lights"]
     _Bridge.notify("set_mode", mode)
-    _Bridge.notify("set_speed_control", bool(speed_control))
-    _Bridge.notify("set_straight_hold", bool(straight_hold))
-    _Bridge.notify("set_all_lights", all_lights)
-    _Bridge.notify("set_lamps", bool(rear1), bool(rear2), bool(head))
-    if kind == "speed":
-        _Bridge.notify("set_wheel_speeds", float(left), float(right))
-    elif kind == "duty":
-        _Bridge.notify("set_duty", float(left), float(right))
-    else:
+    _Bridge.notify("set_all_lights", bool(lights))
+    if left == 0.0 and right == 0.0:
         _Bridge.notify("stop")
+    else:
+        _Bridge.notify("set_duty", float(left), float(right))
 
 
-def set_mode(name):
+def set_duty(left_pct, right_pct):
+    """Raw PWM duty cycle in percent (-100..100) for each wheel."""
     with _lock:
-        name = str(name)
-        _pending["mode"] = name
-        if name != "light_test":
-            _pending["rear1"] = False
-            _pending["rear2"] = False
-            _pending["head"] = False
+        _pending["left"] = max(-100.0, min(100.0, float(left_pct)))
+        _pending["right"] = max(-100.0, min(100.0, float(right_pct)))
 
 
-def set_lamps(rear1, rear2, head):
-    """Drive the three lamp pins. The sketch applies this only in light test."""
+def stop():
+    set_duty(0.0, 0.0)
+
+
+def set_mode(mode):
+    """"follow": the sketch brakes for anything close ahead. "manual": it only blocks forward."""
     with _lock:
-        _pending["rear1"] = bool(rear1)
-        _pending["rear2"] = bool(rear2)
-        _pending["head"] = bool(head)
+        _pending["mode"] = "follow" if mode == "follow" else "manual"
 
 
 def set_all_lights(enabled):
     with _lock:
-        _pending["all_lights"] = enabled
+        _pending["all_lights"] = bool(enabled)
 
 
 def all_lights_enabled():
@@ -179,119 +84,7 @@ def all_lights_enabled():
         return _pending["all_lights"]
 
 
-def lamp_state():
-    with _lock:
-        return {
-            "rear1": bool(_pending["rear1"]),
-            "rear2": bool(_pending["rear2"]),
-            "head": bool(_pending["head"]),
-        }
-
-
-def set_speed_control(enabled):
-    """Turn the per-wheel encoder speed controller on or off. All driving modes."""
-    with _lock:
-        _pending["speed_control"] = bool(enabled)
-
-
-def speed_control_enabled():
-    with _lock:
-        return bool(_pending["speed_control"])
-
-
-def set_straight_hold(enabled):
-    """Turn encoder-difference straightening on or off. Manual driving only."""
-    with _lock:
-        _pending["straight_hold"] = bool(enabled)
-
-
-def straight_hold_enabled():
-    with _lock:
-        return bool(_pending["straight_hold"])
-
-
-def set_wheel_speeds(left, right):
-    with _lock:
-        _pending["kind"] = "speed"
-        _pending["left"] = float(left)
-        _pending["right"] = float(right)
-
-
-def set_duty(left_pct, right_pct):
-    """Raw PWM duty cycle in percent (-100..100), no speed control. For testing."""
-    with _lock:
-        _pending["kind"] = "duty"
-        _pending["left"] = float(left_pct)
-        _pending["right"] = float(right_pct)
-
-
-def stop():
-    with _lock:
-        _pending["kind"] = "stop"
-        _pending["left"] = 0.0
-        _pending["right"] = 0.0
-
-
 def shutdown():
     stop()
-    set_mode("idle")
+    set_mode("manual")
     pump()
-
-
-def _wait(seconds, stop_event):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if stop_event is not None and stop_event.is_set():
-            return False
-        time.sleep(0.05)
-    return True
-
-
-def _hold_duty(left_pct, right_pct, seconds, stop_event):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if stop_event is not None and stop_event.is_set():
-            return False
-        set_duty(left_pct, right_pct)
-        time.sleep(0.05)
-    return True
-
-
-def motor_test(stop_event=None):
-    """Spin each motor both ways, full power then 60%. Wheels must be off the ground."""
-    print("Motor test starts in 3 s. Prop the car up so the wheels are in the air.")
-    if not _wait(3.0, stop_event):
-        stop()
-        return
-    steps = (
-        ("LEFT  forward  (full)", 100, 0),
-        ("LEFT  backward (full)", -100, 0),
-        ("RIGHT forward  (full)", 0, 100),
-        ("RIGHT backward (full)", 0, -100),
-        ("LEFT  forward  (60%)", 60, 0),
-        ("LEFT  backward (60%)", -60, 0),
-        ("RIGHT forward  (60%)", 0, 60),
-        ("RIGHT backward (60%)", 0, -60),
-    )
-    while stop_event is None or not stop_event.is_set():
-        for label, left, right in steps:
-            if stop_event is not None and stop_event.is_set():
-                break
-            start_l = telemetry["left_dist"]
-            start_r = telemetry["right_dist"]
-            print(f"TEST: {label}")
-            if not _hold_duty(left, right, 2.0, stop_event):
-                break
-            stop()
-            moved_l = telemetry["left_dist"] - start_l
-            moved_r = telemetry["right_dist"] - start_r
-            tick = config.CM_PER_TICK or 1
-            print(f"  encoder ticks  left={moved_l / tick:.0f}  right={moved_r / tick:.0f}")
-            if not _wait(1.0, stop_event):
-                break
-        else:
-            print("TEST: done, repeating in 3 s")
-            if _wait(3.0, stop_event):
-                continue
-        break
-    stop()

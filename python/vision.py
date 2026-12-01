@@ -13,15 +13,13 @@ import time
 from pathlib import Path
 
 import config
-import lanepath
+import topview
 
 _lock = threading.Lock()
-_state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
-          "birdseye": None, "obstacles": [], "obstacle_mask": None,
-          "obstacle_debug": {}}
+_state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None, "birdseye": None}
 _stream_wanted = 0.0      # monotonic time the camera video was last asked for
 _birdseye_wanted = 0.0    # monotonic time the top-down view was last asked for
-_mask_wanted = 0.0        # monotonic time the obstacle mask preview was last asked for
+_overlay = None           # what the follower wants drawn on the video (set_overlay)
 _started = False
 _reset_track = False
 _calibration_lock = threading.Lock()
@@ -109,24 +107,69 @@ def latest_birdseye():
         return _state["birdseye"]
 
 
-def latest_obstacles():
-    """(frame_time, obstacles nearest first) from the newest frame."""
-    with _lock:
-        return _state["time"], _state["obstacles"]
+def set_overlay(info):
+    """The follower's numbers for the video: a dict with error, p, i, d, correction, left, right
+    (or None to draw nothing)."""
+    global _overlay
+    _overlay = info
 
 
-def obstacle_debug():
-    """Why the last frame's blobs were kept or dropped (for /status)."""
-    with _lock:
-        return dict(_state["obstacle_debug"])
-
-
-def latest_obstacle_mask():
-    """The newest obstacle-mask preview JPEG, or None. Asking keeps it being drawn."""
-    global _mask_wanted
-    with _lock:
-        _mask_wanted = time.monotonic()
-        return _state["obstacle_mask"]
+def _draw_overlay(img, info):
+    """What the PID wants, drawn big: an arrow and STEER LEFT / STEER RIGHT, which side of the lane
+    centre the car is on, and the numbers and a bar along the bottom. info is None: draw nothing."""
+    import cv2
+    h, w = img.shape[:2]
+    cv2.rectangle(img, (0, h - 34), (w, h), (0, 0, 0), -1)
+    if info is None:
+        return img
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    corr = info["correction"]
+    frac = max(-1.0, min(1.0, corr / max(config.MAX_CORRECTION, 1e-3)))
+    # A positive correction speeds up the right wheel: the car turns LEFT. The arrow points that way.
+    turn_left = corr > 0
+    size = abs(frac)
+    straight = abs(corr) < 0.5
+    # green when the correction is small, red near the maximum
+    color = (0, int(255 - 120 * size), int(60 + 195 * size)) if not straight else (0, 200, 0)
+    # the arrow, in a dark panel below the lane label
+    cv2.rectangle(img, (0, 20), (w, 82), (0, 0, 0), -1)
+    cx, cy = w // 2, 50
+    (tw, _), _ = cv2.getTextSize("STEER RIGHT", font, 0.6, 2)
+    if straight:
+        cv2.arrowedLine(img, (cx, cy + 14), (cx, cy - 14), color, 6, tipLength=0.5)
+        label, label_x = "STRAIGHT", cx + 30
+    else:
+        # The arrow starts at the edge it points to and grows toward the middle; the words sit on the other side.
+        length = int(30 + (w - tw - 40 - 30) * size)
+        thick = int(4 + 4 * size)
+        tip = min(0.6, 20.0 / length)
+        if turn_left:
+            cv2.arrowedLine(img, (8 + length, cy), (8, cy), color, thick, tipLength=tip)
+            label, label_x = "STEER LEFT", w - tw - 6
+        else:
+            cv2.arrowedLine(img, (w - 8 - length, cy), (w - 8, cy), color, thick, tipLength=tip)
+            label, label_x = "STEER RIGHT", 6
+    cv2.putText(img, label, (label_x, cy + 7), font, 0.6, color, 2, cv2.LINE_AA)
+    err = info["error"]
+    where = "on the lane centre" if abs(err) < 0.02 else (
+        f"car is {abs(err):.2f} lane RIGHT of centre" if err > 0 else f"car is {abs(err):.2f} lane LEFT of centre")
+    cv2.putText(img, where, (6, 77), font, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
+    if not info.get("live", True):
+        cv2.putText(img, "PREVIEW: wheels off", (w - 130, 33), font, 0.38, (0, 220, 255), 1, cv2.LINE_AA)
+    text = (f"P {info['p']:+.1f} I {info['i']:+.1f} D {info['d']:+.1f}  "
+            f"L {info['left']:.0f} R {info['right']:.0f}")
+    cv2.putText(img, text, (4, h - 21), font, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
+    # The correction as a bar along the bottom, pointing the way the car turns.
+    mid, y = w // 2, h - 9
+    half = w // 2 - 6
+    length = -int(half * frac)
+    cv2.line(img, (6, y), (w - 6, y), (70, 70, 70), 1)
+    cv2.line(img, (mid, y - 5), (mid, y + 5), (200, 200, 200), 1)
+    if length:
+        cv2.line(img, (mid, y), (mid + length, y), color, 5)
+    cv2.putText(img, "turn left", (4, h - 12), font, 0.3, (170, 170, 170), 1, cv2.LINE_AA)
+    cv2.putText(img, "turn right", (w - 56, h - 12), font, 0.3, (170, 170, 170), 1, cv2.LINE_AA)
+    return img
 
 
 def camera_ok():
@@ -138,7 +181,6 @@ def _loop():
     global _reset_track
     from camera import Camera
     from lane_detector import LaneDetector
-    from obstacle_detector import ObstacleDetector
     camera = Camera()
     if not camera.ok:
         return
@@ -147,12 +189,10 @@ def _loop():
                              # cores; OpenCV's worker threads just queue behind it (relative-colour step 20 -> 8 ms)
     from birdseye import BirdsEye
     detector = LaneDetector()
-    obstacles = ObstacleDetector()
     birdseye = BirdsEye()
     previous_offset = 0
     last_draw = 0.0
-    stats = {"n": 0, "t0": time.monotonic(), "detect": 0.0, "obst": 0.0,
-             "draw": 0.0, "since_read": 0.0}
+    stats = {"n": 0, "t0": time.monotonic(), "detect": 0.0, "draw": 0.0, "since_read": 0.0}
     while True:
         try:
             frame = camera.read()
@@ -172,55 +212,36 @@ def _loop():
                 detector.reset_track()
             lane = detector.detect(frame, hue_offset=offset)
             t_detect = time.monotonic()
-            found = obstacles.detect(frame, detector, lane=lane, hue_offset=offset)
-            t_obst = time.monotonic()
 
-            # Publish what the controller needs NOW, before any drawing or JPEG
+            # Publish what the follower needs NOW, before any drawing or JPEG
             # work, so lane following never waits on the page's video. The
             # video JPEG is replaced below; until then the old one stays.
             with _lock:
                 _state["id"] += 1
-                _state["time"] = t_obst
+                _state["time"] = t_detect
                 _state["lane"] = lane
-                _state["obstacles"] = found
-                _state["obstacle_debug"] = obstacles.debug
                 _state["frame"] = frame
                 now = time.monotonic()
                 video_watched = now - _stream_wanted < 2.0
                 top_watched = now - _birdseye_wanted < 2.0
-                mask_watched = now - _mask_wanted < 2.0
                 need_first_jpeg = _state["jpeg"] is None
 
             # The overlay and JPEGs are only for the page. Skip them when
             # nothing is watching (the first one is always made, so
             # camera_ok() turns true).
-            jpeg = mask_jpeg = top = None
+            jpeg = top = None
             draw_due = now - last_draw >= 1.0 / config.STREAM_FPS
-            drew = need_first_jpeg or ((video_watched or top_watched or mask_watched) and draw_due)
+            drew = need_first_jpeg or ((video_watched or top_watched) and draw_due)
             if drew:
                 last_draw = now
-                if mask_watched:
-                    m_ok, m_buf = cv2.imencode(".jpg", obstacles.preview(frame),
-                                               [int(cv2.IMWRITE_JPEG_QUALITY), 60])
-                    mask_jpeg = m_buf.tobytes() if m_ok else None
                 shown = detector.draw(frame) if config.SHOW_LANES else frame.copy()
-                if config.SHOW_OBSTACLES:
-                    shown = obstacles.draw(shown)
-                plan = lanepath.current() if config.PLAN_SHOW else None
                 if top_watched:
-                    # Warped before the camera-only overlays (path, aim, text)
-                    # go on; the top-down view draws its own: the fitted lane
-                    # lines carried to the car, then the planned path and aim.
-                    top_img = birdseye.render(shown, detector)
-                    lanepath.draw_lane_lines(top_img, detector, birdseye, frame.shape[1], frame.shape[0])
-                    top_ok, top_buf = cv2.imencode(
-                        ".jpg", lanepath.draw_birdseye(top_img, plan, birdseye),
-                        [int(cv2.IMWRITE_JPEG_QUALITY), 60])
+                    top_img = topview.draw(birdseye.render(shown, detector), detector, birdseye,
+                                           frame.shape[1], frame.shape[0], _overlay)
+                    top_ok, top_buf = cv2.imencode(".jpg", top_img, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
                     top = top_buf.tobytes() if top_ok else None
-                if plan is not None:
-                    shown = lanepath.draw_camera(shown, plan, detector)
-                shown = lanepath.draw_hud(shown, plan, lane, detector)
-                shown = lanepath.draw_steer(shown, plan)
+                shown = topview.draw_camera(shown, detector, frame.shape[1], frame.shape[0], _overlay)
+                shown = _draw_overlay(shown, _overlay)
                 ok, buf = cv2.imencode(".jpg", shown, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
                 jpeg = buf.tobytes() if ok else None
             t_draw = time.monotonic()
@@ -228,27 +249,22 @@ def _loop():
                 if jpeg is not None:
                     _state["jpeg"] = jpeg
                 # A watched image keeps its last frame until the next redraw.
-                if drew or not mask_watched:
-                    _state["obstacle_mask"] = mask_jpeg
                 if drew or not top_watched:
                     _state["birdseye"] = top
 
             # One line every 5 s: where each frame's time goes.
             stats["n"] += 1
             stats["detect"] += t_detect - t_read
-            stats["obst"] += t_obst - t_detect
-            stats["draw"] += t_draw - t_obst
-            stats["since_read"] += t_obst - t_read
+            stats["draw"] += t_draw - t_detect
+            stats["since_read"] += t_detect - t_read
             if t_draw - stats["t0"] >= 5.0:
                 n = stats["n"]
                 print(f"vision: {n / (t_draw - stats['t0']):.1f} fps | per frame ms: "
                       f"lane {1000 * stats['detect'] / n:.0f}, "
-                      f"obstacles {1000 * stats['obst'] / n:.0f}, "
                       f"overlay+JPEG {1000 * stats['draw'] / n:.0f} | "
-                      f"frame read -> lane published {1000 * stats['since_read'] / n:.0f} ms | "
                       f"video {'watched' if video_watched else 'idle'}"
-                      f"{', birdseye' if top_watched else ''}{', mask' if mask_watched else ''}")
-                stats.update(n=0, t0=t_draw, detect=0.0, obst=0.0, draw=0.0, since_read=0.0)
+                      f"{', birdseye' if top_watched else ''}")
+                stats.update(n=0, t0=t_draw, detect=0.0, draw=0.0, since_read=0.0)
         except Exception as exc:
             print(f"Camera read failed: {exc}")
             time.sleep(0.5)
