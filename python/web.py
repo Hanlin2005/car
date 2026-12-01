@@ -44,6 +44,9 @@ _PAGE = r"""<!DOCTYPE html>
   .runcol .runbar { flex-direction: column; }
   .runcol .runbar button { height: 84px; font-size: 22px; }
   .runcol #state { margin: 0; font-size: 13px; }
+  #livebox { margin: 0; padding: 8px; background: #0d0f09; border: 1px solid #3a3d2e; border-radius: 6px;
+             font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; color: #9fd77a; white-space: pre; overflow-x: auto; }
+  #livebox .bad { color: #e07a4a; }
   @media (max-width: 760px) {
     .views { grid-template-columns: 1fr; }
     .runcol { order: -1; position: static; }
@@ -164,6 +167,7 @@ _PAGE = r"""<!DOCTYPE html>
       <button type="button" id="halt">Stop</button>
     </div>
     <p id="state">Connecting…</p>
+    <pre id="livebox">Waiting for the car...</pre>
   </div>
   </div>
   <p class="note">Left: the camera with the lane lines found, the distance from the car to each line (cm), and the aim point pure pursuit steers at. Right: the same floor seen from above; grid squares are 10 cm. The green box is the car at its real width (13.97 cm, wheel centre to wheel centre, wheels as bars); its length is only a drawing. The shaded band is the lane at its real width (19.05 cm between the tapes), placed by the car's distance to each tape: those two numbers add up to 19.05.</p>
@@ -242,7 +246,12 @@ _PAGE = r"""<!DOCTYPE html>
     <input id="speed" type="range" min="0" max="75" step="1" value="30">
     <span id="speed-label">30 cm/s</span>
   </label>
-  <p class="note">Manual driving and lane following use this speed. A close obstacle uses half of it. At 0, lane following runs but the wheels stay still ("observe"): push the car by hand along the lane and watch the aim point on the video.</p>
+  <p class="note">Manual driving uses this speed.</p>
+  <label class="speed">Lane-following duty
+    <input id="base-duty" type="range" min="0" max="100" step="1" value="60">
+    <span id="base-duty-label">60 %</span>
+  </label>
+  <p class="note">Lane following has no speed: this is the duty cycle (PWM percent) both wheels share. A PID widens the difference between the two wheels' duty, in proportion to the error, until the turn rate the BNO085 gyro measures equals the turn rate the path planning wants. A close obstacle uses half of it. At 0, lane following runs but the wheels stay still ("observe"): push the car by hand along the lane and watch the aim point on the video.</p>
   <label class="check">
     <input id="speed-control" type="checkbox">
     Encoder correction on top of the measured PWM line
@@ -555,6 +564,40 @@ async function send() {
   }
 }
 
+// The IMU and the wheel commands, under Run and Stop.
+const liveBox = document.getElementById("livebox");
+const fx = (v, d) => (v === null || v === undefined || Number.isNaN(v)) ? "  --" : (v >= 0 ? "+" : "") + v.toFixed(d);
+function showLive(data) {
+  const lines = [];
+  const imu = data.imu;
+  if (!imu || imu.age === null || imu.age > 1.0) {
+    lines.push('<span class="bad">IMU  no message from the car</span>');
+  } else if (!imu.ok) {
+    lines.push('<span class="bad">IMU  BNO085 not found (0x4A)</span>');
+  } else {
+    lines.push("IMU  BNO085 ok");
+    lines.push("yaw   " + fx(imu.yaw, 1) + " deg");
+    lines.push("pitch " + fx(imu.pitch, 1) + " deg");
+    lines.push("roll  " + fx(imu.roll, 1) + " deg");
+    lines.push("gyro x " + fx(imu.gx, 2) + " y " + fx(imu.gy, 2));
+    lines.push("gyro z " + fx(imu.gz, 2) + " rad/s");
+  }
+  const t = data.turn;
+  if (t && t.wanted !== null && t.wanted !== undefined) {
+    lines.push("");
+    lines.push("turn want " + fx(t.wanted, 2) + " rad/s");
+    lines.push("turn got  " + fx(t.measured, 2) + " (" + t.source + ")");
+  }
+  const w = data.wheels;
+  if (w) {
+    lines.push("");
+    if (w.kind === "duty") lines.push("duty  L " + w.left.toFixed(0) + "  R " + w.right.toFixed(0) + " %");
+    else if (w.kind === "speed") lines.push("speed L " + w.left.toFixed(0) + "  R " + w.right.toFixed(0) + " cm/s");
+    else lines.push("wheels stopped");
+  }
+  liveBox.innerHTML = lines.join("\n");
+}
+
 function showSpeed() {
   speedLabel.textContent = Number(speed.value) === 0 ? "0 (observe only)"
                                                       : Number(speed.value).toFixed(0) + " cm/s";
@@ -573,6 +616,22 @@ speed.addEventListener("pointerdown", () => { speedDragging = true; });
 speed.addEventListener("pointerup", () => { speedDragging = false; });
 speed.addEventListener("pointercancel", () => { speedDragging = false; });
 speed.addEventListener("input", postSpeed);
+
+// Lane-following duty (percent). The server keeps it for the run; the page re-sends it on load.
+const baseDuty = document.getElementById("base-duty");
+const baseDutyLabel = document.getElementById("base-duty-label");
+function showBaseDuty() {
+  baseDutyLabel.textContent = Number(baseDuty.value) === 0 ? "0 (observe only)" : Number(baseDuty.value).toFixed(0) + " %";
+}
+const savedDuty = Number(localStorage.getItem("baseDuty"));
+if (localStorage.getItem("baseDuty") !== null && savedDuty >= 0 && savedDuty <= 100) baseDuty.value = String(savedDuty);
+showBaseDuty();
+function postBaseDuty() {
+  localStorage.setItem("baseDuty", baseDuty.value);
+  showBaseDuty();
+  post("/base-duty", {duty: Number(baseDuty.value)}).catch(() => {});
+}
+baseDuty.addEventListener("input", postBaseDuty);
 speed.addEventListener("change", () => { speedDragging = false; postSpeed(); });
 
 function showSensors(data) {
@@ -962,6 +1021,13 @@ async function refresh() {
       localStorage.setItem("speedCm", speed.value);
       showSpeed();
     }
+    showLive(data);
+    if (typeof data.base_duty === "number" && document.activeElement !== baseDuty &&
+        Math.abs(data.base_duty - Number(baseDuty.value)) > 0.01) {
+      baseDuty.value = String(data.base_duty);
+      localStorage.setItem("baseDuty", baseDuty.value);
+      showBaseDuty();
+    }
     if (running === "light_test" && data.lamps &&
         (data.lamps.rear1 !== rear1.checked || data.lamps.rear2 !== rear2.checked ||
          data.lamps.head !== head.checked)) {
@@ -1181,7 +1247,7 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         path = self.path.split("?", 1)[0]
         if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/obstacles.mjpg", "/raw.jpg", "/mode", "/run",
-                    "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/merge", "/merge-test", "/lamps",
+                    "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/base-duty", "/merge", "/merge-test", "/lamps",
                     "/all-lights", "/lane-change"):
             return
         super().log_message(fmt, *args)
@@ -1287,6 +1353,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._hue_calibration()
             elif path == "/speed":
                 self._speed()
+            elif path == "/base-duty":
+                self._base_duty()
             elif path == "/lamps":
                 self._lamps()
             elif path == "/all-lights":
@@ -1401,6 +1469,36 @@ class _Handler(BaseHTTPRequestHandler):
         config.SLOW_SPEED = speed / 2.0
         self._json(200, {"speed": config.CRUISE_SPEED})
 
+    def _imu_status(self):
+        """The BNO085 as the sketch last reported it: gyro (rad/s), orientation (degrees) and age."""
+        import math
+        import time
+        import hardware
+        imu = hardware.imu
+        age = None if imu["t"] is None else round(time.monotonic() - imu["t"], 2)
+        qw, qx, qy, qz = imu["qw"], imu["qx"], imu["qy"], imu["qz"]
+        yaw = math.degrees(math.atan2(2.0 * (qx * qy + qz * qw), qx * qx - qy * qy - qz * qz + qw * qw))
+        pitch = math.degrees(math.asin(max(-1.0, min(1.0, -2.0 * (qx * qz - qy * qw)))))
+        roll = math.degrees(math.atan2(2.0 * (qy * qz + qx * qw), -qx * qx - qy * qy + qz * qz + qw * qw))
+        return {"ok": imu["ok"], "gx": round(imu["gx"], 3), "gy": round(imu["gy"], 3),
+                "gz": round(imu["gz"], 3), "yaw": round(yaw, 1), "pitch": round(pitch, 1),
+                "roll": round(roll, 1), "age": age, "count": imu["count"]}
+
+    def _wheels_status(self):
+        kind, left, right = hardware.pending_command()
+        return {"kind": kind, "left": round(left, 1), "right": round(right, 1)}
+
+    def _base_duty(self):
+        try:
+            duty = float(self._body().get("duty"))
+            if duty != duty or duty in (float("inf"), float("-inf")):
+                raise ValueError("duty must be a number")
+        except (TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        config.BASE_DUTY_PCT = max(0.0, min(100.0, duty))
+        self._json(200, {"base_duty": config.BASE_DUTY_PCT})
+
     def _all_lights(self):
         try:
             payload = self._body()
@@ -1477,6 +1575,10 @@ class _Handler(BaseHTTPRequestHandler):
             "vision": bool(config.VISION_CONTROL),
             "vision_gain": float(config.VISION_GAIN),
             "speed": float(config.CRUISE_SPEED),
+            "base_duty": float(config.BASE_DUTY_PCT),
+            "imu": self._imu_status(),
+            "wheels": self._wheels_status(),
+            "turn": dict(modes.turn_info),
             "merge_sharpness": float(config.MERGE_SHARPNESS),
             "merge_test": modes.merge_test_options(),
             "lamps": hardware.lamp_state(),

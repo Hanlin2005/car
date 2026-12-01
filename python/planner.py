@@ -88,7 +88,8 @@ class Planner:
             self._auto = False
 
     def update(self, lane, obstacles, telemetry, ahead=None):
-        """Return (state, target_speed, target_offset) for the controller.
+        """Return (state, drive_level, target_offset) for the controller. drive_level is a fraction of the
+        base duty (1 = full, SLOW_FRACTION near an obstacle).
 
         ahead maps a lane index to (forward_cm, lane_pos) for the nearest
         camera obstacle in that lane (see modes._run_drive); None or {} means
@@ -137,12 +138,12 @@ class Planner:
         if self.state == FOLLOW_LANE:
             if self.front < config.SLOW_DISTANCE_CM:
                 self.state = SLOW
-            return self.state, config.CRUISE_SPEED, 0.0
+            return self.state, 1.0, 0.0
 
         if self.state == SLOW:
             if self.front >= config.SLOW_DISTANCE_CM:
                 self.state = FOLLOW_LANE
-            return self.state, config.SLOW_SPEED, 0.0
+            return self.state, config.SLOW_FRACTION, 0.0
 
         if self.state == CHANGE_LANE:
             return self._changing(lane, obstacles, now)
@@ -308,13 +309,13 @@ class Planner:
         self.right_available = False
 
     def _change_speed(self, obstacles):
-        """Speed during a lane change: cruise scaled down for a sharp merge
-        (Merge slider, MERGE_SLOWDOWN), or SLOW_SPEED if something is close ahead."""
+        """Drive level during a lane change, as a fraction of the base duty: 1 scaled down for a
+        sharp merge (Merge slider, MERGE_SLOWDOWN), or SLOW_FRACTION if something is close ahead."""
         if self.front < config.SLOW_DISTANCE_CM:
-            return config.SLOW_SPEED
+            return config.SLOW_FRACTION
         merge = max(getattr(config, "MERGE_SHARPNESS", 1.0), 0.1)
         slow = merge ** -getattr(config, "MERGE_SLOWDOWN", 0.0) if merge > 1.0 else 1.0
-        return max(config.SLOW_SPEED, config.LANE_CHANGE_SPEED_FRAC * config.CRUISE_SPEED * slow)
+        return max(config.SLOW_FRACTION, config.LANE_CHANGE_SPEED_FRAC * slow)
 
     def _changing(self, lane, obstacles, now):
         direction = self.change_direction
@@ -398,10 +399,10 @@ class Planner:
         self.front = min(obstacles.front, self._camera_front())
         if self.front < config.SLOW_DISTANCE_CM:
             self.state = SLOW
-            speed = config.SLOW_SPEED
+            speed = config.SLOW_FRACTION
         else:
             self.state = FOLLOW_LANE
-            speed = config.CRUISE_SPEED
+            speed = 1.0
         self._set_available(lane, obstacles)
         return self.state, speed, 0.0
 

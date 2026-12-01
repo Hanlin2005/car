@@ -294,6 +294,11 @@ def _watchdog():
                 stop()
 
 
+# What the lane follower's inner loop is doing, for the page: wanted and measured turn rate (rad/s)
+# and where the measurement comes from. Written by _run_drive, read by web.py.
+turn_info = {"wanted": None, "measured": None, "source": "none"}
+
+
 def start_watchdog():
     threading.Thread(target=_watchdog, name="mode-watchdog", daemon=True).start()
 
@@ -315,8 +320,11 @@ def _run_drive(stop_event, script=None):
     from lidar import Lidar
     from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, Planner
 
+    import hardware
+    from turnrate import TurnRate
     planner = Planner()
     follower = LaneFollower()
+    turn_rate = TurnRate()      # the turn rate the car is really making: gyro, camera as backup
     lidar = Lidar()
     vision.reset_lane_track()
     take_lane_request()
@@ -327,12 +335,11 @@ def _run_drive(stop_event, script=None):
     last_id = None
     last_print = 0.0
     lost_since = None
-    # Distance driven. The pose comes from the camera only (config.POSE_FROM_ENCODERS),
-    # so the distance is the wheel speed we command added up over time. The planner
-    # and the follower read it as the odometer.
+    # Distance along the track for the lane-change path. There is no wheel model, so it is TIME
+    # times a nominal speed (config.NOMINAL_SPEED_CMPS): the path plays out in time, not in
+    # distance the wheels rolled. The planner and the follower read it as the odometer.
     odom_cm = 0.0
     odom_t = time.monotonic()
-    sent_l = sent_r = 0.0
     rec = _Recorder() if config.RECORD_DRIVE else None
     if script is None:
         # Measure every lane change (buttons or avoidance) and print a verdict.
@@ -356,7 +363,8 @@ def _run_drive(stop_event, script=None):
         if config.POSE_FROM_ENCODERS:
             drive_tel = car_link.telemetry
         else:
-            odom_cm += 0.5 * (sent_l + sent_r) * (now - odom_t)
+            if planner.state != IDLE:
+                odom_cm += config.NOMINAL_SPEED_CMPS * (now - odom_t)
             drive_tel = {"left_dist": odom_cm, "right_dist": odom_cm,
                          "estop": car_link.telemetry.get("estop")}
         odom_t = now
@@ -381,30 +389,36 @@ def _run_drive(stop_event, script=None):
         if request and planner.state in (IDLE, FOLLOW_LANE, SLOW):
             planner.request(request)
         state, speed, target = planner.update(lane, obstacles, drive_tel, ahead=ahead)
-        # Speed slider at 0: observe. Everything runs as if driving at
-        # OBSERVE_SPEED, and only the wheel command below is zeroed.
-        observe = config.CRUISE_SPEED <= 0.0
-        if observe and planner.state != IDLE:
-            speed = config.OBSERVE_SPEED
-        if planner.state != IDLE and speed > 0 and config.DRIVE_RAMP_S > 0:
-            # Ease into cruise: the caster swings the nose hardest when the
+        # Duty slider at 0: observe. Everything runs as if driving, and only the wheel command
+        # below is zeroed. `speed` from the planner is a drive level (1 = base duty).
+        observe = config.BASE_DUTY_PCT <= 0.0
+        level = speed if speed > 0 else 0.0
+        if planner.state != IDLE and level > 0 and config.DRIVE_RAMP_S > 0:
+            # Ease into the drive: the caster swings the nose hardest when the
             # car lurches off from rest, and the controller cannot catch that.
             ramp = min(1.0, (now - go_at) / config.DRIVE_RAMP_S)
-            speed *= config.DRIVE_RAMP_START + (1.0 - config.DRIVE_RAMP_START) * max(0.0, ramp)
+            level *= config.DRIVE_RAMP_START + (1.0 - config.DRIVE_RAMP_START) * max(0.0, ramp)
+        base_duty = config.BASE_DUTY_PCT * level
+        # The nominal speed only turns path curvature into a wanted turn rate.
+        nominal = config.NOMINAL_SPEED_CMPS if level > 0 else 0.0
+        # Which turn rate is the car making? Gyro first, camera as backup; the gyro's rest offset
+        # is learned while the wheels are stopped (before GO, or observing).
+        still = planner.state == IDLE or observe or base_duty <= 0.0
+        measured = turn_rate.update(hardware.imu, follower.camera_turn_rate(now), still, now)
         set_lane_availability(planner.left_available, planner.right_available)
         # Lane changes steer harder or softer by the page's Merge slider
         # (with the planned path on, the slider sets the path length instead).
         gain_scale = (config.MERGE_SHARPNESS
                       if planner.state == CHANGE_LANE and not config.LANE_CHANGE_PATH else 1.0)
         left, right = follower.update(
-            lane, speed, target, telemetry=drive_tel, relock=planner.relock,
-            gain_scale=gain_scale, changing=(planner.state == CHANGE_LANE))
-        if observe:
-            car_link.set_wheel_speeds(0.0, 0.0)     # left/right stay as "what it would send"
-            sent_l = sent_r = 0.0
+            lane, nominal, target, telemetry=drive_tel, relock=planner.relock,
+            gain_scale=gain_scale, changing=(planner.state == CHANGE_LANE),
+            turn_meas=measured, base_duty=base_duty)
+        if observe or base_duty <= 0.0:
+            car_link.set_duty(0.0, 0.0)             # left/right stay as "what it would send"
         else:
-            car_link.set_wheel_speeds(left, right)
-            sent_l, sent_r = left, right
+            car_link.set_duty(left, right)
+        turn_info.update(wanted=follower.turn_target, measured=turn_rate.rate, source=turn_rate.source)
         if config.PLAN_SHOW and planner.state != IDLE:
             # Share the followed path with the vision thread for the overlays.
             pose = follower.pose
@@ -423,7 +437,7 @@ def _run_drive(stop_event, script=None):
                                       "omega": follower.omega, "kappa": follower.kappa,
                                       "left": left, "right": right}})
         if rec is not None and planner.state != IDLE:
-            rec.add(frame_id, lane, follower, planner.state, left, right)
+            rec.add(frame_id, lane, follower, planner.state, left, right, turn_rate)
         if script is not None:
             script.observe(now, planner, lane, follower, left, right)
             if script.finished:
@@ -463,20 +477,20 @@ def _run_drive(stop_event, script=None):
             changing += f" [{script.status}]"
         if observe and planner.state != IDLE:
             changing += " [observe: wheels off]"
-        if planner.state == CHANGE_LANE:
-            cam = "no cam rate" if follower.turn_meas is None else f"{follower.turn_meas:+.2f}"
-            changing += f" turn want {follower.turn_target:+.2f} cam {cam} rad/s"
+        got = "none" if turn_rate.rate is None else f"{turn_rate.rate:+.2f} ({turn_rate.source})"
+        rates = f"turn want {follower.turn_target:+.2f} got {got} rad/s"
         if planner.avoiding:
             changing += f" avoiding (home lane {planner.home_lane})"
         detail = (f"lane {planner.lane_index} | {state}{changing} | {seen} | "
-                  f"{pose_txt} | turn {follower.omega:+.2f} trim {follower.trim:+.1f} | "
+                  f"{pose_txt} | {rates} trim {follower.trim:+.1f} | "
                   f"rejected {follower.rejected} | "
-                  f"L {left:.1f} R {right:.1f} cm/s | front {front}")
+                  f"duty L {left:.0f} R {right:.0f} % | front {front}")
         if now - last_print > 0.5:
             last_print = now
             print(detail)
     set_lane_availability(False, False)
     take_lane_request()
+    turn_info.update(wanted=None, measured=None, source="none")
     lanepath.publish(None)
 
 
@@ -602,14 +616,14 @@ class _Recorder:
         os.makedirs(self.dir, exist_ok=True)
         self.csv = open(os.path.join(self.dir, "log.csv"), "w")
         self.csv.write("t,frame,file,seen,offset_cm,heading_rad,left_line,right_line,"
-                       "state,turn,rejected,cmd_left,cmd_right,meas_left,meas_right,"
-                       "turn_wanted,turn_cam,turn_diff\n")
+                       "state,turn,rejected,duty_left,duty_right,"
+                       "turn_wanted,turn_measured,turn_source,turn_gyro,turn_camera,gyro_bias,duty_diff\n")
         self.t0 = time.monotonic()
         self.count = 0
         self.last_saved = None
         print(f"Recording this run to {self.dir}")
 
-    def add(self, frame_id, lane, follower, state, left, right):
+    def add(self, frame_id, lane, follower, state, left, right, turn_rate):
         import vision
         name = ""
         if frame_id != self.last_saved and self.count < config.RECORD_MAX_FRAMES:
@@ -620,17 +634,20 @@ class _Recorder:
                                  [int(self.cv2.IMWRITE_JPEG_QUALITY), 85])
                 self.count += 1
                 self.last_saved = frame_id
-        t = car_link.telemetry
         if lane is None:
             lane_cols = "0,,,,"
         else:
             lane_cols = (f"1,{lane.offset:.4f},{lane.heading:.4f},"
                          f"{int(lane.left_lane_exists)},{int(lane.right_lane_exists)}")
+
+        def num(v, fmt):
+            return "" if v is None else format(v, fmt)
+
+        cam = follower.camera_turn_rate(time.monotonic())
         self.csv.write(f"{time.monotonic() - self.t0:.3f},{frame_id},{name},{lane_cols},"
-                       f"{state},{follower.omega:.3f},{follower.rejected},{left:.3f},{right:.3f},"
-                       f"{t['left_speed']:.3f},{t['right_speed']:.3f},"
-                       f"{follower.turn_target:.3f},"
-                       f"{'' if follower.turn_meas is None else format(follower.turn_meas, '.3f')},"
+                       f"{state},{follower.omega:.3f},{follower.rejected},{left:.2f},{right:.2f},"
+                       f"{follower.turn_target:.3f},{num(turn_rate.rate, '.3f')},{turn_rate.source},"
+                       f"{num(turn_rate.raw, '.3f')},{num(cam, '.3f')},{turn_rate.bias:.4f},"
                        f"{follower.turn_diff:.2f}\n")
         self.csv.flush()
 

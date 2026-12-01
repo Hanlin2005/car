@@ -441,9 +441,9 @@ def draw_hud(frame, plan, lane, detector):
         rows.append(f"turn {d['omega']:+.2f} rad/s  curve {d['kappa'] * k * 100:+.2f} /m")
         if plan.get("observe"):
             rows.insert(0, "OBSERVE: wheels off")
-            rows.append(f"would send L {d['left']:.1f}  R {d['right']:.1f} cm/s")
+            rows.append(f"would send duty L {d['left']:.0f}  R {d['right']:.0f} %")
         else:
-            rows.append(f"wheels L {d['left']:.1f}  R {d['right']:.1f} cm/s")
+            rows.append(f"duty L {d['left']:.0f}  R {d['right']:.0f} %")
 
     line_h = 12
     box_w = 7 * max(len(r) for r in rows) + 4

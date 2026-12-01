@@ -5,6 +5,7 @@
 #include <Wire.h>
 #include <VL53L1X.h>
 #include <BH1750.h>
+#include <SparkFun_BNO080_Arduino_Library.h>
 #include "pins.h"
 
 static_assert(LIDAR_RX == 0, "lidar TX is wired to Serial1 RX");
@@ -27,6 +28,22 @@ const float CM_PER_TICK = 0.098;           // wheel circumference / ticks per re
                                            // from two tape-measured runs (100.5 cm enc -> 191.8 cm at 0.05;
                                            // 101.6 cm enc -> 105.4 cm at 0.095).
 const float KP_STRAIGHT_HOLD = 4.0;        // cm/s of trim per cm the wheels differ (same number in m or cm)
+
+// ---------- BNO085 ----------
+// Read over I2C at 0x4A on the same bus as the ToF and light sensors, the way the IMU Test app does
+// it (which works): wait a moment after boot, call imu.begin(0x4A, Wire) with no probing first, and
+// try again every second until it answers. The gyroscope gives the turn rate (python/turnrate.py);
+// the game rotation vector gives the orientation for the page.
+const uint8_t IMU_ADDRESS = 0x4A;
+const unsigned long IMU_START_MS = 1500;   // do not try before this long after boot (the sensor needs time)
+const unsigned long IMU_RETRY_MS = 1000;
+const unsigned long IMU_POLL_MS = 2;       // look for a new report this often (the chip makes one every 10 ms)
+const unsigned long IMU_SEND_MS = 20;      // 50 Hz to the Linux side
+BNO080 imu;
+bool imuOk = false;
+float gyroX = 0, gyroY = 0, gyroZ = 0;     // rad/s about the sensor's own axes
+float quatW = 1, quatX = 0, quatY = 0, quatZ = 0;
+unsigned long imuCount = 0;                // reports read so far
 
 // ---------- State ----------
 float targetLeft = 0, targetRight = 0;     // cm/s from Python
@@ -588,8 +605,35 @@ void loop() {
     return;
   }
 
-  static unsigned long lastControl = 0, lastTelemetry = 0, lastLight = 0;
+  static unsigned long lastControl = 0, lastTelemetry = 0, lastLight = 0, lastImuPoll = 0, lastImuSend = 0;
   unsigned long now = millis();
+
+  static unsigned long lastImuTry = 0;
+  if (!imuOk && now >= IMU_START_MS && now - lastImuTry >= IMU_RETRY_MS) {
+    lastImuTry = now;
+    imuOk = imu.begin(IMU_ADDRESS, Wire);
+    if (imuOk) {
+      imu.enableGyro(10);                    // one report every 10 ms
+      imu.enableGameRotationVector(50);      // one report every 50 ms
+    }
+  }
+  if (imuOk && now - lastImuPoll >= IMU_POLL_MS) {
+    lastImuPoll = now;
+    if (imu.dataAvailable()) {
+      gyroX = imu.getGyroX();
+      gyroY = imu.getGyroY();
+      gyroZ = imu.getGyroZ();
+      quatW = imu.getQuatReal();
+      quatX = imu.getQuatI();
+      quatY = imu.getQuatJ();
+      quatZ = imu.getQuatK();
+      imuCount++;
+    }
+  }
+  if (now - lastImuSend >= IMU_SEND_MS) {
+    lastImuSend = now;
+    Bridge.notify("imu", imuOk, gyroX, gyroY, gyroZ, quatW, quatX, quatY, quatZ, (long)imuCount);
+  }
 
   if (now - lastLight >= LIGHT_PERIOD_MS) {
     lastLight = now;

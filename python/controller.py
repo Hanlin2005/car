@@ -13,10 +13,12 @@ LaneFollower tracks a straight lane-center path in 2D:
   4. If the camera is gone longer than LANE_LOST_TIMEOUT_S, stop. Brief gaps
      keep following on odometry alone.
 
-During a lane change the turn is not steered by speeds from a wheel model (the caster
-wheel makes any wheel speed -> turn rate map unreliable). The inner wheel is slowed and
-the outer wheel stays fast, and a PI on the turn rate MEASURED BY THE CAMERA (the lane
-heading changing frame to frame) sets how far the inner wheel is slowed.
+The output is NOT a wheel speed. The path planning (steps 1-3) only decides a TURN RATE it wants,
+in rad/s. An inner loop then adjusts the two wheels' duty cycles with a PID until the turn rate the
+car is really making (BNO085 gyro, with the camera as backup, see turnrate.py) equals the wanted
+one. There is no map from duty cycle to a linear speed or to a turn rate anywhere: the base duty is
+shared by both wheels, and the PID widens the DIFFERENCE between the two wheels' duty cycles, in
+proportion to the turn-rate error, until the measured rate matches.
 
 VISION_CONTROL off drives straight. The page sets that and VISION_GAIN.
 """
@@ -88,21 +90,15 @@ class LaneFollower:
         self._cam_t = None
         self._cam_rate = 0.0
         self._cam_rate_t = None
-        # Lane-change turn PI (see _change_wheels).
-        self._was_changing = False
-        self._pi_i = 0.0          # integral part, cm/s of wheel-speed difference
-        self._pi_out = 0.0        # P + I as last computed on a fresh camera rate
-        self.turn_target = 0.0    # rad/s the lane change asks for (+ = left)
-        self.turn_meas = None     # rad/s the camera measured this tick, None = no usable reading
-        self.turn_diff = 0.0      # right wheel minus left wheel, cm/s
-
-    @staticmethod
-    def _pivot_diff(omega, v):
-        """Right wheel minus left wheel for a turn demand omega (+ = left): the wheel on the
-        inside of the turn is slowed ALL the way (to CHANGE_INNER_MIN_CMPS, 0 = stopped) once the
-        demand reaches TURN_FULL_OMEGA, and in proportion below that; the outside wheel stays at v."""
-        limit = max(v - config.CHANGE_INNER_MIN_CMPS, 0.0)
-        return limit * _clamp(omega / max(config.TURN_FULL_OMEGA, 1e-3), 1.0)
+        # Inner turn-rate loop (see _turn_wheels). Duty percent, + = turn left.
+        self._tr_i = 0.0
+        self._tr_out = 0.0
+        self._tr_prev = None
+        self._tr_sign = 0         # which way the last clear turn demand went (+1 left, -1 right)
+        self.turn_target = 0.0    # the turn rate the planning asks for, rad/s
+        self.turn_meas = None     # the turn rate measured this tick, None = no usable reading
+        self.turn_diff = 0.0      # duty difference the PID asks for (right minus left), percent
+        self.turn_p = 0.0
 
     def _camera_turn_rate(self, lane, usable, now):
         """Update the camera's turn rate. usable: this frame's heading is a real heading
@@ -122,37 +118,72 @@ class LaneFollower:
                 self._cam_rate_t = now
         self._cam_theta, self._cam_t = theta, now
 
-    def _change_wheels(self, target_omega, speed, dt, now):
-        """Lane-change wheel speeds. Turn left: the left wheel slows, the right stays fast
-        (and the other way round). How much the inner wheel slows is a start guess from
-        the wheel base plus a PI on (wanted turn rate - turn rate the camera sees)."""
-        v = speed * (1.0 - config.CHANGE_TURN_SLOWDOWN)               # the outer wheel
-        limit = max(v - config.CHANGE_INNER_MIN_CMPS, 0.0)           # most the inner wheel can fall behind
-        tgt = _clamp(target_omega, config.CHANGE_MAX_OMEGA)
-        self.turn_target = tgt
-        fresh = self._cam_rate_t is not None and now - self._cam_rate_t <= config.CAM_RATE_MAX_GAP_S
-        self.turn_meas = self._cam_rate if fresh else None
-        ff = self._pivot_diff(tgt, v)       # start guess: the inner wheel (nearly) stopped
-        if fresh:
-            err = tgt - self._cam_rate
-            out = config.CHANGE_KP * err + self._pi_i
-            # anti-windup: do not integrate while the wheels are already at their limit
-            # and the error would push further
-            at_limit = abs(ff + out) >= limit and (ff + out) * err > 0
-            if not at_limit:
-                self._pi_i = _clamp(self._pi_i + config.CHANGE_KI * err * dt, limit)
-            self._pi_out = config.CHANGE_KP * err + self._pi_i
-        diff = _clamp(ff + self._pi_out, limit)        # right minus left, cm/s
+    def camera_turn_rate(self, now):
+        """The camera's turn rate (+ = left) if the last usable pair of frames is recent, else None."""
+        if self._cam_rate_t is None or now - self._cam_rate_t > config.CAM_RATE_MAX_GAP_S:
+            return None
+        return self._cam_rate
+
+    def _turn_wheels(self, wanted, measured, base, dt):
+        """The inner loop. wanted and measured are turn rates in rad/s (+ = left). Returns the left
+        and right duty cycles in percent.
+
+        A PID on (wanted - measured) gives the duty DIFFERENCE D = right - left (+ = turn left). The
+        wheels sit either side of the base duty: left = base - D/2, right = base + D/2, so the more
+        the car is short of the wanted rate the wider the gap gets. A wheel cannot go below 0 or above
+        DUTY_MAX_PCT; what does not fit is moved onto the other wheel so the difference is kept, and a
+        wheel asked for less than DUTY_MIN_PCT (the motor would not turn) is sent as 0.
+        Without a measurement the last PID output is held."""
+        self.turn_target = wanted
+        self.turn_meas = measured
+        top = config.DUTY_MAX_PCT
+        # The turn changed direction: what the integral built up for the old direction is wrong now.
+        sign = 1 if wanted > config.TURN_SIGN_DEADBAND else -1 if wanted < -config.TURN_SIGN_DEADBAND else 0
+        if sign != 0:
+            if self._tr_sign != 0 and sign != self._tr_sign:
+                self._tr_i = 0.0
+            self._tr_sign = sign
+        if measured is not None:
+            err = wanted - measured
+            slope = 0.0
+            if self._tr_prev is not None and dt > 0:
+                slope = -(measured - self._tr_prev) / dt       # d(error)/dt while the wanted rate is steady
+            self._tr_prev = measured
+            self.turn_p = config.TURN_KP * err
+            out = self.turn_p + self._tr_i + config.TURN_KD * slope
+            # anti-windup: no integrating while the output is already at its limit and the error pushes further
+            if not (abs(out) >= top and out * err > 0):
+                self._tr_i = _clamp(self._tr_i + config.TURN_KI * err * dt, config.TURN_I_MAX)
+            self._tr_out = self.turn_p + self._tr_i + config.TURN_KD * slope
+        else:
+            self._tr_prev = None
+        diff = _clamp(self._tr_out, top)
         self.turn_diff = diff
-        left, right = (v - diff, v) if diff >= 0 else (v, v + diff)
-        # An asked-for turn the car cannot make is not worth a blind integral: keep the
-        # follower's own turn rate in step so lane following takes over smoothly.
-        self._omega = self.omega = _clamp(tgt, config.MAX_OMEGA)
+        left = base - 0.5 * diff
+        right = base + 0.5 * diff
+        # keep both inside 0..top without losing the difference
+        if left < 0.0:
+            right, left = min(top, right - left), 0.0
+        elif right < 0.0:
+            left, right = min(top, left - right), 0.0
+        if left > top:
+            right, left = max(0.0, right - (left - top)), top
+        elif right > top:
+            left, right = max(0.0, left - (right - top)), top
+        floor = config.DUTY_MIN_PCT
+        if 0.0 < left < floor:
+            left = 0.0
+        if 0.0 < right < floor:
+            right = 0.0
         return left, right
 
     def update(self, lane, speed, target_offset, telemetry=None, now=None, relock=False,
-               gain_scale=1.0, changing=False):
-        """Return (left, right) wheel speeds in cm/s.
+               gain_scale=1.0, changing=False, turn_meas=None, base_duty=0.0):
+        """Return (left, right) wheel DUTY CYCLES in percent.
+
+        speed is the nominal forward speed in cm/s and is used ONLY to turn the path's curvature
+        into a wanted turn rate (omega = v * kappa). turn_meas is the turn rate the car is really
+        making (turnrate.py), base_duty the duty both wheels share.
 
         telemetry is car_link.telemetry (encoder distances). relock clears the
         pose so the next good camera frame re-locks the lane path. gain_scale
@@ -173,6 +204,7 @@ class LaneFollower:
             self._rejects = 0
             self._offset = None
             self.trim = 0.0
+            self._tr_i = self._tr_out = 0.0
         # A new lane-change target: start the trim over.
         if self._last_target is not None and abs(target_offset - self._last_target) > config.LANE_WIDTH_CM / 6:      # cm (a sixth of a lane)
             self.trim = 0.0
@@ -187,8 +219,9 @@ class LaneFollower:
 
         if not config.VISION_CONTROL:
             self._omega = self.omega = 0.0
+            self._tr_i = self._tr_out = 0.0
             self.lane_lost = False
-            return speed, speed
+            return base_duty, base_duty
 
         usable = False          # this frame's heading is a real heading (see _camera_turn_rate)
         if lane is not None:
@@ -238,6 +271,7 @@ class LaneFollower:
                 blind_cm > getattr(config, "ODOM_BLIND_DISTANCE_CM", float("inf")):
             self.lane_lost = True
             self._omega = self.omega = 0.0
+            self._tr_i = self._tr_out = 0.0
             self.aim = None
             return 0.0, 0.0
 
@@ -266,30 +300,12 @@ class LaneFollower:
             self._theta_rate = (1.0 - a) * self._theta_rate + a * raw_rate
             target_omega += config.HEADING_DAMPING * self._theta_rate
         self._prev_theta = self.pose.theta
+        # The wanted turn rate: what pure pursuit asks for (a lane change asks for more, within its
+        # own cap), eased in at MAX_OMEGA_RATE. The inner loop makes the car actually turn at it.
         if changing:
-            # Hard lane change: one wheel slow, the other fast, and a PI on the turn rate
-            # the camera sees decides how slow (see _change_wheels).
-            if not self._was_changing:
-                self._pi_i = self._pi_out = 0.0
-                self._was_changing = True
-            wanted = target_omega * config.CHANGE_GAIN
-            left, right = self._change_wheels(wanted, speed, dt, now)
-            # Below the stall speed the wheel would not move anyway: send 0 (coast).
-            stall = config.WHEEL_STALL_CMPS
-            left = 0.0 if abs(left) < stall else left
-            right = 0.0 if abs(right) < stall else right
-            return left, right
-        self._was_changing = False
-        self.turn_meas = None
-        target_omega = _clamp(target_omega, config.MAX_OMEGA)
-        step = config.MAX_OMEGA_RATE * dt
-        self._omega += _clamp(target_omega - self._omega, step)
+            target_omega = _clamp(target_omega * config.CHANGE_GAIN, config.CHANGE_MAX_OMEGA)
+        else:
+            target_omega = _clamp(target_omega, config.MAX_OMEGA)
+        self._omega += _clamp(target_omega - self._omega, config.MAX_OMEGA_RATE * dt)
         self.omega = self._omega
-
-        # Turning is done with one wheel: the outside wheel stays at speed, the inside wheel
-        # barely turns (see _pivot_diff), however small or large the turn.
-        diff = self._pivot_diff(self._omega, speed)
-        self.turn_diff = diff
-        left, right = (speed - diff, speed) if diff >= 0 else (speed, speed + diff)
-        stall = config.WHEEL_STALL_CMPS
-        return (0.0 if abs(left) < stall else left), (0.0 if abs(right) < stall else right)
+        return self._turn_wheels(self._omega, turn_meas, base_duty, dt)

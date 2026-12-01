@@ -30,6 +30,11 @@ sensors = {
     "lights_on": False,
 }
 
+# The BNO085 gyroscope, read by the sketch. Rates are rad/s about the sensor's own axes; t is the
+# monotonic time this reading arrived here (None = never). ok False = the sensor was not found.
+imu = {"ok": False, "gx": 0.0, "gy": 0.0, "gz": 0.0, "qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0,
+       "t": None, "count": 0}
+
 lidar_stats = {
     "front": float("inf"),
     "back": float("inf"),
@@ -81,6 +86,16 @@ def _on_sensors(tof_cm, lux, lights_on):
     sensors["lights_on"] = bool(lights_on)
 
 
+def _on_imu(ok, gx, gy, gz, qw, qx, qy, qz, count):
+    imu["ok"] = bool(ok)
+    imu["gx"] = float(gx)
+    imu["gy"] = float(gy)
+    imu["gz"] = float(gz)
+    imu["qw"], imu["qx"], imu["qy"], imu["qz"] = float(qw), float(qx), float(qy), float(qz)
+    imu["count"] = int(count)
+    imu["t"] = time.monotonic()
+
+
 def _on_lidar(front, back, left, right, good, bad, nbytes):
     def cm(value):
         value = float(value)
@@ -113,6 +128,7 @@ def start():
     Bridge.provide("encoder_timing", _on_timing)
     Bridge.provide("lidar", _on_lidar)
     Bridge.provide("sensors", _on_sensors)
+    Bridge.provide("imu", _on_imu)
     with _lock:
         _pending["mode"] = config.MODE if config.MODE in (
             "web", "drive", "heading_align", "turn_test", "straight_test", "duty_test",
@@ -223,6 +239,13 @@ def set_duty(left_pct, right_pct):
         _pending["kind"] = "duty"
         _pending["left"] = float(left_pct)
         _pending["right"] = float(right_pct)
+
+
+def pending_command():
+    """What is being sent to the wheels now: (kind, left, right). kind is "duty" (percent),
+    "speed" (cm/s) or "stop"."""
+    with _lock:
+        return _pending["kind"], _pending["left"], _pending["right"]
 
 
 def stop():

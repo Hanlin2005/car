@@ -5,4 +5,5 @@ profiles:
     libraries:
       - VL53L1X (1.3.1)
       - BH1750 (1.3.0)
+      - SparkFun BNO080 Cortex Based IMU (1.1.12)
 default_profile: default

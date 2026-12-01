@@ -50,7 +50,6 @@ STEER_BAR_FULL = 0.3         # rad/s of turn that fills the steering indicator's
                              # the small corrections inside a lane are well under this, so they stay visible)
 STEER_SHOW_MIN = 0.02        # rad/s: below this the steering indicator says "straight"
 MAX_OMEGA_RATE = 6.0         # rad/s per second, how fast the turn rate can change
-TURN_SLOWDOWN = 0.40         # at the hardest turn, drive this fraction slower (was 0.70; keeps the inner wheel rolling)
 PURE_PURSUIT_DEADZONE_CM = 1.27  # ignore cross-track smaller than this (reduces fidgeting)
 # Integral trim: a residual offset that pure pursuit (proportional, with the
 # dead zone above) never quite removes, typically 2-4 cm after a merge because
@@ -288,30 +287,41 @@ MERGE_SLOWDOWN = 0.0         # how much a sharper merge also slows down: speed d
                              # Merge 2.0x crosses in half the track at half the speed, so the turn
                              # rate the wheels need stays about the same and MAX_OMEGA is not hit.
                              # 0 keeps cruise speed through the change (old behaviour).
-# --- Hard lane changes (controller.py) ---
-# The caster wheel sits in a different place every time, so no wheel speed -> turn rate map
-# (benchmark, encoders, kinematics) predicts how fast the car turns: the same command can take
-# 1 s or 10 s. So during CHANGE_LANE the car turns the way a pivot does: the wheel on the inside
-# of the turn is slowed, the outside wheel stays fast. How much the inside wheel is slowed is set
-# by a PI on the turn rate the CAMERA measures: the lane heading changing between consecutive
-# frames (only frames that saw both lines; with one line the heading is not a heading).
-#   wanted turn rate = pure pursuit's turn * CHANGE_GAIN, capped at CHANGE_MAX_OMEGA (+ = left)
-#   inner wheel      = outer wheel - (wheel-base guess + CHANGE_KP * error + integral of CHANGE_KI * error)
-# When the camera has no usable heading the PI holds its last correction. First guesses, not tuned.
-CHANGE_GAIN = 7.0            # multiplies the pure-pursuit turn rate to get the wanted turn rate
-CHANGE_MAX_OMEGA = 1.0       # rad/s, the most turn a lane change asks for
-CHANGE_INNER_MIN_CMPS = 0.0  # the inner wheel may slow to this (0 = stop, negative = spin backwards)
-CHANGE_TURN_SLOWDOWN = 0.0   # the outer wheel runs at cruise * (1 - this)
-TURN_FULL_OMEGA = 0.2        # rad/s of turn demand at which the inner wheel is fully slowed (to CHANGE_INNER_MIN_CMPS).
-                             # Below it the inner wheel slows in proportion. EVERY turn, in lane following and in a
-                             # lane change, is made this way: one wheel at speed, the other barely turning.
-CHANGE_KP = 15.0             # cm/s of wheel difference per rad/s of turn-rate error
-CHANGE_KI = 40.0             # cm/s of wheel difference per rad of accumulated turn error
+# --- Turn-rate control (controller.py, turnrate.py) ---
+# The path planning only decides a wanted TURN RATE (rad/s). An inner loop adjusts the two wheels'
+# duty cycles with a PID until the turn rate the car is really making equals it. The real turn
+# rate is the BNO085 gyro (the camera's turn rate is the backup and a cross-check). There is no map
+# from a duty cycle to a linear speed or to a turn rate: the wheels sit either side of BASE_DUTY_PCT
+# and the PID widens the difference between them (left = base - D/2, right = base + D/2) until the
+# measured turn rate matches.
+#   D (right duty - left duty) = TURN_KP * error + integral of TURN_KI * error + TURN_KD * d(error)/dt
+#   error = wanted turn rate - measured turn rate   (+ = turning left, rad/s)
+BASE_DUTY_PCT = 60.0         # duty % both wheels share in lane following (page slider). 0 = observe: wheels off
+SLOW_FRACTION = 0.5          # an obstacle ahead: this fraction of BASE_DUTY_PCT
+NOMINAL_SPEED_CMPS = 30.0    # NOT tied to the duty. It only turns the path's curvature into a wanted turn rate
+                             # (rate = nominal speed * curvature) and paces the lane-change path in TIME.
+                             # The car moves forward at the average of the two wheels, about 30 cm/s at 60% duty
+                             # by the interim feed-forward fit in sketch.ino. If the car swings across the lane
+                             # try a lower number (smaller turn rates asked for).
+TURN_KP = 50.0               # duty % per rad/s of turn-rate error. First guesses, not tuned on the floor
+TURN_KI = 40.0               # duty % per rad of accumulated turn error
+TURN_KD = 0.0                # duty % per rad/s^2 of error rate (0 = off)
+TURN_I_MAX = 60.0            # duty %: the integral part never adds more than this
+DUTY_MAX_PCT = 100.0         # a wheel's duty never goes above this; the PID's duty difference is limited to it too
+TURN_SIGN_DEADBAND = 0.05    # rad/s: a wanted turn smaller than this does not count as a direction (integral reset on a flip)
+DUTY_MIN_PCT = 25.0          # a wheel asked for less duty than this is sent as 0 (the motor would not turn)
+CHANGE_GAIN = 7.0            # a lane change asks for this many times pure pursuit's turn rate ...
+CHANGE_MAX_OMEGA = 1.0       # ... up to this many rad/s
+# The gyro and orientation. They are read by the microcontroller (sketch/sketch.ino) over I2C at 0x4A and sent up.
+IMU_YAW_AXIS = "up"          # "up" = work out which way is up from the sensor's own orientation, so any mounting
+                             # works (upside down, tilted). "x", "y" or "z" take that gyro axis as it is.
+IMU_YAW_SIGN = 1.0           # multiplies the result: -1 flips it (only if the camera check says it is backwards)
+IMU_MAX_AGE_S = 0.15         # a gyro reading older than this is not used (the camera takes over)
+GYRO_FILTER = 0.5            # 0-1, weight of each new gyro sample in the turn rate
+IMU_BIAS_ALPHA = 0.02        # how fast the gyro's rest offset is learned (only while the wheels are stopped)
 CAM_RATE_FILTER = 0.5        # 0-1, weight of each new camera turn-rate sample
 CAM_RATE_MAX_GAP_S = 0.25    # two usable frames further apart than this do not make a rate
 CAM_RATE_MAX_STEP = 0.25     # rad: a heading that jumps more than this in one frame is a bad reading
-WHEEL_STALL_CMPS = 8.0       # a wheel asked for less than this (either way) does not turn (stiction):
-                             # during a change such a command is sent as exactly 0 so it coasts instead of buzzing
 MERGE_SHARPNESS = 1.0        # how hard a lane change steers. The page's Merge slider sets this.
                              # During CHANGE_LANE it multiplies the pure-pursuit gain and divides
                              # LANE_CHANGE_RAMP_S, so 2.0 crosses about twice as fast, 0.5 half.
