@@ -19,9 +19,6 @@ import hardware
 
 # name: (button label, what it does, moves the car by itself)
 MODES = collections.OrderedDict([
-    ("web", ("Manual driving",
-             "Drive with the buttons or WASD / arrow keys. Releasing stops the car.",
-             False)),
     ("drive", ("Lane following",
                "Tracks a 2D lane-center path from the camera. Three lanes, "
                "red|yellow, yellow|yellow, yellow|red; the camera tells which one. "
@@ -30,6 +27,9 @@ MODES = collections.OrderedDict([
                "heading, overshoot and a verdict (tune with the Merge slider). "
                "An orange obstacle in the lane is passed and merged back around. It starts moving 3 s after Run.",
                True)),
+    ("web", ("Manual driving",
+             "Drive with the buttons or WASD / arrow keys. Releasing stops the car.",
+             False)),
     ("heading_align", ("Heading align",
                        "Spins in place until the car faces straight along the lane lines, "
                        "then stops. Needs both boundaries of the current lane in view. "
@@ -46,20 +46,12 @@ MODES = collections.OrderedDict([
                        "then prints how far each went. Car on the floor. "
                        "Starts 3 s after Run.",
                        True)),
-    ("motor_test", ("Motor test",
-                    "PROP THE CAR UP. Spins each wheel both ways and prints encoder ticks. "
-                    "Repeats until Stop.",
-                    True)),
     ("duty_test", ("Duty-cycle test",
                    "PROP THE CAR UP. Compares left/right wheel speed at each duty cycle "
                    "(about 30 s), then prints tables.",
                    True)),
     ("lidar_test", ("Lidar test",
                     "Prints front / back / left / right distances. The wheels don't move.",
-                    False)),
-    ("light_test", ("Light test",
-                    "Switches for each lamp. The wheels don't move. "
-                    "Automatic lights resume after Stop.",
                     False)),
     ("sensor_test", ("Sensor test",
                      "Prints the time-of-flight distance, the light level, and the lidar "
@@ -669,10 +661,6 @@ def _run_straight(stop_event):
         straightlinetest.loop()
 
 
-def _run_motor(stop_event):
-    hardware.motor_test(stop_event)
-
-
 def _run_duty(stop_event):
     import dutycycletest
     dutycycletest.reset(stop_event)
@@ -683,11 +671,6 @@ def _run_lidar(stop_event):
     import lidartest
     while not stop_event.is_set():
         lidartest.loop()
-
-
-def _run_light(stop_event):
-    import benchtest
-    benchtest.light_loop(stop_event)
 
 
 def _run_sensors(stop_event):
@@ -711,10 +694,8 @@ _RUNNERS = {
     "heading_align": _run_heading_align,
     "turn_test": _run_turn_test,
     "straight_test": _run_straight,
-    "motor_test": _run_motor,
     "duty_test": _run_duty,
     "lidar_test": _run_lidar,
-    "light_test": _run_light,
     "sensor_test": _run_sensors,
     "motor1_test": _run_motor1,
     "motor2_test": _run_motor2,

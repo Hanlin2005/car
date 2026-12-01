@@ -31,18 +31,28 @@ _PAGE = r"""<!DOCTYPE html>
 <style>
   body { margin: 0; background: #14160f; color: #ece7da;
          font: 16px/1.4 "Segoe UI", sans-serif; }
-  main { max-width: 1060px; margin: 0 auto; padding: 16px; }
-  /* Everything but the two views stays in a narrow column. */
-  main > *:not(.views) { max-width: 680px; margin-left: auto; margin-right: auto; }
-  .views { display: grid; grid-template-columns: 21fr 10fr 7fr; gap: 12px; align-items: start; }
+  main { max-width: 1500px; margin: 0 auto; padding: 16px; }
+  /* Everything but the views stays in a narrower column. */
+  main > *:not(.views) { max-width: 760px; margin-left: auto; margin-right: auto; }
+  .views { display: grid; grid-template-columns: 21fr 10fr 15fr; gap: 12px; align-items: start; }
   .views .floor { position: relative; background: #000; }
   .views .floor img { display: block; width: 100%; height: auto; image-rendering: pixelated; }
   .views .floor .cap { position: absolute; left: 6px; top: 4px; margin: 0; font-size: 12px;
                        color: #c8c2b2; text-shadow: 0 0 3px #000; pointer-events: none; }
   /* Run and Stop sit beside the two views, so the page never has to be scrolled to start the car. */
-  .runcol { display: flex; flex-direction: column; gap: 8px; position: sticky; top: 8px; }
-  .runcol .runbar { flex-direction: column; }
-  .runcol .runbar button { height: 84px; font-size: 22px; }
+  .runcol { display: flex; flex-direction: column; gap: 8px; position: sticky; top: 8px;
+            max-height: calc(100vh - 16px); overflow-y: auto; }
+  .runcol > * { flex-shrink: 0; }
+  .opt { padding: 8px 10px 10px; background: #181b12; border: 1px solid #3a3d2e; border-radius: 8px; }
+  .opt h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: #c8c2b2; }
+  .opt .note, .opt .hint { font-size: 12px; }
+  .opt details, details.opt { margin-top: 0; }
+  .opt label.speed span { min-width: 56px; text-align: right; }
+  .opt .pad { max-width: 240px; margin: 10px auto; }
+  .opt .pad button { height: 48px; font-size: 14px; }
+  .opt #rowcal table, #rowcal.opt table { font-size: 12px; }
+  .opt h2 { font-size: 13px; margin: 12px 0 6px; }
+  .runcol .runbar button { height: 64px; font-size: 20px; }
   .runcol #state { margin: 0; font-size: 13px; }
   #livebox { margin: 0; padding: 8px; background: #0d0f09; border: 1px solid #3a3d2e; border-radius: 6px;
              font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; color: #9fd77a; white-space: pre; overflow-x: auto; }
@@ -50,10 +60,30 @@ _PAGE = r"""<!DOCTYPE html>
   @media (max-width: 760px) {
     .views { grid-template-columns: 1fr; }
     .runcol { order: -1; position: static; }
-    .runcol .runbar { flex-direction: row; }
-    .runcol .runbar button { height: 64px; }
   }
-  h1 { font-size: 20px; font-weight: 600; margin: 0 0 12px; }
+  .info { margin-top: 4px; }
+  select { font: inherit; font-size: 15px; color: #ece7da; background: #26291e; border: 1px solid #5e654c;
+           border-radius: 6px; padding: 8px 10px; }
+  .tunerow { display: flex; gap: 8px; align-items: center; margin: 5px 0; }
+  .tunerow span.name { flex: 1; font-size: 13px; }
+  .tunerow input { width: 84px; }
+  .modepick { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #9a947f; }
+  .modepick select { width: 100%; box-sizing: border-box; }
+  .runcol #help { margin: 0; min-height: 0; font-size: 12px; color: #9a947f; }
+  .runcol #detail { margin: 0; min-height: 0; }
+  /* The old "Selected: ..." line only shows when something is wrong (connection lost, run error). */
+  #state:not(.bad) { display: none; }
+  /* Steering sits on the video, near its bottom edge. */
+  .steerbox { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); width: min(78%, 340px);
+              display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 8px;
+              background: rgba(20, 22, 15, 0.72); pointer-events: none; }
+  .steerbox .arrow { font-size: 20px; color: #6a6e5c; transition: color 0.1s; }
+  .steerbox .gauge { position: relative; flex: 1; height: 12px; background: #3a3d2e; border-radius: 6px; overflow: hidden; }
+  .steerbox .gauge .fill { position: absolute; top: 0; bottom: 0; width: 0; }
+  .steerbox .gauge .mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ece7da; }
+  #steer-l.on { color: #00c8ff; }
+  #steer-r.on { color: #ffa500; }
+  #steer-text { font-size: 12px; color: #ece7da; min-width: 8.5em; text-align: right; }
   h2 { font-size: 15px; font-weight: 600; margin: 18px 0 8px; color: #c8c2b2; }
   .view { position: relative; background: #000; }
   .lanebtn { position: absolute; top: 50%; transform: translateY(-50%); height: 96px; width: 58px;
@@ -85,25 +115,13 @@ _PAGE = r"""<!DOCTYPE html>
   .lanes3 .cell.blocked { box-shadow: inset 0 0 0 2px #ff7a1a; }
   .lanes3 .cell.blocked::after { content: " \25A0"; color: #ff7a1a; }
   #lane-text { color: #c8c2b2; font-size: 14px; min-width: 7em; }
-  .steer { display: flex; align-items: center; gap: 8px; flex: 1; max-width: 320px; }
-  .steer .arrow { font-size: 22px; color: #46493c; transition: color 0.1s; }
-  .steer .arrow.l.on, #steer-l.on { color: #00c8ff; }
-  #steer-r.on { color: #ffa500; }
-  .steer .gauge { position: relative; flex: 1; height: 14px; background: #26291e; border-radius: 7px; overflow: hidden; }
-  .steer .gauge .fill { position: absolute; top: 0; bottom: 0; width: 0; }
-  .steer .gauge .mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ece7da; }
-  #steer-text { color: #c8c2b2; font-size: 14px; min-width: 11em; }
   details { margin: 12px 0 0; }
   summary { cursor: pointer; color: #c8c2b2; font-weight: 600; font-size: 15px; }
   img.birdseye { display: block; margin: 8px auto 0; max-width: 100%; height: auto;
                  image-rendering: pixelated; background: #000; }
-  .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .modes button { height: 52px; font-size: 14px; }
-  .modes button.selected { border: 2px solid #e0b03a; }
-  .modes button.running { background: #3d5a1e; }
-  #help { color: #c8c2b2; margin: 8px 0; min-height: 2.8em; }
+  #help { color: #c8c2b2; margin: 10px 0 4px; min-height: 2.8em; font-size: 14px; }
   #help.warn { color: #e0b03a; }
-  .runbar { display: flex; gap: 8px; }
+  .runbar { display: flex; flex-direction: row; gap: 8px; }
   .runbar button { flex: 1; height: 56px; font-size: 18px; font-weight: 600; }
   #run { background: #2f5a1e; border-color: #5f9a3c; }
   #halt { background: #6a1f17; border-color: #b04a3a; }
@@ -148,7 +166,6 @@ _PAGE = r"""<!DOCTYPE html>
 </head>
 <body>
 <main>
-  <h1>Car</h1>
   <div class="views">
   <div class="view">
     <img id="video" src="/stream.mjpg" alt="Camera">
@@ -157,6 +174,12 @@ _PAGE = r"""<!DOCTYPE html>
     <p id="novideo" class="novideo">No camera frame yet. Check the camera ribbon cable on the Media Carrier.</p>
     <button type="button" id="lane-left" class="lanebtn left hidden" disabled title="Merge left">&#9664;<span>Left</span></button>
     <button type="button" id="lane-right" class="lanebtn right hidden" disabled title="Merge right"><span>Right</span>&#9654;</button>
+    <div class="steerbox" id="steer-bar" aria-label="Which way the car is correcting">
+      <span class="arrow" id="steer-l">&#9664;</span>
+      <div class="gauge"><div class="fill" id="steer-fill"></div><div class="mid"></div></div>
+      <span class="arrow" id="steer-r">&#9654;</span>
+      <span id="steer-text">not driving</span>
+    </div>
   </div>
   <div class="floor">
     <img id="birdseye" src="/birdseye.mjpg" alt="Top-down view of the floor ahead">
@@ -167,180 +190,186 @@ _PAGE = r"""<!DOCTYPE html>
       <button type="button" id="halt">Stop</button>
     </div>
     <p id="state">Connecting…</p>
+    <label class="modepick">Mode
+      <select id="mode-select"></select>
+    </label>
+    <p id="help"></p>
+    <p id="detail"></p>
     <pre id="livebox">Waiting for the car...</pre>
-  </div>
-  </div>
-  <p class="note">Left: the camera with the lane lines found, the distance from the car to each line (cm), and the aim point pure pursuit steers at. Right: the same floor seen from above; grid squares are 10 cm. The green box is the car at its real width (13.97 cm, wheel centre to wheel centre, wheels as bars); its length is only a drawing. The shaded band is the lane at its real width (19.05 cm between the tapes), placed by the car's distance to each tape: those two numbers add up to 19.05.</p>
-  <div class="lanebar">
-    <span class="title">Lane</span>
-    <div class="lanes3" id="lane-diagram" aria-label="Which lane the camera sees">
-      <span class="tape red"></span><span class="cell" data-lane="0">1</span>
-      <span class="tape yellow"></span><span class="cell" data-lane="1">2</span>
-      <span class="tape yellow"></span><span class="cell" data-lane="2">3</span>
-      <span class="tape red"></span>
+
+    <div class="opt" data-modes="drive">
+      <h3>Lane following</h3>
+      <div id="lanes" class="hidden">
+        <p class="note">Merge with the Left / Right buttons on the video. A greyed button means that lane is not in view, not clear, or the car is already at that edge. Each change prints its time, heading, overshoot and a verdict below.</p>
+      </div>
+      <p class="note">Turn-rate tuning. Live: changes apply at once and last until the app restarts (put the numbers you keep in python/config.py).</p>
+      <div id="tune"></div>
     </div>
-    <span id="lane-text">No lane</span>
-  </div>
-  <div class="lanebar" id="steer-bar">
-    <span class="title">Steering</span>
-    <div class="steer" aria-label="Which way the car is correcting">
-      <span class="arrow" id="steer-l">&#9664;</span>
-      <div class="gauge"><div class="fill" id="steer-fill"></div><div class="mid"></div></div>
-      <span class="arrow" id="steer-r">&#9654;</span>
+
+    <div class="opt" data-modes="drive">
+      <h3>Vision control</h3>
+      <label class="check">
+        <input id="vision" type="checkbox" checked>
+        Vision control
+        <span id="vision-label" class="state">On</span>
+      </label>
+      <label class="speed">Strength
+        <input id="vision-gain" type="range" min="0" max="1.5" step="0.05" value="1.0">
+        <span id="vision-gain-label">1.0×</span>
+      </label>
+      <p class="note">1.0 is normal strength. Lower if it zigzags; raise only if it under-steers. Off drives straight and ignores the lane lines.</p>
     </div>
-    <span id="steer-text">not driving</span>
-  </div>
 
-  <div class="lanebar">
-    <span class="title">Obstacle</span>
-    <span id="obstacle-text">None seen</span>
-  </div>
-
-  <details id="rowcal">
-    <summary>Distance calibration (image row to real distance)</summary>
-    <p class="note">1. Put an object on the floor at a measured distance from the lens. 2. Drag the pink line on the camera view to the object's bottom edge, where it touches the floor (or use the buttons / arrow keys). 3. Type the real distance and press Record. Repeat at 5 or more distances (for example 25, 30, 40, 50, 75, 100 cm). The short marks on the right edge of the video are where the current calibration puts those distances.</p>
-    <div class="rowtools">
-      <label>Row <input id="row-input" type="number" min="0" max="239.5" step="0.5"></label>
-      <button type="button" id="row-up">&#9650; 1</button><button type="button" id="row-down">&#9660; 1</button>
-      <span>current calibration says: <b id="row-model">-</b></span>
+    <div class="opt" data-modes="drive">
+      <h3>Merge</h3>
+      <label class="speed">Merge
+        <input id="merge" type="range" min="0.5" max="3.0" step="0.1" value="1.0">
+        <span id="merge-label">1.0×</span>
+      </label>
+      <p class="note">How sharply the car changes lanes (buttons and obstacle avoidance). 1.0 crosses in 80 cm of track at cruise speed. Higher is sharper: the crossing gets shorter and the car slows for it (2.0 = 40 cm at half speed). Below 1.0 is a long gentle drift.</p>
     </div>
-    <div class="rowtools">
-      <label>Real distance (cm) <input id="row-real" type="number" min="1" step="0.5" inputmode="decimal"></label>
-      <button type="button" id="row-record">Record</button>
-      <button type="button" id="row-clear">Clear all</button>
-      <a href="/rowpoints.csv" download="row-distance-points.csv" style="color:#c8c2b2">Download CSV</a>
+
+    <div class="opt" data-modes="drive">
+      <h3>Lane-following duty</h3>
+      <label class="speed">Duty
+        <input id="base-duty" type="range" min="0" max="100" step="1" value="60">
+        <span id="base-duty-label">60 %</span>
+      </label>
+      <p class="note">Lane following has no speed: this is the duty cycle (PWM percent) both wheels share. A PID widens the difference between the two wheels' duty, in proportion to the error, until the turn rate the BNO085 gyro measures equals the turn rate the path planning wants. A close obstacle uses half of it. At 0, lane following runs but the wheels stay still ("observe"): push the car by hand along the lane and watch the aim point on the video.</p>
     </div>
-    <table><thead><tr><th>#</th><th>row</th><th>real cm</th><th>model cm</th><th>error</th><th></th></tr></thead><tbody id="row-table"></tbody></table>
-    <pre id="row-fit" style="white-space:pre-wrap;font:13px/1.4 ui-monospace,Menlo,monospace;color:#9fd77a;margin:8px 0 0"></pre>
-    <p class="note">The points are saved on the car (row-distance-points.json in the app folder), so I can read them. The fit keeps the camera height from config and adjusts the horizon (and the focal length with 3 or more points).</p>
-  </details>
 
-  <details id="obstacle-panel">
-    <summary>Obstacle mask (orange segmentation)</summary>
-    <img id="obstacle-mask" class="birdseye" alt="Camera view with only the orange pixels lit">
-    <p class="hint">Lit pixels are what counts as orange. Boxes are blobs that passed the shape checks. Adjust OBSTACLE_HSV_RANGES in config.py until the obstacle is lit and the red tape is not.</p>
-  </details>
-
-  <label class="check">
-    <input id="hue-enabled" type="checkbox" disabled>
-    Hue calibration
-  </label>
-  <label class="speed">Hue offset
-    <input id="hue-offset" type="range" min="-90" max="90" step="1" value="0" disabled>
-    <span id="hue-value">0°</span>
-  </label>
-  <p id="hue-status" class="note" role="status">Adjust while parked until the preview highlights both tapes.</p>
-
-  <h2>Mode</h2>
-  <div class="modes" id="modes"></div>
-  <p id="help"></p>
-  <p id="detail"></p>
-  <p id="sensors"></p>
-  <label class="check">
-    <input id="all-lights" type="checkbox" disabled>
-    Force all lights on
-  </label>
-  <p id="all-lights-error" class="bad" role="status" hidden></p>
-
-  <label class="speed">Speed
-    <input id="speed" type="range" min="0" max="75" step="1" value="30">
-    <span id="speed-label">30 cm/s</span>
-  </label>
-  <p class="note">Manual driving uses this speed.</p>
-  <label class="speed">Lane-following duty
-    <input id="base-duty" type="range" min="0" max="100" step="1" value="60">
-    <span id="base-duty-label">60 %</span>
-  </label>
-  <p class="note">Lane following has no speed: this is the duty cycle (PWM percent) both wheels share. A PID widens the difference between the two wheels' duty, in proportion to the error, until the turn rate the BNO085 gyro measures equals the turn rate the path planning wants. A close obstacle uses half of it. At 0, lane following runs but the wheels stay still ("observe"): push the car by hand along the lane and watch the aim point on the video.</p>
-  <label class="check">
-    <input id="speed-control" type="checkbox">
-    Encoder correction on top of the measured PWM line
-    <span id="speed-control-label" class="state">Off</span>
-  </label>
-  <p class="note">Off (normal): each wheel's PWM comes only from the speed line measured with the Car Benchmark app (the encoders are not used to set the speed). On: the wheel encoders also add a correction (PI) on top. Applies to every driving mode.</p>
-
-  <h2>Vision lane following</h2>
-  <label class="check">
-    <input id="vision" type="checkbox" checked>
-    Vision control
-    <span id="vision-label" class="state">On</span>
-  </label>
-  <label class="speed">Strength
-    <input id="vision-gain" type="range" min="0" max="1.5" step="0.05" value="1.0">
-    <span id="vision-gain-label">1.0×</span>
-  </label>
-  <p class="note">1.0 is normal strength. Lower if it zigzags; raise only if it under-steers. Off drives straight and ignores the lane lines.</p>
-  <label class="speed">Merge
-    <input id="merge" type="range" min="0.5" max="3.0" step="0.1" value="1.0">
-    <span id="merge-label">1.0×</span>
-  </label>
-  <p class="note">How sharply the car changes lanes (buttons and obstacle avoidance). 1.0 crosses in 80 cm of track at cruise speed. Higher is sharper: the crossing gets shorter and the car slows for it (2.0 = 40 cm at half speed). Below 1.0 is a long gentle drift.</p>
-
-  <div id="lanes" class="hidden">
-    <p class="note">Merge with the Left / Right buttons on the video. A greyed button means that lane is not in view, not clear, or the car is already at that edge. Each change prints its time, heading, overshoot and a verdict below.</p>
-  </div>
-
-  <div id="lamps" class="hidden">
-    <h2>Lamps</h2>
-    <label class="check">
-      <input id="rear1" type="checkbox">
-      Rear light 1
-    </label>
-    <label class="check">
-      <input id="rear2" type="checkbox">
-      Rear light 2
-    </label>
-    <label class="check">
-      <input id="head" type="checkbox">
-      Headlights
-    </label>
-  </div>
-
-  <div id="manual" class="hidden">
-    <h2>Manual driving</h2>
-    <p id="link"></p>
-    <label class="speed">Correction
-      <input id="correction" type="range" min="-100" max="100" step="1" value="0">
-      <span id="correction-label">Off</span>
-    </label>
-    <label class="check">
-      <input id="straight-hold" type="checkbox">
-      Straight driving via encoder difference
-      <span id="straight-hold-label" class="state">Off</span>
-    </label>
-    <p class="note">On while driving straight: the wheel that has travelled further is slowed. Turning leaves this off.</p>
-    <div class="pad">
-      <span></span>
-      <button type="button" data-dir="forward">Forward</button>
-      <span></span>
-      <button type="button" data-dir="left">Left</button>
-      <button type="button" id="stop">Stop</button>
-      <button type="button" data-dir="right">Right</button>
-      <span></span>
-      <button type="button" data-dir="back">Back</button>
-      <span></span>
+    <div class="opt" data-modes="web">
+      <h3>Driving speed</h3>
+      <label class="speed">Speed
+        <input id="speed" type="range" min="0" max="75" step="1" value="30">
+        <span id="speed-label">30 cm/s</span>
+      </label>
+      <p class="note">Manual driving uses this speed.</p>
     </div>
-    <p class="hint">Hold a button, or hold WASD / the arrow keys. Releasing stops the car.
-      Left/Right alone spins in place (one wheel forward, one reverse). Hold Forward with Left/Right to pivot while rolling.</p>
 
-    <h2>Breakaway / PWM test</h2>
-    <p class="note">Raw motor power with no speed control. Pick a wheel, set the duty, and hold Spin.
-      Raise the slider from a full stop until that wheel just starts to turn. Do this on the foam
-      for the real breakaway number; in the air is fine for checking a motor. The code is the same either way.</p>
-    <label class="speed">Wheel
-      <select id="break-wheel">
-        <option value="left">Left</option>
-        <option value="right">Right</option>
-        <option value="both">Both</option>
-      </select>
-    </label>
-    <label class="speed">Duty
-      <input id="break-duty" type="range" min="0" max="100" step="1" value="0">
-      <span id="break-duty-label">0% (PWM 0)</span>
-    </label>
-    <button type="button" id="break-spin">Hold to spin</button>
-    <p id="break-link" class="hint">Release to stop. PWM_OFFSET in the sketch is roughly this PWM value for the slower wheel.</p>
+    <div class="opt" data-modes="drive web heading_align turn_test straight_test duty_test motor1_test motor2_test">
+      <h3>Encoder correction</h3>
+      <label class="check">
+        <input id="speed-control" type="checkbox">
+        Encoder correction on top of the measured PWM line
+        <span id="speed-control-label" class="state">Off</span>
+      </label>
+      <p class="note">Off (normal): each wheel's PWM comes only from the speed line measured with the Car Benchmark app (the encoders are not used to set the speed). On: the wheel encoders also add a correction (PI) on top. Applies to every driving mode.</p>
+    </div>
+
+    <div class="opt" data-modes="web" id="manual">
+      <h3>Manual driving</h3>
+      <p id="link"></p>
+      <label class="speed">Correction
+        <input id="correction" type="range" min="-100" max="100" step="1" value="0">
+        <span id="correction-label">Off</span>
+      </label>
+      <label class="check">
+        <input id="straight-hold" type="checkbox">
+        Straight driving via encoder difference
+        <span id="straight-hold-label" class="state">Off</span>
+      </label>
+      <p class="note">On while driving straight: the wheel that has travelled further is slowed. Turning leaves this off.</p>
+      <div class="pad">
+        <span></span>
+        <button type="button" data-dir="forward">Forward</button>
+        <span></span>
+        <button type="button" data-dir="left">Left</button>
+        <button type="button" id="stop">Stop</button>
+        <button type="button" data-dir="right">Right</button>
+        <span></span>
+        <button type="button" data-dir="back">Back</button>
+        <span></span>
+      </div>
+      <p class="hint">Hold a button, or hold WASD / the arrow keys. Releasing stops the car.
+        Left/Right alone spins in place (one wheel forward, one reverse). Hold Forward with Left/Right to pivot while rolling.</p>
+
+      <h3>Breakaway / PWM test</h3>
+      <p class="note">Raw motor power with no speed control. Pick a wheel, set the duty, and hold Spin.
+        Raise the slider from a full stop until that wheel just starts to turn. Do this on the foam
+        for the real breakaway number; in the air is fine for checking a motor. The code is the same either way.</p>
+      <label class="speed">Wheel
+        <select id="break-wheel">
+          <option value="left">Left</option>
+          <option value="right">Right</option>
+          <option value="both">Both</option>
+        </select>
+      </label>
+      <label class="speed">Duty
+        <input id="break-duty" type="range" min="0" max="100" step="1" value="0">
+        <span id="break-duty-label">0% (PWM 0)</span>
+      </label>
+      <button type="button" id="break-spin">Hold to spin</button>
+      <p id="break-link" class="hint">Release to stop. PWM_OFFSET in the sketch is roughly this PWM value for the slower wheel.</p>
+    </div>
+
+    <div class="opt" data-modes="*">
+      <h3>Lights</h3>
+      <label class="check">
+        <input id="all-lights" type="checkbox" disabled>
+        Force all lights on (always on)
+      </label>
+      <p id="all-lights-error" class="bad" role="status" hidden></p>
+      <p id="sensors"></p>
+    </div>
+
+    <details class="opt" id="rowcal" data-modes="drive">
+      <summary>Distance calibration (image row to real distance)</summary>
+      <p class="note">1. Put an object on the floor at a measured distance from the lens. 2. Drag the pink line on the camera view to the object's bottom edge, where it touches the floor (or use the buttons / arrow keys). 3. Type the real distance and press Record. Repeat at 5 or more distances (for example 25, 30, 40, 50, 75, 100 cm). The short marks on the right edge of the video are where the current calibration puts those distances.</p>
+      <div class="rowtools">
+        <label>Row <input id="row-input" type="number" min="0" max="239.5" step="0.5"></label>
+        <button type="button" id="row-up">&#9650; 1</button><button type="button" id="row-down">&#9660; 1</button>
+        <span>current calibration says: <b id="row-model">-</b></span>
+      </div>
+      <div class="rowtools">
+        <label>Real distance (cm) <input id="row-real" type="number" min="1" step="0.5" inputmode="decimal"></label>
+        <button type="button" id="row-record">Record</button>
+        <button type="button" id="row-clear">Clear all</button>
+        <a href="/rowpoints.csv" download="row-distance-points.csv" style="color:#c8c2b2">Download CSV</a>
+      </div>
+      <table><thead><tr><th>#</th><th>row</th><th>real cm</th><th>model cm</th><th>error</th><th></th></tr></thead><tbody id="row-table"></tbody></table>
+      <pre id="row-fit" style="white-space:pre-wrap;font:13px/1.4 ui-monospace,Menlo,monospace;color:#9fd77a;margin:8px 0 0"></pre>
+      <p class="note">The points are saved on the car (row-distance-points.json in the app folder), so I can read them. The fit keeps the camera height from config and adjusts the horizon (and the focal length with 3 or more points).</p>
+    </details>
+
+    <details class="opt" data-modes="drive">
+      <summary>Hue calibration</summary>
+      <label class="check">
+        <input id="hue-enabled" type="checkbox" disabled>
+        Hue calibration
+      </label>
+      <label class="speed">Hue offset
+        <input id="hue-offset" type="range" min="-90" max="90" step="1" value="0" disabled>
+        <span id="hue-value">0°</span>
+      </label>
+      <p id="hue-status" class="note" role="status">Adjust while parked until the preview highlights both tapes.</p>
+    </details>
+
+    <details class="opt" id="obstacle-panel" data-modes="drive">
+      <summary>Obstacle mask (orange segmentation)</summary>
+      <img id="obstacle-mask" class="birdseye" alt="Camera view with only the orange pixels lit">
+      <p class="hint">Lit pixels are what counts as orange. Boxes are blobs that passed the shape checks. Adjust OBSTACLE_HSV_RANGES in config.py until the obstacle is lit and the red tape is not.</p>
+    </details>
   </div>
+  </div>
+
+  <div class="info">
+    <div class="lanebar">
+      <span class="title">Lane</span>
+      <div class="lanes3" id="lane-diagram" aria-label="Which lane the camera sees">
+        <span class="tape red"></span><span class="cell" data-lane="0">1</span>
+        <span class="tape yellow"></span><span class="cell" data-lane="1">2</span>
+        <span class="tape yellow"></span><span class="cell" data-lane="2">3</span>
+        <span class="tape red"></span>
+      </div>
+      <span id="lane-text">No lane</span>
+    </div>
+    <div class="lanebar">
+      <span class="title">Obstacle</span>
+      <span id="obstacle-text">None seen</span>
+    </div>
+  </div>
+
 
   <h2>Output</h2>
   <pre id="log"></pre>
@@ -373,9 +402,6 @@ const visionGain = document.getElementById("vision-gain");
 const merge = document.getElementById("merge");
 const mergeLabel = document.getElementById("merge-label");
 const visionGainLabel = document.getElementById("vision-gain-label");
-const rear1 = document.getElementById("rear1");
-const rear2 = document.getElementById("rear2");
-const head = document.getElementById("head");
 const allLights = document.getElementById("all-lights");
 const allLightsError = document.getElementById("all-lights-error");
 let savingAllLights = false;
@@ -386,7 +412,7 @@ const hueOffset = document.getElementById("hue-offset");
 const hueValue = document.getElementById("hue-value");
 const hueStatus = document.getElementById("hue-status");
 let savedHue = null;
-const modesEl = document.getElementById("modes");
+const modeSelect = document.getElementById("mode-select");
 const help = document.getElementById("help");
 const stateEl = document.getElementById("state");
 const detailEl = document.getElementById("detail");
@@ -418,28 +444,28 @@ function labelOf(name) {
 }
 
 function drawModes() {
-  if (modesEl.children.length !== modes.length) {
-    modesEl.innerHTML = "";
+  if (modeSelect.options.length !== modes.length) {
+    modeSelect.innerHTML = "";
     modes.forEach((m) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.textContent = m.label;
-      b.dataset.mode = m.name;
-      b.addEventListener("click", async () => {
-        held.clear(); mark();
-        apply(await post("/mode", {mode: m.name}));
-      });
-      modesEl.appendChild(b);
+      const o = document.createElement("option");
+      o.value = m.name;
+      o.textContent = m.label;
+      modeSelect.appendChild(o);
     });
   }
-  modesEl.querySelectorAll("button").forEach((b) => {
-    b.classList.toggle("selected", b.dataset.mode === selected);
-    b.classList.toggle("running", b.dataset.mode === running);
-  });
+  if (modeSelect.value !== selected && document.activeElement !== modeSelect) modeSelect.value = selected;
+  showOptions();
+  modeSelect.disabled = running !== null;     // stop first, then pick another test
   const m = modes.find((x) => x.name === selected);
   help.textContent = m ? m.help : "";
   help.classList.toggle("warn", !!m && m.help.startsWith("PROP"));
 }
+modeSelect.addEventListener("change", async () => {
+  held.clear(); mark();
+  const name = modeSelect.value;
+  modeSelect.blur();                          // so Space / Esc still stop the car
+  apply(await post("/mode", {mode: name}));
+});
 
 function apply(data) {
   if (!data || !data.modes) return;
@@ -453,8 +479,6 @@ function apply(data) {
     breakSpin.classList.remove("held");
   }
   drawModes();
-  document.getElementById("manual").classList.toggle("hidden", !manual);
-  document.getElementById("lamps").classList.toggle("hidden", running !== "light_test");
   document.getElementById("lanes").classList.toggle("hidden", running !== "drive");
   showLanes(data);
   showCurrentLane(data.lane);
@@ -598,6 +622,51 @@ function showLive(data) {
   liveBox.innerHTML = lines.join("\n");
 }
 
+// The tuning rows are built from what the server says it can change.
+const tuneBox = document.getElementById("tune");
+const tuneInputs = {};
+function showTune(items) {
+  if (!items) return;
+  if (!tuneBox.children.length) {
+    for (const it of items) {
+      const row = document.createElement("div");
+      row.className = "tunerow";
+      const name = document.createElement("span");
+      name.className = "name";
+      name.textContent = it.label;
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = it.min; input.max = it.max; input.step = it.step;
+      input.value = it.value;
+      input.addEventListener("change", () => {
+        post("/tune", {key: it.key, value: Number(input.value)}).catch(() => {});
+      });
+      row.append(name, input);
+      tuneBox.appendChild(row);
+      tuneInputs[it.key] = input;
+    }
+    return;
+  }
+  for (const it of items) {
+    const input = tuneInputs[it.key];
+    if (input && document.activeElement !== input && Math.abs(Number(input.value) - it.value) > 1e-9) {
+      input.value = it.value;
+    }
+  }
+}
+// Only the options that belong to the selected mode are shown, all of them at once.
+let shownMode = null;
+function showOptions() {
+  if (shownMode === selected) return;
+  shownMode = selected;
+  document.querySelectorAll(".opt").forEach((el) => {
+    const list = (el.dataset.modes || "*").split(" ");
+    el.classList.toggle("hidden", !list.includes("*") && !list.includes(selected));
+  });
+  showObstacleMask();
+  layoutRowcal();
+}
+
 function showSpeed() {
   speedLabel.textContent = Number(speed.value) === 0 ? "0 (observe only)"
                                                       : Number(speed.value).toFixed(0) + " cm/s";
@@ -654,14 +723,13 @@ correction.addEventListener("input", () => {
 });
 
 const obstacleText = document.getElementById("obstacle-text");
-const obstaclePanel = document.getElementById("obstacle-panel");
 const obstacleImg = document.getElementById("obstacle-mask");
+const obstaclePanel = document.getElementById("obstacle-panel");
 function showObstacleMask() {
-  if (obstaclePanel.open) obstacleImg.src = "/obstacles.mjpg";
+  if (obstaclePanel.open && selected === "drive") obstacleImg.src = "/obstacles.mjpg";
   else obstacleImg.removeAttribute("src");
 }
 obstaclePanel.open = localStorage.getItem("obstacleMask") === "1";
-showObstacleMask();
 obstaclePanel.addEventListener("toggle", () => {
   localStorage.setItem("obstacleMask", obstaclePanel.open ? "1" : "0");
   showObstacleMask();
@@ -879,13 +947,6 @@ function changeLane(direction) {
 laneLeft.addEventListener("click", () => changeLane("left"));
 laneRight.addEventListener("click", () => changeLane("right"));
 
-function postLamps() {
-  post("/lamps", {rear1: rear1.checked, rear2: rear2.checked, head: head.checked}).catch(() => {});
-}
-rear1.addEventListener("change", postLamps);
-rear2.addEventListener("change", postLamps);
-head.addEventListener("change", postLamps);
-
 allLights.addEventListener("change", async () => {
   const enabled = allLights.checked;
   savingAllLights = true;
@@ -943,7 +1004,7 @@ window.addEventListener("keydown", (event) => {
       event.target === speedControl ||
       event.target === vision || event.target === visionGain ||
       event.target === hueEnabled || event.target === hueOffset ||
-      event.target === rear1 || event.target === rear2 || event.target === head ||
+      event.target === modeSelect ||
       event.target === breakWheel || event.target === breakDuty || event.target === breakSpin) return;
   if (breakSpinning) return;
   if (event.key === " " || event.key === "Escape") {
@@ -1022,16 +1083,12 @@ async function refresh() {
       showSpeed();
     }
     showLive(data);
+    showTune(data.tune);
     if (typeof data.base_duty === "number" && document.activeElement !== baseDuty &&
         Math.abs(data.base_duty - Number(baseDuty.value)) > 0.01) {
       baseDuty.value = String(data.base_duty);
       localStorage.setItem("baseDuty", baseDuty.value);
       showBaseDuty();
-    }
-    if (running === "light_test" && data.lamps &&
-        (data.lamps.rear1 !== rear1.checked || data.lamps.rear2 !== rear2.checked ||
-         data.lamps.head !== head.checked)) {
-      postLamps();
     }
     if (data.log.length) {
       const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
@@ -1075,7 +1132,7 @@ function imgGeom() {
   return {top: r.top - w.top, height: r.height, rectTop: r.top};
 }
 function layoutRowcal() {
-  const open = rowcal.open;
+  const open = rowcal.open && selected === "drive";
   rowline.classList.toggle("hidden", !open);
   rowticks.innerHTML = "";
   if (!open) return;
@@ -1243,11 +1300,27 @@ def _apply(left, right):
     return {"left": left, "right": right, "blocked": blocked}
 
 
+# Settings the page can change while the app runs (in memory only; config.py has the defaults).
+# (config name, label, min, max, step)
+TUNE_SPEC = [
+    ("CHANGE_GAIN", "Lane change: turn-rate gain", 0.0, 15.0, 0.5),
+    ("CHANGE_MAX_OMEGA", "Lane change: max turn rate (rad/s)", 0.2, 1.5, 0.05),
+    ("LANE_CHANGE_DONE_HEADING", "Lane change done: heading under (rad)", 0.05, 0.5, 0.01),
+    ("LANE_CHANGE_DONE_CM", "Lane change done: offset under (cm)", 1.0, 10.0, 0.5),
+    ("MAX_OMEGA", "Lane following: max turn rate (rad/s)", 0.2, 1.5, 0.05),
+    ("TURN_KP", "Turn PID Kp (duty % per rad/s)", 0.0, 200.0, 5.0),
+    ("TURN_KI", "Turn PID Ki (duty % per rad)", 0.0, 200.0, 5.0),
+    ("TURN_KD", "Turn PID Kd", 0.0, 50.0, 1.0),
+    ("TURN_I_MAX", "Turn PID integral cap (duty %)", 0.0, 100.0, 5.0),
+    ("NOMINAL_SPEED_CMPS", "Nominal speed for curvature (cm/s)", 5.0, 60.0, 1.0),
+]
+
+
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         path = self.path.split("?", 1)[0]
         if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/obstacles.mjpg", "/raw.jpg", "/mode", "/run",
-                    "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/base-duty", "/merge", "/merge-test", "/lamps",
+                    "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/base-duty", "/tune", "/merge", "/merge-test",
                     "/all-lights", "/lane-change"):
             return
         super().log_message(fmt, *args)
@@ -1355,8 +1428,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._speed()
             elif path == "/base-duty":
                 self._base_duty()
-            elif path == "/lamps":
-                self._lamps()
+            elif path == "/tune":
+                self._tune()
             elif path == "/all-lights":
                 self._all_lights()
             elif path == "/rowpoints":
@@ -1488,6 +1561,23 @@ class _Handler(BaseHTTPRequestHandler):
         kind, left, right = hardware.pending_command()
         return {"kind": kind, "left": round(left, 1), "right": round(right, 1)}
 
+    def _tune(self):
+        try:
+            body = self._body()
+            key = body.get("key")
+            value = float(body.get("value"))
+            if value != value or value in (float("inf"), float("-inf")):
+                raise ValueError("value must be a number")
+            spec = {name: (lo, hi) for name, _label, lo, hi, _step in TUNE_SPEC}
+            if key not in spec:
+                raise ValueError("unknown setting")
+        except (TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        lo, hi = spec[key]
+        setattr(config, key, max(lo, min(hi, value)))
+        self._json(200, {"key": key, "value": getattr(config, key)})
+
     def _base_duty(self):
         try:
             duty = float(self._body().get("duty"))
@@ -1510,23 +1600,6 @@ class _Handler(BaseHTTPRequestHandler):
         enabled = payload["enabled"]
         hardware.set_all_lights(enabled)
         self._json(200, {"all_lights": enabled})
-
-    def _lamps(self):
-        if modes.status()["running"] != "light_test":
-            self._json(409, {"error": "light test is not running"})
-            return
-        try:
-            payload = self._body()
-            rear1 = payload.get("rear1")
-            rear2 = payload.get("rear2")
-            head = payload.get("head")
-            if not all(isinstance(flag, bool) for flag in (rear1, rear2, head)):
-                raise ValueError("rear1, rear2, and head must be true or false")
-        except (TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-            self._json(400, {"error": str(exc)})
-            return
-        hardware.set_lamps(rear1, rear2, head)
-        self._json(200, hardware.lamp_state())
 
     def _lane_change(self):
         try:
@@ -1576,12 +1649,14 @@ class _Handler(BaseHTTPRequestHandler):
             "vision_gain": float(config.VISION_GAIN),
             "speed": float(config.CRUISE_SPEED),
             "base_duty": float(config.BASE_DUTY_PCT),
+            "tune": [{"key": name, "label": label, "min": lo, "max": hi, "step": step,
+                      "value": float(getattr(config, name))}
+                     for name, label, lo, hi, step in TUNE_SPEC],
             "imu": self._imu_status(),
             "wheels": self._wheels_status(),
             "turn": dict(modes.turn_info),
             "merge_sharpness": float(config.MERGE_SHARPNESS),
             "merge_test": modes.merge_test_options(),
-            "lamps": hardware.lamp_state(),
         })
         lane_left, lane_right = modes.lane_availability()
         out["lane_left"] = lane_left

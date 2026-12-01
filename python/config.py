@@ -6,8 +6,8 @@
 # This only chooses which one is selected when the program starts.
 # "web" (manual driving) also starts running right away; the others wait
 # for the Run button.
-# "web" | "drive" | "heading_align" | "straight_test" | "duty_test" | "motor_test" | "lidar_test"
-MODE = "web"
+# "drive" | "web" | "heading_align" | "straight_test" | "duty_test" | "lidar_test"
+MODE = "drive"
 
 # --- Units ---
 # Everything is in cm, cm/s and radians. (Only the camera's pixels and the MCU's PWM differ.)
@@ -356,8 +356,13 @@ OBSTACLE_POSE = (308.0, 98.65, 10.16)
 BIRDSEYE_RANGE_CM = 120       # how far ahead of the camera it shows
 BIRDSEYE_HALF_WIDTH_CM = 45 # how far to each side
 BIRDSEYE_PX_PER_CM = 2.5
-CAR_DRAWN_LENGTH_CM = 19.0   # how far behind the camera the car box is drawn. A drawing only: the car's length is
-                             # NOT measured (its width on the view is WHEEL_BASE_CM, wheel centre to wheel centre)
+# The car as drawn on the 2D view, seen from above, front at the top (z = 0 is the camera). Only a drawing.
+# Body 7 in long x 4 in wide with two big wheels on its sides at the front, each 2.5 in across (the
+# diameter, along the car) and 1 in wide. The wheel centres are WHEEL_BASE_CM apart (tape-measured).
+CAR_LENGTH_CM = 17.78          # 7 in
+CAR_WIDTH_CM = 10.16           # 4 in
+CAR_WHEEL_DIAMETER_CM = 6.35   # 2.5 in
+CAR_WHEEL_WIDTH_CM = 2.54      # 1 in
 
 # --- Web remote (MODE = "web") ---
 # Open http://10.194.91.71:8080 on a computer on the same network.

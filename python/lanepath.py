@@ -287,7 +287,7 @@ def draw_lane_lines(img, detector, view, w, h, lane=None):
                     (3, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (255, 255, 255), 1, cv2.LINE_AA)
         off = 0.5 * (left_cm - right_cm)                   # car right of the lane centre, square to the tape
         side = "right of centre" if off > 0.3 else "left of centre" if off < -0.3 else "on the centre"
-        cv2.putText(img, f"car {abs(off):.1f} cm {side}; car {config.WHEEL_BASE_CM:.2f} cm wide",
+        cv2.putText(img, f"car {abs(off):.1f} cm {side}",
                     (3, 41), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (255, 0, 255), 1, cv2.LINE_AA)
     # Where each line passes the car, with the distance from the car's centre.
     for name, (a, b, _lo, _hi, color) in fits.items():
