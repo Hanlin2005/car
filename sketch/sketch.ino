@@ -250,8 +250,12 @@ void brakeMotors() {
 // extrapolation, so add runs with the benchmark app and update these numbers.
 // No encoder is read to set the speed. The encoder correction below (KP/KI, on top of
 // the line) is off unless the page turns it on.
-const float FF_CMPS_PER_PCT = 1.15;
-const float FF_INTERCEPT_CMPS = -48.7;
+// 2026-11-30, fresh battery pack: the 11-29 line (1.15, -48.7, measured on a sagging pack)
+// gave 1.3-2x the commanded speed and no steering authority. Interim refit from the right
+// encoder in three lane-following runs (551 samples, 54-100%, rms 17 cm/s, noisy: the car
+// was accelerating). Re-measure with the Car Benchmark app and replace these.
+const float FF_CMPS_PER_PCT = 0.95;
+const float FF_INTERCEPT_CMPS = -26.8;
 const float LEFT_EXTRA_PCT = 1.0;
 // Optional encoder correction on top, PI per wheel (speedControlEnabled, off by default).
 const float KP_SPEED = 3.0;     // PWM per cm/s of error

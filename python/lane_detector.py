@@ -474,7 +474,7 @@ class LaneDetector:
             cols = np.nonzero(mask[y0:y1])[1]
             y = roi_top + (y0 + y1) / 2.0
             split_gap = max(6.0, 0.22 * width_at(y))
-            band_points.append(self._cluster_medians(cols, y, split_gap))
+            band_points.append(self._cluster_medians(cols, y, split_gap, width))
             band_gap.append(max(10.0, 0.35 * width_at(y)))
 
         # Bottom band first, so each tape is anchored where the car is.
@@ -521,7 +521,7 @@ class LaneDetector:
         y_mid = roi_top + rows / 2.0
         lines = []
         for track in tracks:
-            if len(track) < 2 or not any(y >= y_mid for y, _x in track):
+            if len(track) < 2 or (len(track) < 3 and not any(y >= y_mid for y, _x in track)):
                 continue
             ys = [p[0] for p in track]
             xs = [p[1] for p in track]
@@ -529,8 +529,11 @@ class LaneDetector:
             lines.append(_Line(float(slope), float(intercept), int(min(ys)), int(max(ys))))
         return lines
 
-    def _cluster_medians(self, cols, y, gap):
-        """One (y, median x) per cluster of columns separated by more than gap."""
+    def _cluster_medians(self, cols, y, gap, width=None):
+        """One (y, median x) per cluster of columns separated by more than gap.
+        A cluster that touches the image's left or right edge is skipped: that tape runs
+        out of the picture, so the median of the part left in view is not on its centre
+        and would drag the fitted line off the tape."""
         np = self._np
         if len(cols) < config.LANE_MIN_BAND_PIXELS:
             return []
@@ -542,6 +545,8 @@ class LaneDetector:
         out = []
         for group in groups:
             if len(group) >= config.LANE_MIN_BAND_PIXELS:
+                if width is not None and (group[0] <= 0 or group[-1] >= width - 1):
+                    continue
                 out.append((y, float(np.median(group))))
         return out
 

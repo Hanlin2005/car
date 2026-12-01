@@ -398,7 +398,7 @@ def _run_drive(stop_event, script=None):
                       if planner.state == CHANGE_LANE and not config.LANE_CHANGE_PATH else 1.0)
         left, right = follower.update(
             lane, speed, target, telemetry=drive_tel, relock=planner.relock,
-            gain_scale=gain_scale)
+            gain_scale=gain_scale, changing=(planner.state == CHANGE_LANE))
         if observe:
             car_link.set_wheel_speeds(0.0, 0.0)     # left/right stay as "what it would send"
             sent_l = sent_r = 0.0
@@ -463,6 +463,9 @@ def _run_drive(stop_event, script=None):
             changing += f" [{script.status}]"
         if observe and planner.state != IDLE:
             changing += " [observe: wheels off]"
+        if planner.state == CHANGE_LANE:
+            cam = "no cam rate" if follower.turn_meas is None else f"{follower.turn_meas:+.2f}"
+            changing += f" turn want {follower.turn_target:+.2f} cam {cam} rad/s"
         if planner.avoiding:
             changing += f" avoiding (home lane {planner.home_lane})"
         detail = (f"lane {planner.lane_index} | {state}{changing} | {seen} | "
@@ -599,7 +602,8 @@ class _Recorder:
         os.makedirs(self.dir, exist_ok=True)
         self.csv = open(os.path.join(self.dir, "log.csv"), "w")
         self.csv.write("t,frame,file,seen,offset_cm,heading_rad,left_line,right_line,"
-                       "state,turn,rejected,cmd_left,cmd_right,meas_left,meas_right\n")
+                       "state,turn,rejected,cmd_left,cmd_right,meas_left,meas_right,"
+                       "turn_wanted,turn_cam,turn_diff\n")
         self.t0 = time.monotonic()
         self.count = 0
         self.last_saved = None
@@ -624,7 +628,10 @@ class _Recorder:
                          f"{int(lane.left_lane_exists)},{int(lane.right_lane_exists)}")
         self.csv.write(f"{time.monotonic() - self.t0:.3f},{frame_id},{name},{lane_cols},"
                        f"{state},{follower.omega:.3f},{follower.rejected},{left:.3f},{right:.3f},"
-                       f"{t['left_speed']:.3f},{t['right_speed']:.3f}\n")
+                       f"{t['left_speed']:.3f},{t['right_speed']:.3f},"
+                       f"{follower.turn_target:.3f},"
+                       f"{'' if follower.turn_meas is None else format(follower.turn_meas, '.3f')},"
+                       f"{follower.turn_diff:.2f}\n")
         self.csv.flush()
 
 

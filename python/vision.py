@@ -212,7 +212,7 @@ def _loop():
                     # go on; the top-down view draws its own: the fitted lane
                     # lines carried to the car, then the planned path and aim.
                     top_img = birdseye.render(shown, detector)
-                    lanepath.draw_lane_lines(top_img, detector, birdseye, frame.shape[1], frame.shape[0])
+                    lanepath.draw_lane_lines(top_img, detector, birdseye, frame.shape[1], frame.shape[0], lane)
                     top_ok, top_buf = cv2.imencode(
                         ".jpg", lanepath.draw_birdseye(top_img, plan, birdseye),
                         [int(cv2.IMWRITE_JPEG_QUALITY), 60])

@@ -1,0 +1,5 @@
+name: IMU Test
+description: BNO085 read over I2C by the sketch; output in the serial monitor.
+ports: []
+bricks: []
+icon: 🧭

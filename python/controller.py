@@ -13,6 +13,11 @@ LaneFollower tracks a straight lane-center path in 2D:
   4. If the camera is gone longer than LANE_LOST_TIMEOUT_S, stop. Brief gaps
      keep following on odometry alone.
 
+During a lane change the turn is not steered by speeds from a wheel model (the caster
+wheel makes any wheel speed -> turn rate map unreliable). The inner wheel is slowed and
+the outer wheel stays fast, and a PI on the turn rate MEASURED BY THE CAMERA (the lane
+heading changing frame to frame) sets how far the inner wheel is slowed.
+
 VISION_CONTROL off drives straight. The page sets that and VISION_GAIN.
 """
 
@@ -77,9 +82,76 @@ class LaneFollower:
         # Filtered rate of change of the fused heading, for damping.
         self._prev_theta = None
         self._theta_rate = 0.0
+        # Turn rate seen by the camera (rad/s, + = turning left), from the lane heading of
+        # consecutive frames that both saw both lines. See _camera_turn_rate.
+        self._cam_theta = None
+        self._cam_t = None
+        self._cam_rate = 0.0
+        self._cam_rate_t = None
+        # Lane-change turn PI (see _change_wheels).
+        self._was_changing = False
+        self._pi_i = 0.0          # integral part, cm/s of wheel-speed difference
+        self._pi_out = 0.0        # P + I as last computed on a fresh camera rate
+        self.turn_target = 0.0    # rad/s the lane change asks for (+ = left)
+        self.turn_meas = None     # rad/s the camera measured this tick, None = no usable reading
+        self.turn_diff = 0.0      # right wheel minus left wheel, cm/s
+
+    @staticmethod
+    def _pivot_diff(omega, v):
+        """Right wheel minus left wheel for a turn demand omega (+ = left): the wheel on the
+        inside of the turn is slowed ALL the way (to CHANGE_INNER_MIN_CMPS, 0 = stopped) once the
+        demand reaches TURN_FULL_OMEGA, and in proportion below that; the outside wheel stays at v."""
+        limit = max(v - config.CHANGE_INNER_MIN_CMPS, 0.0)
+        return limit * _clamp(omega / max(config.TURN_FULL_OMEGA, 1e-3), 1.0)
+
+    def _camera_turn_rate(self, lane, usable, now):
+        """Update the camera's turn rate. usable: this frame's heading is a real heading
+        (both lines seen, not sitting on a line). The rate is the change in heading
+        between two consecutive usable frames; one unusable frame breaks the chain."""
+        if lane is None or not usable:
+            self._cam_t = None
+            return
+        theta = _clamp(lane.heading, config.LANE_MAX_HEADING)
+        if self._cam_t is not None:
+            gap = now - self._cam_t
+            step = theta - self._cam_theta
+            if 0.005 < gap <= config.CAM_RATE_MAX_GAP_S and abs(step) <= config.CAM_RATE_MAX_STEP:
+                raw = -step / gap              # theta + = nose right, so turning left = theta falling
+                a = config.CAM_RATE_FILTER
+                self._cam_rate = (1.0 - a) * self._cam_rate + a * raw
+                self._cam_rate_t = now
+        self._cam_theta, self._cam_t = theta, now
+
+    def _change_wheels(self, target_omega, speed, dt, now):
+        """Lane-change wheel speeds. Turn left: the left wheel slows, the right stays fast
+        (and the other way round). How much the inner wheel slows is a start guess from
+        the wheel base plus a PI on (wanted turn rate - turn rate the camera sees)."""
+        v = speed * (1.0 - config.CHANGE_TURN_SLOWDOWN)               # the outer wheel
+        limit = max(v - config.CHANGE_INNER_MIN_CMPS, 0.0)           # most the inner wheel can fall behind
+        tgt = _clamp(target_omega, config.CHANGE_MAX_OMEGA)
+        self.turn_target = tgt
+        fresh = self._cam_rate_t is not None and now - self._cam_rate_t <= config.CAM_RATE_MAX_GAP_S
+        self.turn_meas = self._cam_rate if fresh else None
+        ff = self._pivot_diff(tgt, v)       # start guess: the inner wheel (nearly) stopped
+        if fresh:
+            err = tgt - self._cam_rate
+            out = config.CHANGE_KP * err + self._pi_i
+            # anti-windup: do not integrate while the wheels are already at their limit
+            # and the error would push further
+            at_limit = abs(ff + out) >= limit and (ff + out) * err > 0
+            if not at_limit:
+                self._pi_i = _clamp(self._pi_i + config.CHANGE_KI * err * dt, limit)
+            self._pi_out = config.CHANGE_KP * err + self._pi_i
+        diff = _clamp(ff + self._pi_out, limit)        # right minus left, cm/s
+        self.turn_diff = diff
+        left, right = (v - diff, v) if diff >= 0 else (v, v + diff)
+        # An asked-for turn the car cannot make is not worth a blind integral: keep the
+        # follower's own turn rate in step so lane following takes over smoothly.
+        self._omega = self.omega = _clamp(tgt, config.MAX_OMEGA)
+        return left, right
 
     def update(self, lane, speed, target_offset, telemetry=None, now=None, relock=False,
-               gain_scale=1.0):
+               gain_scale=1.0, changing=False):
         """Return (left, right) wheel speeds in cm/s.
 
         telemetry is car_link.telemetry (encoder distances). relock clears the
@@ -118,6 +190,7 @@ class LaneFollower:
             self.lane_lost = False
             return speed, speed
 
+        usable = False          # this frame's heading is a real heading (see _camera_turn_rate)
         if lane is not None:
             heading = _clamp(lane.heading, config.LANE_MAX_HEADING)
             accept = True
@@ -140,6 +213,7 @@ class LaneFollower:
                 on_line = (not both and abs(abs(lane.offset) - config.LANE_WIDTH_CM / 2)
                            < getattr(config, "SINGLE_LINE_HEADING_BAND_CM", 0.0))
                 heading_blend = 0.0 if on_line else None
+                usable = both and not on_line
                 if not self.pose.locked:
                     self.pose.lock(lane.offset, 0.0 if on_line else heading)
                 else:
@@ -150,6 +224,7 @@ class LaneFollower:
                 self._seen_odom = 0.5 * (float(telemetry.get("left_dist", 0.0))
                                          + float(telemetry.get("right_dist", 0.0)))
 
+        self._camera_turn_rate(lane, usable, now)
         cam_age = None if self._last_seen is None else now - self._last_seen
         # Blind distance: how far the wheels have rolled since the camera last
         # saw the lane. Stops the car the same distance past the end of the
@@ -191,13 +266,30 @@ class LaneFollower:
             self._theta_rate = (1.0 - a) * self._theta_rate + a * raw_rate
             target_omega += config.HEADING_DAMPING * self._theta_rate
         self._prev_theta = self.pose.theta
+        if changing:
+            # Hard lane change: one wheel slow, the other fast, and a PI on the turn rate
+            # the camera sees decides how slow (see _change_wheels).
+            if not self._was_changing:
+                self._pi_i = self._pi_out = 0.0
+                self._was_changing = True
+            wanted = target_omega * config.CHANGE_GAIN
+            left, right = self._change_wheels(wanted, speed, dt, now)
+            # Below the stall speed the wheel would not move anyway: send 0 (coast).
+            stall = config.WHEEL_STALL_CMPS
+            left = 0.0 if abs(left) < stall else left
+            right = 0.0 if abs(right) < stall else right
+            return left, right
+        self._was_changing = False
+        self.turn_meas = None
         target_omega = _clamp(target_omega, config.MAX_OMEGA)
         step = config.MAX_OMEGA_RATE * dt
         self._omega += _clamp(target_omega - self._omega, step)
         self.omega = self._omega
 
-        turn = abs(self._omega) / max(config.MAX_OMEGA, 1e-3)
-        v = speed * (1.0 - config.TURN_SLOWDOWN * turn)
-
-        half_base = config.WHEEL_BASE_CM / 2
-        return v - self._omega * half_base, v + self._omega * half_base
+        # Turning is done with one wheel: the outside wheel stays at speed, the inside wheel
+        # barely turns (see _pivot_diff), however small or large the turn.
+        diff = self._pivot_diff(self._omega, speed)
+        self.turn_diff = diff
+        left, right = (speed - diff, speed) if diff >= 0 else (speed, speed + diff)
+        stall = config.WHEEL_STALL_CMPS
+        return (0.0 if abs(left) < stall else left), (0.0 if abs(right) < stall else right)

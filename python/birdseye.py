@@ -48,7 +48,7 @@ class BirdsEye:
         self.scale = config.BIRDSEYE_PX_PER_CM
         self.half_w = config.BIRDSEYE_HALF_WIDTH_CM
         self.ahead = config.BIRDSEYE_RANGE_CM
-        self.behind = 22    # room below the camera to draw the car
+        self.behind = max(22, int(config.CAR_DRAWN_LENGTH_CM) + 3)    # room below the camera to draw the car
         self.size = (int(2 * self.half_w * self.scale),
                      int((self.ahead + self.behind) * self.scale))
 
@@ -117,10 +117,16 @@ class BirdsEye:
             z += step
 
     def _car(self, img):
+        """The car at its true width: the box spans the two wheel centres (WHEEL_BASE_CM,
+        tape-measured 5.5 in). Its length is not measured, so the body is only drawn
+        CAR_DRAWN_LENGTH_CM long behind the camera, with the wheels as short bars."""
         cv2 = self._cv2
-        half = config.WHEEL_BASE_CM / 2 + 2
-        cv2.rectangle(img, self._to_px(-half, -2), self._to_px(half, -self.behind + 1),
-                      (0, 200, 0), 2)
+        half = config.WHEEL_BASE_CM / 2
+        length = config.CAR_DRAWN_LENGTH_CM
+        cv2.rectangle(img, self._to_px(-half, 0), self._to_px(half, -length), (0, 200, 0), 1)
+        for x in (-half, half):
+            cv2.line(img, self._to_px(x, -length * 0.25), self._to_px(x, -length * 0.8),
+                     (0, 255, 0), 3, cv2.LINE_AA)
         cv2.circle(img, self._to_px(0, 0), 3, (255, 255, 255), -1)
 
     def _text(self, img, text, color):

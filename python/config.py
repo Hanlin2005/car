@@ -283,11 +283,35 @@ LANE_CHANGE_LENGTH_CM = 80  # track length of the S-curve at Merge 1.0x (odomete
                              # halves it. With the path on, the Merge slider only sets this length.
 PLAN_SHOW = True             # draw the followed path and the lookahead point on the video and top-down view
 PLAN_RANGE_CM = 100          # how far ahead the path is drawn (true cm)
-MERGE_SLOWDOWN = 1.0         # how much a sharper merge also slows down: speed during the change is
+MERGE_SLOWDOWN = 0.0         # how much a sharper merge also slows down: speed during the change is
                              # cruise / Merge**MERGE_SLOWDOWN (never below SLOW_SPEED). 1.0 means
                              # Merge 2.0x crosses in half the track at half the speed, so the turn
                              # rate the wheels need stays about the same and MAX_OMEGA is not hit.
                              # 0 keeps cruise speed through the change (old behaviour).
+# --- Hard lane changes (controller.py) ---
+# The caster wheel sits in a different place every time, so no wheel speed -> turn rate map
+# (benchmark, encoders, kinematics) predicts how fast the car turns: the same command can take
+# 1 s or 10 s. So during CHANGE_LANE the car turns the way a pivot does: the wheel on the inside
+# of the turn is slowed, the outside wheel stays fast. How much the inside wheel is slowed is set
+# by a PI on the turn rate the CAMERA measures: the lane heading changing between consecutive
+# frames (only frames that saw both lines; with one line the heading is not a heading).
+#   wanted turn rate = pure pursuit's turn * CHANGE_GAIN, capped at CHANGE_MAX_OMEGA (+ = left)
+#   inner wheel      = outer wheel - (wheel-base guess + CHANGE_KP * error + integral of CHANGE_KI * error)
+# When the camera has no usable heading the PI holds its last correction. First guesses, not tuned.
+CHANGE_GAIN = 7.0            # multiplies the pure-pursuit turn rate to get the wanted turn rate
+CHANGE_MAX_OMEGA = 1.0       # rad/s, the most turn a lane change asks for
+CHANGE_INNER_MIN_CMPS = 0.0  # the inner wheel may slow to this (0 = stop, negative = spin backwards)
+CHANGE_TURN_SLOWDOWN = 0.0   # the outer wheel runs at cruise * (1 - this)
+TURN_FULL_OMEGA = 0.2        # rad/s of turn demand at which the inner wheel is fully slowed (to CHANGE_INNER_MIN_CMPS).
+                             # Below it the inner wheel slows in proportion. EVERY turn, in lane following and in a
+                             # lane change, is made this way: one wheel at speed, the other barely turning.
+CHANGE_KP = 15.0             # cm/s of wheel difference per rad/s of turn-rate error
+CHANGE_KI = 40.0             # cm/s of wheel difference per rad of accumulated turn error
+CAM_RATE_FILTER = 0.5        # 0-1, weight of each new camera turn-rate sample
+CAM_RATE_MAX_GAP_S = 0.25    # two usable frames further apart than this do not make a rate
+CAM_RATE_MAX_STEP = 0.25     # rad: a heading that jumps more than this in one frame is a bad reading
+WHEEL_STALL_CMPS = 8.0       # a wheel asked for less than this (either way) does not turn (stiction):
+                             # during a change such a command is sent as exactly 0 so it coasts instead of buzzing
 MERGE_SHARPNESS = 1.0        # how hard a lane change steers. The page's Merge slider sets this.
                              # During CHANGE_LANE it multiplies the pure-pursuit gain and divides
                              # LANE_CHANGE_RAMP_S, so 2.0 crosses about twice as fast, 0.5 half.
@@ -322,6 +346,8 @@ OBSTACLE_POSE = (308.0, 98.65, 10.16)
 BIRDSEYE_RANGE_CM = 120       # how far ahead of the camera it shows
 BIRDSEYE_HALF_WIDTH_CM = 45 # how far to each side
 BIRDSEYE_PX_PER_CM = 2.5
+CAR_DRAWN_LENGTH_CM = 19.0   # how far behind the camera the car box is drawn. A drawing only: the car's length is
+                             # NOT measured (its width on the view is WHEEL_BASE_CM, wheel centre to wheel centre)
 
 # --- Web remote (MODE = "web") ---
 # Open http://10.194.91.71:8080 on a computer on the same network.

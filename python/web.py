@@ -34,12 +34,22 @@ _PAGE = r"""<!DOCTYPE html>
   main { max-width: 1060px; margin: 0 auto; padding: 16px; }
   /* Everything but the two views stays in a narrow column. */
   main > *:not(.views) { max-width: 680px; margin-left: auto; margin-right: auto; }
-  .views { display: grid; grid-template-columns: 21fr 10fr; gap: 12px; align-items: start; }
+  .views { display: grid; grid-template-columns: 21fr 10fr 7fr; gap: 12px; align-items: start; }
   .views .floor { position: relative; background: #000; }
   .views .floor img { display: block; width: 100%; height: auto; image-rendering: pixelated; }
   .views .floor .cap { position: absolute; left: 6px; top: 4px; margin: 0; font-size: 12px;
                        color: #c8c2b2; text-shadow: 0 0 3px #000; pointer-events: none; }
-  @media (max-width: 760px) { .views { grid-template-columns: 1fr; } }
+  /* Run and Stop sit beside the two views, so the page never has to be scrolled to start the car. */
+  .runcol { display: flex; flex-direction: column; gap: 8px; position: sticky; top: 8px; }
+  .runcol .runbar { flex-direction: column; }
+  .runcol .runbar button { height: 84px; font-size: 22px; }
+  .runcol #state { margin: 0; font-size: 13px; }
+  @media (max-width: 760px) {
+    .views { grid-template-columns: 1fr; }
+    .runcol { order: -1; position: static; }
+    .runcol .runbar { flex-direction: row; }
+    .runcol .runbar button { height: 64px; }
+  }
   h1 { font-size: 20px; font-weight: 600; margin: 0 0 12px; }
   h2 { font-size: 15px; font-weight: 600; margin: 18px 0 8px; color: #c8c2b2; }
   .view { position: relative; background: #000; }
@@ -147,10 +157,16 @@ _PAGE = r"""<!DOCTYPE html>
   </div>
   <div class="floor">
     <img id="birdseye" src="/birdseye.mjpg" alt="Top-down view of the floor ahead">
-    <p class="cap">Top-down</p>
+  </div>
+  <div class="runcol">
+    <div class="runbar">
+      <button type="button" id="run">Run</button>
+      <button type="button" id="halt">Stop</button>
+    </div>
+    <p id="state">Connecting…</p>
   </div>
   </div>
-  <p class="note">Left: the camera with the lane lines found, the distance from the car to each line (cm), and the aim point pure pursuit steers at. Right: the same floor seen from above; grid squares are 10 cm, the green box is the car. The scale comes from LANE_WIDTH_CM, so it is only as right as that number.</p>
+  <p class="note">Left: the camera with the lane lines found, the distance from the car to each line (cm), and the aim point pure pursuit steers at. Right: the same floor seen from above; grid squares are 10 cm. The green box is the car at its real width (13.97 cm, wheel centre to wheel centre, wheels as bars); its length is only a drawing. The shaded band is the lane at its real width (19.05 cm between the tapes), placed by the car's distance to each tape: those two numbers add up to 19.05.</p>
   <div class="lanebar">
     <span class="title">Lane</span>
     <div class="lanes3" id="lane-diagram" aria-label="Which lane the camera sees">
@@ -214,11 +230,6 @@ _PAGE = r"""<!DOCTYPE html>
   <h2>Mode</h2>
   <div class="modes" id="modes"></div>
   <p id="help"></p>
-  <div class="runbar">
-    <button type="button" id="run">Run</button>
-    <button type="button" id="halt">Stop</button>
-  </div>
-  <p id="state">Connecting…</p>
   <p id="detail"></p>
   <p id="sensors"></p>
   <label class="check">

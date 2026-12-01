@@ -173,7 +173,7 @@ def _dashed(img, p0, p1, color, thickness, dash, gap):
         t += dash + gap
 
 
-def draw_lane_lines(img, detector, view, w, h):
+def draw_lane_lines(img, detector, view, w, h, lane=None):
     """Draw the lane lines the detector fitted on the top-down view (in place),
     extended to the car.
 
@@ -232,6 +232,15 @@ def draw_lane_lines(img, detector, view, w, h):
         else:
             _dashed(img, p0, p1, tuple(int(c * 0.6) for c in color), 1, 2, 6)
 
+    # The two tapes are parallel on the floor, so when both are seen they get one common slope
+    # (the mean). Each keeps the point it was seen at, so the drawn line still sits on its tape.
+    if "left" in fits and "right" in fits:
+        common = 0.5 * (fits["left"][0] + fits["right"][0])
+        for name in ("left", "right"):
+            a, b, lo, hi, color = fits[name]
+            zm = 0.5 * (lo + hi)
+            fits[name] = (common, a * zm + b - common * zm, lo, hi, color)
+
     for name, (a, b, z_lo, z_hi, color) in fits.items():
         seg(a, b, z_car, z_lo, color, 2, "dashed")       # carried down to the car
         seg(a, b, z_lo, z_hi, color, 3, "solid")         # seen
@@ -239,26 +248,69 @@ def draw_lane_lines(img, detector, view, w, h):
             seg(a, b, z_hi, z_top, color, 1, "dotted")   # carried on ahead
 
     k = lane_scale()
-    if "left" in fits and "right" in fits:
-        aL, bL, loL, hiL, _ = fits["left"]
-        aR, bR, loR, hiR, _ = fits["right"]
-        a, b = 0.5 * (aL + aR), 0.5 * (bL + bR)
-        lo, hi = max(loL, loR), min(hiL, hiR)
-        green = (0, 220, 0)
-        if lo < hi:
-            seg(a, b, z_car, lo, green, 1, "dashed")
-            seg(a, b, lo, hi, green, 2, "solid")
-            seg(a, b, hi, z_top, green, 1, "dotted")
-        else:
-            seg(a, b, z_car, z_top, green, 1, "dashed")
+    # Where the tapes pass the car's front (z = 0), sideways, in the floor model's cm.
+    at_car = {name: f[1] for name, f in fits.items()}
+    true_w = config.LANE_WIDTH_CM
+    # The car's place between the tapes, in TRUE cm. Both tapes are measured at the same row, so
+    # the ratio of the two distances does not depend on the scale of the floor model; the
+    # known 19.05 cm gap between the tapes then gives each side in real cm.
+    left_cm = right_cm = None
+    if "left" in at_car and "right" in at_car and at_car["left"] < 0 < at_car["right"]:
+        span = at_car["right"] - at_car["left"]
+        slope = fits["left"][0]
+        stretch = (1.0 + slope * slope) ** 0.5             # 1 / cos(angle of the tapes to the car's heading)
+        # Distances from the car to each tape, measured square to the tape (true cm).
+        left_cm = true_w * (-at_car["left"]) / span
+        right_cm = true_w * at_car["right"] / span
+        # The lane at its TRUE width as a faint band. Cut sideways across a tilted lane it is
+        # 19.05 * stretch wide, and its centre is where those two distances put it.
+        cx = 0.5 * (right_cm - left_cm) * stretch           # lane centre, cm right of the car, sideways
+        half_lat = 0.5 * true_w * stretch
+        band = np.array([view._to_px(cx - half_lat + slope * z_car, z_car),
+                         view._to_px(cx - half_lat + slope * z_top, z_top),
+                         view._to_px(cx + half_lat + slope * z_top, z_top),
+                         view._to_px(cx + half_lat + slope * z_car, z_car)], np.int32)
+        shade = img.copy()
+        cv2.fillPoly(shade, [band], (120, 90, 40))
+        cv2.addWeighted(shade, 0.30, img, 0.70, 0, img)
+        for edge in (-half_lat, half_lat):
+            cv2.line(img, view._to_px(cx + edge + slope * z_car, z_car),
+                     view._to_px(cx + edge + slope * z_top, z_top), (255, 255, 255), 1, cv2.LINE_AA)
+        # the centre line of the lane, and the car's offset from it
+        _dashed(img, view._to_px(cx + slope * z_car, z_car), view._to_px(cx + slope * z_top, z_top),
+                (0, 220, 0), 1, 6, 5)
+        if abs(cx) * view.scale > 2:
+            cv2.arrowedLine(img, view._to_px(0, 0), view._to_px(cx, 0), (255, 0, 255), 3, cv2.LINE_AA,
+                            tipLength=0.4)
+        cv2.rectangle(img, (0, 17), (img.shape[1], 46), (0, 0, 0), -1)
+        cv2.putText(img, f"left {left_cm:.1f} cm | right {right_cm:.1f} cm   (lane {true_w:.2f})",
+                    (3, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.36, (255, 255, 255), 1, cv2.LINE_AA)
+        off = 0.5 * (left_cm - right_cm)                   # car right of the lane centre, square to the tape
+        side = "right of centre" if off > 0.3 else "left of centre" if off < -0.3 else "on the centre"
+        cv2.putText(img, f"car {abs(off):.1f} cm {side}; car {config.WHEEL_BASE_CM:.2f} cm wide",
+                    (3, 41), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (255, 0, 255), 1, cv2.LINE_AA)
     # Where each line passes the car, with the distance from the car's centre.
     for name, (a, b, _lo, _hi, color) in fits.items():
         p = view._to_px(b, 0.0)
         cv2.circle(img, p, 3, color, -1, cv2.LINE_AA)
-        dist = abs(b) / (k * (1.0 + a * a) ** 0.5)
+        if left_cm is not None:
+            dist = left_cm if name == "left" else right_cm
+        else:
+            dist = abs(b) / (k * (1.0 + a * a) ** 0.5)
         label = f"{dist:.1f}cm"
         x = p[0] - 4 - 7 * len(label) if name == "left" else p[0] + 5
         cv2.putText(img, label, (x, p[1] + 14), cv2.FONT_HERSHEY_SIMPLEX, 0.38, color, 1, cv2.LINE_AA)
+    if lane is not None:
+        # The car's heading against the lane, the same number the controller steers with
+        # (+ = nose pointing right of the lane direction). It is only a real heading when both
+        # tapes are seen; with one tape the controller ignores it.
+        deg = math.degrees(lane.heading)
+        both = lane.left_lane_exists and lane.right_lane_exists
+        where = "nose RIGHT" if deg > 0.5 else "nose LEFT" if deg < -0.5 else "straight"
+        cv2.rectangle(img, (0, 46), (img.shape[1], 60), (0, 0, 0), -1)
+        cv2.putText(img, f"heading {deg:+.1f} deg ({where})" + ("" if both else "  [1 tape]"),
+                    (3, 57), cv2.FONT_HERSHEY_SIMPLEX, 0.36,
+                    (0, 255, 255) if both else (0, 140, 255), 1, cv2.LINE_AA)
     cv2.putText(img, "solid: seen   dashed: extended", (3, img.shape[0] - 5),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.33, (170, 170, 170), 1, cv2.LINE_AA)
     return img
