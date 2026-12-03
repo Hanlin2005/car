@@ -139,7 +139,7 @@ def start():
     print("Uno Q: waiting for the microcontroller (pin numbers are in sketch/pins.h).")
 
 
-def pump():
+def pump(camera_brightness=None):
     """Forward the latest command to the sketch. Call this from the App loop."""
     if _Bridge is None:
         return
@@ -158,6 +158,8 @@ def pump():
     _Bridge.notify("set_speed_control", bool(speed_control))
     _Bridge.notify("set_straight_hold", bool(straight_hold))
     _Bridge.notify("set_all_lights", all_lights)
+    _Bridge.notify("set_camera_light", float(-1 if camera_brightness is None else camera_brightness),
+                   float(config.CAMERA_LIGHT_THRESHOLD))
     _Bridge.notify("set_lamps", bool(rear1), bool(rear2), bool(head))
     if kind == "speed":
         _Bridge.notify("set_wheel_speeds", float(left), float(right))

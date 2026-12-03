@@ -45,7 +45,8 @@ class Planner:
         self.lane_index = config.START_LANE
         self.left_available = False
         self.right_available = False
-        self.relock = False            # follower should drop its smoothed offset
+        self.relock = False            # camera switched to the destination lane
+        self.relock_shift = None       # translate the pose for a planned merge
         self.front = INF               # nearest thing ahead in this lane's path (lidar or camera)
         self.avoiding = False          # left the home lane because of an obstacle
         self.home_lane = None          # lane to return to while avoiding
@@ -63,6 +64,7 @@ class Planner:
         self._odom = 0.0
         self.path = None               # lanepath.LanePath during a lane change (LANE_CHANGE_PATH)
         self._lane = None              # this frame's LaneInfo
+        self.cornering = False         # a corner is being driven: no lane changes
 
     def start(self):
         self.state = FOLLOW_LANE
@@ -87,7 +89,7 @@ class Planner:
             self._request = direction
             self._auto = False
 
-    def update(self, lane, obstacles, telemetry, ahead=None):
+    def update(self, lane, obstacles, telemetry, ahead=None, yaw_rate=None):
         """Return (state, drive_level, target_offset) for the controller. drive_level is a fraction of the
         base duty (1 = full, SLOW_FRACTION near an obstacle).
 
@@ -97,12 +99,13 @@ class Planner:
         """
         now = time.monotonic()
         self.relock = False
+        self.relock_shift = None
         self.ahead = ahead or {}
         self._lane = lane
         self._odom = 0.5 * (float(telemetry.get("left_dist", 0.0))
                             + float(telemetry.get("right_dist", 0.0)))
         if (lane is not None and lane.lane_confirmed
-                and self.state != CHANGE_LANE
+                and self.state != CHANGE_LANE and not self.cornering
                 and 0 <= lane.lane_index < config.LANE_COUNT):
             self.lane_index = lane.lane_index
         self.front = min(obstacles.front, self._camera_front())
@@ -128,12 +131,16 @@ class Planner:
             # The obstacle check above already returned if it is still blocked.
             self.state = FOLLOW_LANE
 
-        if self.state in (FOLLOW_LANE, SLOW):
+        if self.cornering:
+            self._request = None
+            self.left_available = self.right_available = False
+
+        if self.state in (FOLLOW_LANE, SLOW) and not self.cornering:
             self._consider_avoid(now)
             self._consider_return(lane, now)
             self._consider_request(now)
             if self.state == CHANGE_LANE:
-                return self._changing(lane, obstacles, now)
+                return self._changing(lane, obstacles, now, yaw_rate)
 
         if self.state == FOLLOW_LANE:
             if self.front < config.SLOW_DISTANCE_CM:
@@ -146,7 +153,7 @@ class Planner:
             return self.state, config.SLOW_FRACTION, 0.0
 
         if self.state == CHANGE_LANE:
-            return self._changing(lane, obstacles, now)
+            return self._changing(lane, obstacles, now, yaw_rate)
 
         return self.state, 0.0, 0.0
 
@@ -304,7 +311,18 @@ class Planner:
             sign = -1.0 if direction == "left" else 1.0
             length = config.LANE_CHANGE_LENGTH_CM / max(getattr(config, "MERGE_SHARPNESS", 1.0), 0.1)
             x0 = self._lane.offset if self._lane is not None else 0.0
-            self.path = lanepath.LanePath(self._odom, x0, sign * config.LANE_WIDTH_CM, length)
+            x1 = sign * config.LANE_WIDTH_CM
+            if self._lane is not None:
+                current = self._lane.lane_map.get(self.lane_index)
+                destination = self._lane.lane_map.get(self.lane_index + int(sign))
+                if current and current.observed and destination and destination.observed:
+                    distance = destination.center_cm - current.center_cm
+                    if sign * distance > 0:
+                        x1 = distance
+            # A quintic's maximum slope is 1.875 times its average slope.
+            # Keep the heading shallow even at the highest Merge setting.
+            minimum = 1.875 * abs(x1 - x0) / math.tan(config.LANE_CHANGE_MAX_PATH_HEADING) / lanepath.lane_scale()
+            self.path = lanepath.LanePath(self._odom, x0, x1, max(length, minimum))
         self.left_available = False
         self.right_available = False
 
@@ -317,7 +335,7 @@ class Planner:
         slow = merge ** -getattr(config, "MERGE_SLOWDOWN", 0.0) if merge > 1.0 else 1.0
         return max(config.SLOW_FRACTION, config.LANE_CHANGE_SPEED_FRAC * slow)
 
-    def _changing(self, lane, obstacles, now):
+    def _changing(self, lane, obstacles, now, yaw_rate):
         direction = self.change_direction
         sign = -1.0 if direction == "left" else 1.0
         if now - self._phase_t0 > config.LANE_CHANGE_TIMEOUT_S:
@@ -325,12 +343,17 @@ class Planner:
             return self.state, 0.0, 0.0
 
         if self.phase == "shift":
-            if lane is not None and self._last_offset is not None:
+            if lane is not None:
                 # The measured centre jumps onto the new pair of lines. One
                 # frame is not enough: mid-change the fit sometimes flips for a
                 # single frame (run 2026-11-22 21:04) and relocking on that
                 # left the car between lanes. Need LANE_JUMP_FRAMES in a row.
-                if abs(lane.offset - self._last_offset) > config.LANE_WIDTH_CM * 0.5:
+                if self.path is not None:
+                    destination_seen = lane.lane_confirmed and lane.lane_index == self.lane_index + int(sign)
+                else:
+                    destination_seen = (self._last_offset is not None
+                                        and abs(lane.offset - self._last_offset) > config.LANE_WIDTH_CM * 0.5)
+                if destination_seen:
                     self._jump_frames += 1
                 else:
                     self._jump_frames = 0
@@ -343,10 +366,11 @@ class Planner:
                     self.relock = True
                     self._last_offset = lane.offset
                     if self.path is not None:
-                        # The camera now measures against the new pair: re-plan
-                        # the rest of the curve from here to its centre.
-                        self.path.rebase(self._odom, lane.offset, 0.0)
+                        self.relock_shift = self.path.x1
+                        self.path.recenter()
                     return self.state, self._change_speed(obstacles), self._path_target()
+            else:
+                self._jump_frames = 0
             side = obstacles.left if direction == "left" else obstacles.right
             if side <= config.SIDE_CLEAR_DISTANCE_CM:
                 return self._cancel(lane, obstacles)
@@ -358,9 +382,12 @@ class Planner:
             ramp = min(1.0, (now - self._phase_t0) / max(ramp_s, 1e-3))
             return self.state, self._change_speed(obstacles), sign * config.LANE_WIDTH_CM * ramp
 
-        if (lane is not None
+        if (lane is not None and lane.lane_confirmed
+                and lane.lane_index == self.lane_index + int(sign)
+                and (self.path is None or self._odom >= self.path.s_end)
                 and abs(lane.offset) < config.LANE_CHANGE_DONE_CM
-                and abs(lane.heading) < config.LANE_CHANGE_DONE_HEADING):
+                and abs(lane.heading) < config.LANE_CHANGE_DONE_HEADING
+                and yaw_rate is not None and abs(yaw_rate) < config.LANE_CHANGE_DONE_YAW_RATE):
             if self._settle_since is None:
                 self._settle_since = now
             elif now - self._settle_since >= config.LANE_CHANGE_SETTLE_S:
@@ -378,6 +405,18 @@ class Planner:
         else:
             self._settle_since = None
         return self.state, self._change_speed(obstacles), self._path_target()
+
+    def merge_steering_blend(self):
+        if self.state != CHANGE_LANE:
+            return 0.0
+        if self.path is None:
+            return 1.0 if self.phase == "shift" else 0.0
+        return self.path.steering_blend(self._odom)
+
+    def merge_tracking_lane(self):
+        if self.state == CHANGE_LANE and self.path is not None:
+            return self._path_lane() if self.phase == "settle" else self.lane_index
+        return None
 
     def _path_target(self):
         """The point on the planned curve one lookahead ahead of the car (the

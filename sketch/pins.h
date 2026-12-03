@@ -16,7 +16,8 @@ const int RIGHT_ENC_A = 4;
 const int RIGHT_ENC_B = 3;
 const bool INVERT_RIGHT_ENCODER = true; // match the reversed right motor direction
 
-// All three follow the light sensor. Headlights are both lamps on one pin.
+// Rear 1 is the left indicator, rear 2 is the right indicator.
+// Swap these pins if the rear lamps are wired the other way around.
 const int REAR_LIGHT_1 = 7;
 const int REAR_LIGHT_2 = 8;
 const int HEADLIGHTS = 13;

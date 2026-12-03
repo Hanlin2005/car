@@ -83,6 +83,7 @@ SINGLE_LINE_HEADING_BAND_CM = 5.08  # one boundary seen and the car within this 
                              # phantom 0.4 rad heading from exactly this (run 2026-11-22 21:28).
 LANE_JUMP_CM = 5.08        # offset jumping more than this in one frame is ignored...
 LANE_JUMP_CONFIRM = 4        # ...unless it shows up this many frames in a row
+MERGE_POSE_HEADING_GATE = 0.25  # radians of allowed disagreement with the predicted heading
 LANE_LOST_TIMEOUT_S = 0.5    # camera gone this long -> UI "LANE_LOST" (still may roll on odom)
 ODOM_BLIND_TIMEOUT_S = 1.2   # camera gone this long -> stop (odometry-only limit)
 ODOM_BLIND_DISTANCE_CM = 30 # ... or this far driven without the camera, whichever comes first.
@@ -90,6 +91,15 @@ ODOM_BLIND_DISTANCE_CM = 30 # ... or this far driven without the camera, whichev
                              # 56 cm/s (2026-11-22). 30 cm still bridges the camera gap of a
                              # lane change (a few frames) at any speed the follower can hold.
 DRIVE_START_DELAY_S = 3.0    # lane following waits this long after Run before moving
+# --- Starting from a standstill (launch.py) ---
+LAUNCH_ENABLED = 1           # 1: from rest, both wheels ramp up together until they move. 0: off
+LAUNCH_START_PCT = 25.0      # duty % the ramp starts at
+LAUNCH_RAMP_PCT_PER_S = 30.0 # how fast it climbs
+LAUNCH_MAX_PCT = 75.0        # never ramps above this
+LAUNCH_MOVE_CM = 0.4         # each wheel must travel this far to count as moving
+LAUNCH_BLEND_S = 0.4         # then the steering is eased in over this long
+LAUNCH_GIVE_UP_S = 0.8       # at the top this long with no movement seen: steer anyway
+LAUNCH_STALL_S = 0.6         # both wheels frozen this long while driving: ramp again
 DRIVE_END_LOST_S = 2.5       # no lane this long while following -> the run is over (end of the tape, or picked up)
 DRIVE_RAMP_S = 1.5           # reach cruise speed over this long after GO, so the caster lines up at low speed
 DRIVE_RAMP_START = 0.4       # fraction of cruise speed at the first instant of the ramp
@@ -127,7 +137,9 @@ LANE_CHANGE_RAMP_S = 0.6     # the target slides over to the next lane over this
                              # 4 s / 100 cm of track; 0.6 aims for ~25-30 deg, the most the camera reads cleanly.
 LANE_CHANGE_SPEED_FRAC = 1.0 # lane changes run at this fraction of cruise. Pure pursuit's turn rate scales
                              # with speed, so at half speed the car only crabbed ~3 cm/s and timed out.
-LANE_CHANGE_SETTLE_S = 0.2   # new lane must stay centered at least this long (lane following finishes the centring)
+LANE_CHANGE_SETTLE_S = 0.2   # stay centered and nearly straight for this long
+LANE_CHANGE_MAX_PATH_HEADING = 0.45   # maximum planned heading across the lane, radians
+LANE_CHANGE_DONE_YAW_RATE = 0.15      # rad/s; finish only after rotation settles
 LANE_JUMP_FRAMES = 2         # frames in a row the centre must read as the new pair before 'settle' starts
 LANE_CHANGE_DONE_CM = 5.08 # centered: offset smaller than this
 LANE_CHANGE_DONE_HEADING = 0.20  # and heading smaller than this (radians, ~11 deg)
@@ -277,7 +289,7 @@ AVOID_RETURN_CENTRED_CM = 2.54  # centred: offset smaller than this ...
 AVOID_RETURN_HEADING = 0.10  # ... and heading smaller than this (rad) for the whole dwell
 LANE_CHANGE_PATH = True      # follow a planned S-curve (lanepath.py) instead of sliding the target
                              # over LANE_CHANGE_RAMP_S. The curve is laid along the odometer when the
-                             # change starts and re-planned once when the camera locks the new lane.
+                             # change starts and translated when the camera locks the new lane.
 LANE_CHANGE_LENGTH_CM = 80  # track length of the S-curve at Merge 1.0x (odometer cm). Merge 2.0x
                              # halves it. With the path on, the Merge slider only sets this length.
 PLAN_SHOW = True             # draw the followed path and the lookahead point on the video and top-down view
@@ -296,7 +308,51 @@ MERGE_SLOWDOWN = 0.0         # how much a sharper merge also slows down: speed d
 # measured turn rate matches.
 #   D (right duty - left duty) = TURN_KP * error + integral of TURN_KI * error + TURN_KD * d(error)/dt
 #   error = wanted turn rate - measured turn rate   (+ = turning left, rad/s)
+# --- 90 degree corners (corner.py) ---
+CORNER_TURN = 1              # see a corner ahead, then drive it from memory on the gyro and encoders
+CORNER_ANGLE_DEG = 90.0      # how far to rotate
+CORNER_RADIUS_CM = 18.0      # planned turn radius. Larger = starts the turn EARLIER
+CORNER_CAMERA_TO_AXLE_CM = 8.0   # camera to drive axle, along the car. A GUESS: tape-measure it
+CORNER_DUTY_PCT = 45.0       # duty during the whole corner (never above the page's Duty)
+CORNER_RATE = 0.9            # rad/s wanted while rotating
+CORNER_MIN_RATE = 0.4        # rad/s wanted just before the end
+CORNER_TAPER_GAIN = 2.0      # rad/s wanted per rad still to turn
+CORNER_FF = 80.0             # duty % of wheel difference per rad/s wanted, before feedback
+CORNER_MAX_REVERSE_PCT = 45.0    # the inside wheel may reverse up to this
+CORNER_COAST_S = 0.15        # stop rotating this early (times the current rate): the car keeps turning
+CORNER_HEADING_GAIN = 2.0    # approach / exit: rad/s per rad of remembered heading error
+CORNER_OFFSET_GAIN = 0.03    # approach / exit: rad/s per cm of remembered offset
+# Seeing it. Distances are from the camera on the detector's floor map.
+CORNER_RANGE_CM = 70.0       # ignore tape farther than this
+CORNER_ARM_CM = 45.0         # remember a corner once it is this close
+CORNER_REFINE_MIN_CM = 26.0  # closer sightings than this no longer move the turn point
+CORNER_FIT_CM = 9.0          # length of straight tape used as the reference line
+CORNER_NEAR_GAP_CM = 8.0     # tape must start within this of the nearest visible floor
+CORNER_ONSET_CM = 2.5        # sideways departure that marks the start of the bend
+CORNER_MIN_DEV_CM = 7.0      # the tape must depart at least this far ...
+CORNER_MIN_ANGLE_DEG = 33.0  # ... and run off at least this steeply
+CORNER_MIN_PIXELS = 60       # smallest piece of tape considered
+CORNER_CONFIRM_FRAMES = 4    # sightings that must agree ...
+CORNER_MISS_FRAMES = 3       # ... with no longer gap than this between them
+CORNER_MATCH_CM = 9.0        # how far a sighting may differ from the expected distance
+# Giving up (the car stops and stays stopped).
+CORNER_APPROACH_TIMEOUT_S = 5.0
+CORNER_TURN_TIMEOUT_S = 6.0
+CORNER_GYRO_TIMEOUT_S = 0.3
+CORNER_EXIT_MAX_CM = 45.0    # this far after the turn with no lane
+CORNER_EXIT_FRAMES = 4       # good frames in a row that hand back to the camera
+CORNER_EXIT_HEADING = 0.35   # rad: a camera heading farther than this from memory is ignored
+CORNER_EXIT_OFFSET_CM = 8.0  # ... and the car must be this near the new lane's center to hand back
+CORNER_COOLDOWN_CM = 30.0    # no new corner until this far past the last one
+CORNER_ASSUMED_SPEED_CMPS = 20.0   # used only if the encoders read nothing (Dec 2 runs: about 20)
+CORNER_ENCODER_TIMEOUT_S = 0.4     # encoders frozen this long while driving -> use the assumed speed
+CAMERA_LIGHT_THRESHOLD = 45  # average camera luminance (0–255) that turns on the lamps
 BASE_DUTY_PCT = 60.0         # duty % both wheels share in lane following (page slider). 0 = observe: wheels off
+BEND_LOOKAHEAD_CM = 65.0     # only use visible tape samples within this distance
+BEND_SLOW_RADIUS_CM = 85.0   # start reducing duty at this radius
+BEND_TIGHT_RADIUS_CM = 30.0  # give the full reduction at or below this radius
+BEND_MIN_FRACTION = 0.60    # fraction of the requested duty on a tight bend
+BEND_RELEASE_PER_S = 0.6    # restore duty gradually as the bend clears
 SLOW_FRACTION = 0.5          # an obstacle ahead: this fraction of BASE_DUTY_PCT
 NOMINAL_SPEED_CMPS = 30.0    # NOT tied to the duty. It only turns the path's curvature into a wanted turn rate
                              # (rate = nominal speed * curvature) and paces the lane-change path in TIME.

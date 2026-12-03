@@ -6,9 +6,9 @@ leaving to the next one, laid down along the wheel odometer when the change
 starts. The planner hands the controller the point on that curve one
 lookahead ahead, so pure pursuit tracks a real curve instead of a step.
 The curve's shape is fixed when it is planned; the car's position on it
-comes from the fused pose every frame. It is re-planned once, when the
-camera locks onto the new pair of lines ("relock"), from wherever the car
-is then to the measured new centre.
+comes from the fused pose every frame. When the camera locks onto the new
+pair of lines ("relock"), the same curve is expressed relative to the new
+lane center.
 
 Units: s (along the track) is odometer cm. x (across) is the
 real cm (one lane is LANE_WIDTH_CM).
@@ -58,14 +58,15 @@ class LanePath:
         """Lateral target at odometer position s."""
         return self.x0 + (self.x1 - self.x0) * self._blend((s - self.s0) / self.length)
 
-    def rebase(self, s, x_now, x_end=0.0, min_remaining=25.0):
-        """Re-plan from the car's position now to x_end, keeping the end
-        point along the track (or at least min_remaining ahead)."""
-        remaining = max(min_remaining, self.s_end - s)
-        self.s0 = float(s)
-        self.x0 = float(x_now)
-        self.x1 = float(x_end)
-        self.length = remaining
+    def recenter(self):
+        """Translate the curve to the destination lane's coordinate frame."""
+        self.x0 -= self.x1
+        self.x1 = 0.0
+
+    def steering_blend(self, s):
+        """Fade extra merge steering in and out without a step at relock."""
+        progress = min(1.0, max(0.0, (s - self.s0) / self.length))
+        return math.sin(math.pi * progress) ** 2
 
 
 def vehicle_points(path, s_car, x_car, heading, lookahead, rng=None, step=5.0):

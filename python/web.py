@@ -19,6 +19,7 @@ import lanepath
 import modes
 import rowcal
 import vision
+from tuning import TUNE_GROUPS, TUNE_SPEC, save as save_tuning
 
 _command = {"left": 0.0, "right": 0.0, "blocked": False}
 
@@ -41,7 +42,14 @@ _PAGE = r"""<!DOCTYPE html>
                        color: #c8c2b2; text-shadow: 0 0 3px #000; pointer-events: none; }
   /* Run and Stop sit beside the two views, so the page never has to be scrolled to start the car. */
   .runcol { display: flex; flex-direction: column; gap: 8px; position: sticky; top: 8px;
+            grid-column: 3; grid-row: 1 / span 2;
             max-height: calc(100vh - 16px); overflow-y: auto; }
+  .scene { grid-column: 1 / span 2; min-width: 0; }
+  .scene-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .scene canvas { display: block; box-sizing: border-box; width: 100%; height: min(33vh, 320px);
+                  object-fit: contain; border: 1px solid #35414b;
+                  border-radius: 10px; background: #10171e; }
+  #scene-status:empty { display: none; }
   .runcol > * { flex-shrink: 0; }
   .opt { padding: 8px 10px 10px; background: #181b12; border: 1px solid #3a3d2e; border-radius: 8px; }
   .opt h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: #c8c2b2; }
@@ -59,7 +67,9 @@ _PAGE = r"""<!DOCTYPE html>
   #livebox .bad { color: #e07a4a; }
   @media (max-width: 760px) {
     .views { grid-template-columns: 1fr; }
-    .runcol { order: -1; position: static; }
+    .scene canvas { height: min(24vh, 200px); }
+    .scene { grid-column: auto; }
+    .runcol { order: -1; position: static; grid-column: auto; grid-row: auto; }
   }
   .info { margin-top: 4px; }
   select { font: inherit; font-size: 15px; color: #ece7da; background: #26291e; border: 1px solid #5e654c;
@@ -70,6 +80,7 @@ _PAGE = r"""<!DOCTYPE html>
   .modepick { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #9a947f; }
   .modepick select { width: 100%; box-sizing: border-box; }
   .runcol #help { margin: 0; min-height: 0; font-size: 12px; color: #9a947f; }
+  .runcol #help:empty { display: none; }
   .runcol #detail { margin: 0; min-height: 0; }
   /* The old "Selected: ..." line only shows when something is wrong (connection lost, run error). */
   #state:not(.bad) { display: none; }
@@ -202,7 +213,7 @@ _PAGE = r"""<!DOCTYPE html>
       <div id="lanes" class="hidden">
         <p class="note">Merge with the Left / Right buttons on the video. A greyed button means that lane is not in view, not clear, or the car is already at that edge. Each change prints its time, heading, overshoot and a verdict below.</p>
       </div>
-      <p class="note">Turn-rate tuning. Live: changes apply at once and last until the app restarts (put the numbers you keep in python/config.py).</p>
+      <p class="note">Settings, by group. Click a group to open it. Changes apply immediately and are saved on the Arduino.</p>
       <div id="tune"></div>
     </div>
 
@@ -226,7 +237,7 @@ _PAGE = r"""<!DOCTYPE html>
         <input id="merge" type="range" min="0.5" max="3.0" step="0.1" value="1.0">
         <span id="merge-label">1.0×</span>
       </label>
-      <p class="note">How sharply the car changes lanes (buttons and obstacle avoidance). 1.0 crosses in 80 cm of track at cruise speed. Higher is sharper: the crossing gets shorter and the car slows for it (2.0 = 40 cm at half speed). Below 1.0 is a long gentle drift.</p>
+      <p class="note">Sets the requested crossing distance for buttons and obstacle avoidance. At 1.0× it requests 80 cm. The planner extends shorter requests when needed to limit the crossing angle.</p>
     </div>
 
     <div class="opt" data-modes="drive">
@@ -307,9 +318,13 @@ _PAGE = r"""<!DOCTYPE html>
       <h3>Lights</h3>
       <label class="check">
         <input id="all-lights" type="checkbox" disabled>
-        Force all lights on (always on)
+        Force lights on
       </label>
       <p id="all-lights-error" class="bad" role="status" hidden></p>
+      <label class="speed">Camera darkness threshold
+        <input id="camera-light-threshold" type="number" min="0" max="255" step="1" disabled>
+      </label>
+      <p id="camera-light-status" class="note" role="status"></p>
       <p id="sensors"></p>
     </div>
 
@@ -351,6 +366,15 @@ _PAGE = r"""<!DOCTYPE html>
       <p class="hint">Lit pixels are what counts as orange. Boxes are blobs that passed the shape checks. Adjust OBSTACLE_HSV_RANGES in config.py until the obstacle is lit and the red tape is not.</p>
     </details>
   </div>
+  <section class="scene" aria-label="Live track views">
+    <div class="scene-panes">
+      <canvas id="scene-top" width="500" height="340" role="img"
+              aria-label="Top-down view of detected tape, objects, and planned path"></canvas>
+      <canvas id="scene-perspective" width="500" height="340" role="img"
+              aria-label="Perspective view of detected tape, objects, and planned path"></canvas>
+    </div>
+    <p class="note" id="scene-status">Waiting for camera…</p>
+  </section>
   </div>
 
   <div class="info">
@@ -376,6 +400,157 @@ _PAGE = r"""<!DOCTYPE html>
   <p class="hint">Space bar or Esc = Stop. Closing this page stops a self-driving mode within a few seconds.</p>
 </main>
 <script>
+const sceneTop = document.getElementById("scene-top").getContext("2d");
+const scenePerspective = document.getElementById("scene-perspective").getContext("2d");
+const sceneStatus = document.getElementById("scene-status");
+let sceneFrom = null;
+let sceneTarget = null;
+let sceneStarted = 0;
+let sceneAnimation = 0;
+
+function sceneAt(now) {
+  if (!sceneFrom || !sceneTarget) return sceneTarget;
+  const fraction = Math.min(1, Math.max(0, (now - sceneStarted) / 100));
+  function move(point, old) {
+    if (!old || Math.hypot(point[0] - old[0], point[1] - old[1]) > 18) return point;
+    return point.map((value, i) => old[i] + (value - old[i]) * fraction);
+  }
+  const plan = sceneTarget.plan;
+  const oldPlan = sceneFrom.plan;
+  const samePath = plan && oldPlan && plan.merge === oldPlan.merge
+    && plan.points.length === oldPlan.points.length;
+  return {
+    ...sceneTarget,
+    lines: sceneTarget.lines.map((line, i) => {
+      const old = sceneFrom.lines.length === sceneTarget.lines.length ? sceneFrom.lines[i] : null;
+      return old?.color === line.color && old.points.length === line.points.length
+        ? {...line, points: line.points.map((point, j) => move(point, old.points[j]))} : line;
+    }),
+    lanes: (sceneTarget.lanes ?? []).map(lane => {
+      const old = sceneFrom.lanes?.find(item => item.index === lane.index && item.observed === lane.observed);
+      return {...lane, points: lane.points.map((point, i) => move(point, old?.points[i]))};
+    }),
+    objects: sceneTarget.objects.map((point, i) =>
+      move(point, sceneFrom.objects.length === sceneTarget.objects.length ? sceneFrom.objects[i] : null)),
+    plan: samePath ? {
+      ...plan,
+      points: plan.points.map((point, i) => move(point, oldPlan.points[i])),
+      look: plan.look && move(plan.look, oldPlan.look)
+    } : plan
+  };
+}
+
+function drawScene(ctx, scene, perspective) {
+  const {width, height} = ctx.canvas;
+  const range = scene?.range ?? 120;
+  const [carWidth, carLength] = scene?.car ?? [10, 18];
+  const scale = (height - 40) / (range + carLength);
+  function project([x, z, up = 0]) {
+    if (!perspective) return [width / 2 + x * scale, 20 + (range - z) * scale];
+    const depth = 1 + (z + carLength) / 52;
+    return [width / 2 + x * 4.8 / depth, 26 + (height - 48 - up * 6) / depth];
+  }
+  function path(points, color, lineWidth = 2, fill = false) {
+    ctx.beginPath();
+    points.forEach((point, i) => {
+      const [x, y] = project(point);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    if (fill) {
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lineWidth;
+      ctx.stroke();
+    }
+  }
+  function box(x, z, w, length, rise, color, side, front) {
+    const x0 = x - w / 2, x1 = x + w / 2, z0 = z - length / 2, z1 = z + length / 2;
+    if (perspective) {
+      path([[x0, z0], [x1, z0], [x1, z0, rise], [x0, z0, rise]], front, 0, true);
+      const edge = x >= 0 ? x0 : x1;
+      path([[edge, z0], [edge, z1], [edge, z1, rise], [edge, z0, rise]], side, 0, true);
+    }
+    path([[x0, z0, rise], [x1, z0, rise], [x1, z1, rise], [x0, z1, rise]], color, 0, true);
+  }
+  ctx.fillStyle = "#10171e";
+  ctx.fillRect(0, 0, width, height);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (let z = 0; z <= range; z += 15) path([[-52, z], [52, z]], "#20313e", 1);
+  for (let x = -50; x <= 50; x += 10) path([[x, -carLength], [x, range]], "#20313e", 1);
+  for (const lane of scene?.lanes ?? []) {
+    ctx.setLineDash(lane.observed ? [2, 5] : [7, 6]);
+    path(lane.points, lane.observed ? "#9ad2b2" : "#526775", 2);
+    ctx.setLineDash([]);
+  }
+  for (const line of scene?.lines ?? []) {
+    const color = line.color === "red" ? "#ff6c69" : "#eaca6e";
+    const [near, next] = line.points;
+    const depth = next[1] - near[1];
+    if (depth > 0.01) {
+      const slope = (next[0] - near[0]) / depth;
+      ctx.setLineDash([4, 5]);
+      path([[near[0] - slope * (near[1] + carLength), -carLength], near], color, 2);
+      ctx.setLineDash([]);
+    }
+    path(line.points, color, 3);
+  }
+  if (scene?.plan) {
+    const {points, look, merge} = scene.plan;
+    const color = merge ? "#d39cff" : "#55e0f3";
+    if (points.length >= 2) {
+      path(points, "#10171e", 6);
+      path(points, color, 3);
+    }
+    if (look) {
+      const [x, y] = project(look);
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, 2 * Math.PI);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+  }
+  for (const [x, z] of [...(scene?.objects ?? [])].sort((a, b) => b[1] - a[1])) {
+    box(x, z, 6, 6, 6, "#ffae67", "#c76d34", "#9d4927");
+  }
+  box(0, -carLength / 2, carWidth, carLength, 4, "#9be5dd", "#367d83", "#448f95");
+  path([[-2.4, -5, 4.1], [0, -1, 4.1], [2.4, -5, 4.1]], "#153d47", 2);
+}
+
+async function refreshScene() {
+  try {
+    const response = await fetch("/scene", {cache: "no-store"});
+    const scene = await response.json();
+    if (scene?.t === sceneTarget?.t && scene?.plan?.t === sceneTarget?.plan?.t
+        && sceneTarget !== null) return;
+    const now = performance.now();
+    sceneFrom = sceneAt(now);
+    sceneTarget = scene;
+    sceneStarted = now;
+    sceneStatus.textContent = scene ? "" : "Waiting for camera…";
+    cancelAnimationFrame(sceneAnimation);
+    function animate(time) {
+      const current = sceneAt(time);
+      drawScene(sceneTop, current, false);
+      drawScene(scenePerspective, current, true);
+      if (time - sceneStarted < 100) sceneAnimation = requestAnimationFrame(animate);
+    }
+    sceneAnimation = requestAnimationFrame(animate);
+  } catch (error) {
+    sceneFrom = sceneTarget = null;
+    cancelAnimationFrame(sceneAnimation);
+    drawScene(sceneTop, null, false);
+    drawScene(scenePerspective, null, true);
+    sceneStatus.textContent = "Live track view disconnected.";
+  } finally {
+    setTimeout(refreshScene, document.hidden ? 1000 : 125);
+  }
+}
+
 const held = new Set();
 let manual = false;
 let breakSpinning = false;
@@ -404,6 +579,10 @@ const mergeLabel = document.getElementById("merge-label");
 const visionGainLabel = document.getElementById("vision-gain-label");
 const allLights = document.getElementById("all-lights");
 const allLightsError = document.getElementById("all-lights-error");
+const cameraLightThreshold = document.getElementById("camera-light-threshold");
+const cameraLightStatus = document.getElementById("camera-light-status");
+let savingCameraLightThreshold = false;
+let cameraLightError = "";
 let savingAllLights = false;
 const link = document.getElementById("link");
 const novideo = document.getElementById("novideo");
@@ -628,7 +807,17 @@ const tuneInputs = {};
 function showTune(items) {
   if (!items) return;
   if (!tuneBox.children.length) {
+    let group = null;
+    let section = null;
     for (const it of items) {
+      if (it.group !== group) {
+        group = it.group;
+        section = document.createElement("details");
+        const title = document.createElement("summary");
+        title.textContent = group;
+        section.appendChild(title);
+        tuneBox.appendChild(section);
+      }
       const row = document.createElement("div");
       row.className = "tunerow";
       const name = document.createElement("span");
@@ -642,7 +831,7 @@ function showTune(items) {
         post("/tune", {key: it.key, value: Number(input.value)}).catch(() => {});
       });
       row.append(name, input);
-      tuneBox.appendChild(row);
+      section.appendChild(row);
       tuneInputs[it.key] = input;
     }
     return;
@@ -947,6 +1136,21 @@ function changeLane(direction) {
 laneLeft.addEventListener("click", () => changeLane("left"));
 laneRight.addEventListener("click", () => changeLane("right"));
 
+cameraLightThreshold.addEventListener("change", async () => {
+  const threshold = cameraLightThreshold.valueAsNumber;
+  if (!cameraLightThreshold.validity.valid || !Number.isInteger(threshold)) return;
+  savingCameraLightThreshold = true;
+  cameraLightError = "";
+  try {
+    const data = await post("/camera-light-threshold", {threshold});
+    if (data.camera_light_threshold !== threshold) throw new Error("Threshold save failed");
+  } catch (err) {
+    cameraLightError = "Could not save the threshold. ";
+  } finally {
+    savingCameraLightThreshold = false;
+  }
+});
+
 allLights.addEventListener("change", async () => {
   const enabled = allLights.checked;
   savingAllLights = true;
@@ -1019,7 +1223,7 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   const dir = keys[event.key];
-  if (!dir || event.repeat || !manual) return;
+  if (!dir || event.repeat || !manual || event.target === cameraLightThreshold) return;
   event.preventDefault();
   held.add(dir);
   mark();
@@ -1052,6 +1256,15 @@ async function refresh() {
     if (!savingAllLights && typeof data.all_lights === "boolean") {
       allLights.checked = data.all_lights;
       allLights.disabled = false;
+    }
+    if (typeof data.camera_light_threshold === "number") {
+      cameraLightThreshold.disabled = false;
+      if (!savingCameraLightThreshold && document.activeElement !== cameraLightThreshold) {
+        cameraLightThreshold.value = data.camera_light_threshold;
+      }
+      const reading = data.camera_brightness === null ? "Camera unavailable. Using the light sensor."
+        : "Camera brightness " + Math.round(data.camera_brightness) + " / 255.";
+      cameraLightStatus.textContent = cameraLightError + reading + " Set 0 to disable camera triggering.";
     }
     if (typeof data.speed_control === "boolean" && data.speed_control !== speedControl.checked) {
       post("/speed-control", {enabled: speedControl.checked}).catch(() => {});
@@ -1227,6 +1440,7 @@ function renderPoints() {
   renderPoints(); layoutRowcal();
 })();
 setInterval(refresh, 400);
+refreshScene();
 refresh();
 </script>
 </body>
@@ -1300,28 +1514,12 @@ def _apply(left, right):
     return {"left": left, "right": right, "blocked": blocked}
 
 
-# Settings the page can change while the app runs (in memory only; config.py has the defaults).
-# (config name, label, min, max, step)
-TUNE_SPEC = [
-    ("CHANGE_GAIN", "Lane change: turn-rate gain", 0.0, 15.0, 0.5),
-    ("CHANGE_MAX_OMEGA", "Lane change: max turn rate (rad/s)", 0.2, 1.5, 0.05),
-    ("LANE_CHANGE_DONE_HEADING", "Lane change done: heading under (rad)", 0.05, 0.5, 0.01),
-    ("LANE_CHANGE_DONE_CM", "Lane change done: offset under (cm)", 1.0, 10.0, 0.5),
-    ("MAX_OMEGA", "Lane following: max turn rate (rad/s)", 0.2, 1.5, 0.05),
-    ("TURN_KP", "Turn PID Kp (duty % per rad/s)", 0.0, 200.0, 5.0),
-    ("TURN_KI", "Turn PID Ki (duty % per rad)", 0.0, 200.0, 5.0),
-    ("TURN_KD", "Turn PID Kd", 0.0, 50.0, 1.0),
-    ("TURN_I_MAX", "Turn PID integral cap (duty %)", 0.0, 100.0, 5.0),
-    ("NOMINAL_SPEED_CMPS", "Nominal speed for curvature (cm/s)", 5.0, 60.0, 1.0),
-]
-
-
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         path = self.path.split("?", 1)[0]
         if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/obstacles.mjpg", "/raw.jpg", "/mode", "/run",
                     "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/base-duty", "/tune", "/merge", "/merge-test",
-                    "/all-lights", "/lane-change"):
+                    "/all-lights", "/lane-change", "/scene"):
             return
         super().log_message(fmt, *args)
 
@@ -1352,6 +1550,16 @@ class _Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     since = 0
                 self._json(200, self._status(since))
+            elif url.path == "/scene":
+                scene = vision.latest_scene()
+                if scene is not None:
+                    plan = lanepath.current()
+                    path = None
+                    if plan is not None and plan["state"] in ("FOLLOW_LANE", "SLOW", "CHANGE_LANE"):
+                        path = {"t": plan["t"], "points": plan["pts"], "look": plan["look"],
+                                "merge": plan["state"] == "CHANGE_LANE"}
+                    scene = {**scene, "plan": path}
+                self._json(200, scene)
             elif url.path == "/stream.mjpg":
                 self._stream(vision.latest_stream)
             elif url.path == "/calibration":
@@ -1432,6 +1640,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._tune()
             elif path == "/all-lights":
                 self._all_lights()
+            elif path == "/camera-light-threshold":
+                self._camera_light_threshold()
             elif path == "/rowpoints":
                 self._json(200, {"points": rowcal.save(self._body().get("points"))})
             elif path == "/lane-change":
@@ -1440,6 +1650,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(404, "Not found\n", "text/plain; charset=utf-8")
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except OSError as exc:
+            print(f"Could not save dashboard settings: {exc}")
+            self._json(500, {"error": "Could not save dashboard settings"})
 
     def _drive(self):
         if not modes.manual_active():
@@ -1514,8 +1727,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             self._json(400, {"error": str(exc)})
             return
-        config.VISION_CONTROL = enabled
-        config.VISION_GAIN = max(0.0, min(1.5, gain))
+        save_tuning(VISION_CONTROL=enabled, VISION_GAIN=max(0.0, min(1.5, gain)))
         self._json(200, {"vision": config.VISION_CONTROL, "vision_gain": config.VISION_GAIN})
 
     def _merge(self):
@@ -1526,7 +1738,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             self._json(400, {"error": str(exc)})
             return
-        config.MERGE_SHARPNESS = max(0.5, min(3.0, value))
+        save_tuning(MERGE_SHARPNESS=max(0.5, min(3.0, value)))
         self._json(200, {"merge_sharpness": config.MERGE_SHARPNESS})
 
     def _speed(self):
@@ -1538,8 +1750,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
             return
         speed = max(0.0, min(config.WEB_MAX_SPEED, speed))
-        config.CRUISE_SPEED = speed
-        config.SLOW_SPEED = speed / 2.0
+        save_tuning(CRUISE_SPEED=speed)
         self._json(200, {"speed": config.CRUISE_SPEED})
 
     def _imu_status(self):
@@ -1575,7 +1786,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
             return
         lo, hi = spec[key]
-        setattr(config, key, max(lo, min(hi, value)))
+        save_tuning(**{key: max(lo, min(hi, value))})
         self._json(200, {"key": key, "value": getattr(config, key)})
 
     def _base_duty(self):
@@ -1586,8 +1797,19 @@ class _Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
             self._json(400, {"error": str(exc)})
             return
-        config.BASE_DUTY_PCT = max(0.0, min(100.0, duty))
+        save_tuning(BASE_DUTY_PCT=max(0.0, min(100.0, duty)))
         self._json(200, {"base_duty": config.BASE_DUTY_PCT})
+
+    def _camera_light_threshold(self):
+        try:
+            threshold = self._body().get("threshold")
+            if type(threshold) is not int or not 0 <= threshold <= 255:
+                raise ValueError("threshold must be an integer from 0 to 255")
+        except (ValueError, UnicodeDecodeError) as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        save_tuning(CAMERA_LIGHT_THRESHOLD=threshold)
+        self._json(200, {"camera_light_threshold": config.CAMERA_LIGHT_THRESHOLD})
 
     def _all_lights(self):
         try:
@@ -1642,6 +1864,8 @@ class _Handler(BaseHTTPRequestHandler):
             "tof_cm": hardware.sensors["tof_cm"],
             "lux": hardware.sensors["lux"],
             "lights_on": bool(hardware.sensors["lights_on"]),
+            "camera_brightness": vision.camera_brightness(),
+            "camera_light_threshold": config.CAMERA_LIGHT_THRESHOLD,
             "all_lights": hardware.all_lights_enabled(),
             "speed_control": car_link.speed_control_enabled(),
             "straight_hold": car_link.straight_hold_enabled(),
@@ -1649,9 +1873,9 @@ class _Handler(BaseHTTPRequestHandler):
             "vision_gain": float(config.VISION_GAIN),
             "speed": float(config.CRUISE_SPEED),
             "base_duty": float(config.BASE_DUTY_PCT),
-            "tune": [{"key": name, "label": label, "min": lo, "max": hi, "step": step,
+            "tune": [{"group": group, "key": name, "label": label, "min": lo, "max": hi, "step": step,
                       "value": float(getattr(config, name))}
-                     for name, label, lo, hi, step in TUNE_SPEC],
+                     for group, items in TUNE_GROUPS for name, label, lo, hi, step in items],
             "imu": self._imu_status(),
             "wheels": self._wheels_status(),
             "turn": dict(modes.turn_info),

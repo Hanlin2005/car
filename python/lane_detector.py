@@ -16,10 +16,18 @@ off-center (lane change), it re-locks onto the pair nearest the image center.
 
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import birdseye
 import config
+import corner
+
+
+@dataclass
+class LaneGeometry:
+    center_cm: float  # signed perpendicular distance, positive to the right
+    angle: float      # lane direction relative to the camera, positive to the right
+    observed: bool    # both boundaries were assigned to this lane
 
 
 @dataclass
@@ -35,6 +43,10 @@ class LaneInfo:
                               # boundaries seen), not carried over
     lane_pos: float = None    # car's sideways position in lane widths from
                               # the left red line (0..3), from the floor fit
+    bend_curvature: float = 0.0  # peak visible tape curvature, in 1/cm
+    lane_map: dict = field(default_factory=dict)
+    tape_observations: tuple = ()  # (color, signed distance in cm, lane angle) for each robust fit
+    corner: object = None     # corner.CornerSight for a corner coming up, or None
 
 
 @dataclass
@@ -44,6 +56,7 @@ class _Line:
     intercept: float
     y_top: int
     y_bottom: int
+    points: tuple = ()       # original (row, column) tape samples, near to far
 
     def x_at(self, y):
         return self.slope * y + self.intercept
@@ -163,8 +176,10 @@ class LaneDetector:
         floor = self._floor_lines(reds, yellows, w, h, roi_top)
         located = self._locate(floor) if floor else None
         pos = None
+        lane_map = {}
         if located is not None:
             left, right, lane_kind, pos, confirmed, slots = located
+            lane_map = self._map_lanes(floor, slots, pos)
             straight = all(abs(phi) < 0.2 for _l, _c, _u, phi in floor)
             self._floor_misses = 0
         else:
@@ -279,12 +294,52 @@ class LaneDetector:
                         neighbor_right=neighbor_right,
                         lane_index=lane_kind,
                         lane_confirmed=confirmed,
-                        lane_pos=pos)
+                        lane_pos=pos,
+                        bend_curvature=self._bend_curvature(left, right, w, h),
+                        lane_map=lane_map,
+                        corner=self._corner(red_mask, yellow_mask, roi_top, w, h),
+                        tape_observations=tuple((color, u * config.LANE_WIDTH_CM, phi)
+                                                for line, color, u, phi in floor or ()
+                                                if len(line.points) >= 3))
         self.debug.update({"center_bot": cx_bot, "center_look": cx_look,
                            "y_look": roi_top, "x_vp": x_vp, "info": info})
         return info
 
     # ---- Floor-based lane localization --------------------------------
+
+    def _corner(self, red_mask, yellow_mask, roi_top, w, h):
+        # Only with a learned camera pose: guessed geometry gives guessed corners.
+        if not config.CORNER_TURN or self._horizon is None or self._lane_px is None:
+            return None
+        pose = birdseye.camera_pose(w, h, self._horizon, self._lane_px)
+        if pose is None:
+            return None
+        mask = self._cv2.bitwise_or(red_mask, yellow_mask)
+        return corner.find(self._cv2, self._np, mask, roi_top, w, h, pose)
+
+    def _bend_curvature(self, left, right, w, h):
+        """Estimate curvature from tape samples before the straight-line fit."""
+        horizon = self._horizon if self._horizon is not None else config.LANE_HORIZON_FRAC * h
+        lane_px = self._lane_px or config.LANE_DEFAULT_WIDTH_FRAC * w
+        pose = birdseye.camera_pose(w, h, horizon, lane_px)
+        if pose is None:
+            return 0.0
+        peak = 0.0
+        for line in (left, right):
+            if line is None or len(line.points) < 4:
+                continue
+            points = [p for y, x in line.points
+                      if (p := self._to_floor(x, y, w, h, pose)) is not None
+                      and 0 < p[1] <= config.BEND_LOOKAHEAD_CM]
+            if len(points) < 4 or points[-1][1] - points[0][1] < 15.0:
+                continue
+            xs, zs = self._np.asarray(points).T
+            zs = zs - zs[0]
+            a, b, _ = self._np.polyfit(zs, xs, 2)
+            near_slope, far_slope = b, 2 * a * zs[-1] + b
+            min_slope = 0.0 if near_slope * far_slope <= 0 else min(abs(near_slope), abs(far_slope))
+            peak = max(peak, abs(2 * a) / (1 + min_slope**2)**1.5)
+        return peak
 
     def _floor_lines(self, reds, yellows, w, h, roi_top):
         """Each fitted line as (line, color, u, phi) on the floor.
@@ -338,6 +393,26 @@ class LaneDetector:
         return a * k, (c - b * s) * k
 
     _SLOTS = {"red": (0, 3), "yellow": (1, 2)}   # tape index from the left red
+
+    @staticmethod
+    def _map_lanes(floor, slots, position):
+        if len(slots) < 2:
+            return {}
+        geometry = {id(line): (u, phi) for line, _color, u, phi in floor}
+        tape = {slot: geometry[id(line)] for slot, line in slots.items()}
+        heading = sum(phi for _u, phi in tape.values()) / len(tape)
+        lanes = {}
+        for index in range(config.LANE_COUNT):
+            left, right = tape.get(index), tape.get(index + 1)
+            if (left is not None and right is not None
+                    and abs(right[0] - left[0] - 1.0) <= config.LANE_LOCATE_TOL
+                    and abs(right[1] - left[1]) <= config.LANE_MAX_HEADING):
+                lanes[index] = LaneGeometry((left[0] + right[0]) * config.LANE_WIDTH_CM / 2,
+                                            (left[1] + right[1]) / 2, True)
+            else:
+                lanes[index] = LaneGeometry((index + 0.5 - position) * config.LANE_WIDTH_CM,
+                                            heading, False)
+        return lanes
 
     def _locate(self, floor):
         """Fit the floor lines to RED|YEL|YEL|RED.
@@ -526,7 +601,7 @@ class LaneDetector:
             ys = [p[0] for p in track]
             xs = [p[1] for p in track]
             slope, intercept = np.polyfit(ys, xs, 1)
-            lines.append(_Line(float(slope), float(intercept), int(min(ys)), int(max(ys))))
+            lines.append(_Line(float(slope), float(intercept), int(min(ys)), int(max(ys)), tuple(track)))
         return lines
 
     def _cluster_medians(self, cols, y, gap, width=None):

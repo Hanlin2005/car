@@ -11,10 +11,12 @@ import time
 import config
 import hardware
 import modes
+import tuning
+import vision
 
 
 def _app_loop():
-    hardware.pump()
+    hardware.pump(vision.camera_brightness())
     time.sleep(0.05)
 
 
@@ -22,6 +24,7 @@ def main():
     from arduino.app_utils import App
 
     modes.install_log()
+    tuning.load()
     hardware.start()
     import web
     if config.MODE == "web":

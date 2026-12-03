@@ -20,6 +20,10 @@ const float STOP_DISTANCE_CM = 15;         // VL53L1X and lidar emergency stop d
 const float LIGHT_ON_LUX = 20;             // lamps on when darker than this
 const float LIGHT_OFF_LUX = 60;            // lamps off when brighter than this
 const unsigned long LIGHT_PERIOD_MS = 200; // BH1750 is read about 5 times a second
+const unsigned long INDICATOR_HALF_PERIOD_MS = 350;
+const unsigned long CAMERA_LIGHT_TIMEOUT_MS = 1000;
+const unsigned long CAMERA_LIGHT_BRIGHT_DWELL_MS = 2000;
+const float CAMERA_LIGHT_HYSTERESIS = 15;
 const unsigned long CMD_TIMEOUT_MS = 300;  // stop if Python goes quiet
 const unsigned long WEB_TIMEOUT_MS = 750;  // manual driving, the page sends slower
 const unsigned long CONTROL_PERIOD_MS = 20;    // 50 Hz speed control
@@ -60,6 +64,13 @@ float lux = -1;                            // BH1750, -1 if there is no reading
 bool lightsOn = false;
 bool forceLightsOn = false;
 bool automaticLightsOn = false;
+float cameraBrightness = -1;
+float cameraLightThreshold = 45;
+unsigned long lastCameraLightMs = 0;
+unsigned long cameraBrightSince = 0;
+bool cameraLightsOn = false;
+int indicatorDirection = 0;  // negative = left, positive = right
+unsigned long indicatorStart = 0;
 bool tofOk = false;
 bool lightOk = false;
 VL53L1X tof;
@@ -366,12 +377,44 @@ float readTofFront() {
 void updateLights() {
   float reading = lightOk ? lightMeter.readLightLevel() : -1;
   lux = reading >= 0 ? reading : -1;
-  // Light test drives the pins itself. Keep reading lux for the log.
-  if (runMode == "light_test") return;
   if (lux < 0 || lux > LIGHT_OFF_LUX) automaticLightsOn = false;
   else if (lux < LIGHT_ON_LUX) automaticLightsOn = true;
-  bool on = forceLightsOn || automaticLightsOn;
-  if (lightsOn != on) writeLights(on);
+}
+
+void updateLampOutputs(unsigned long now, int direction) {
+  const bool cameraFresh = cameraBrightness >= 0 && now - lastCameraLightMs <= CAMERA_LIGHT_TIMEOUT_MS;
+  if (!cameraFresh || cameraLightThreshold <= 0) {
+    cameraLightsOn = false;
+    cameraBrightSince = 0;
+  } else if (cameraBrightness < cameraLightThreshold) {
+    cameraLightsOn = true;
+    cameraBrightSince = 0;
+  } else if (cameraBrightness >= min(255.0f, cameraLightThreshold + CAMERA_LIGHT_HYSTERESIS)) {
+    if (cameraBrightSince == 0) cameraBrightSince = now;
+    if (now - cameraBrightSince >= CAMERA_LIGHT_BRIGHT_DWELL_MS) cameraLightsOn = false;
+  } else {
+    cameraBrightSince = 0;
+  }
+
+  if (direction != indicatorDirection) {
+    indicatorDirection = direction;
+    indicatorStart = now;
+  }
+  if (runMode == "light_test" && !forceLightsOn) return;
+  const bool steady = forceLightsOn || (cameraFresh ? cameraLightsOn : automaticLightsOn);
+  const bool flash = ((now - indicatorStart) / INDICATOR_HALF_PERIOD_MS) % 2 == 0;
+  const bool rearLeft = indicatorDirection < 0 ? flash : steady;
+  const bool rearRight = indicatorDirection > 0 ? flash : steady;
+  digitalWrite(REAR_LIGHT_1, rearLeft ? HIGH : LOW);
+  digitalWrite(REAR_LIGHT_2, rearRight ? HIGH : LOW);
+  digitalWrite(HEADLIGHTS, steady ? HIGH : LOW);
+  lightsOn = rearLeft || rearRight || steady;
+}
+
+int turnIndicator(float left, float right, float deadband) {
+  if (runMode != "drive" && runMode != "web" && runMode != "heading_align") return 0;
+  const float difference = right - left;
+  return difference > deadband ? -1 : difference < -deadband ? 1 : 0;
 }
 
 // ========== Bridge handlers (Python -> MCU) ==========
@@ -410,6 +453,12 @@ void set_all_lights(bool enabled) {
   if (forceLightsOn == enabled) return;
   forceLightsOn = enabled;
   if (enabled || runMode != "light_test") writeLights(enabled || automaticLightsOn);
+}
+
+void set_camera_light(float brightness, float threshold) {
+  cameraBrightness = brightness;
+  cameraLightThreshold = constrain(threshold, 0.0f, 255.0f);
+  lastCameraLightMs = millis();
 }
 
 // Light test only. Each argument turns that lamp on or off.
@@ -532,6 +581,7 @@ void setup() {
   Bridge.provide("set_straight_hold", set_straight_hold);
   Bridge.provide("set_lamps", set_lamps);
   Bridge.provide("set_all_lights", set_all_lights);
+  Bridge.provide("set_camera_light", set_camera_light);
 
   setupMotors();
   setupEncoders();
@@ -657,12 +707,14 @@ void loop() {
     unsigned long timeout = runMode == "web" ? WEB_TIMEOUT_MS : CMD_TIMEOUT_MS;
     bool pythonSilent = lastCmdMs == 0 || (now - lastCmdMs) > timeout;
     estop = wantEstop && (tofClose || (front >= 0 && front < STOP_DISTANCE_CM));
+    int indicator = 0;
     if (estop || pythonSilent) {
       if (estop) brakeMotors();
       else stopMotors();
       piLeft.integral = piRight.integral = 0;
       straightHoldOn = false;
     } else if (openLoop) {
+      indicator = turnIndicator(dutyLeft, dutyRight, 10.0f);
       driveMotor(LEFT_IN1, LEFT_IN2, dutyLeft);
       driveMotor(RIGHT_IN1, RIGHT_IN2, dutyRight);
       piLeft.integral = piRight.integral = 0;
@@ -673,12 +725,14 @@ void loop() {
         if (left > 0) left = 0;
         if (right > 0) right = 0;
       }
+      indicator = turnIndicator(left, right, 3.0f);
       holdStraight(left, right);
       driveMotor(LEFT_IN1, LEFT_IN2,
                  speedToPower(piLeft, true, left, speedLeft, dt));
       driveMotor(RIGHT_IN1, RIGHT_IN2,
                  speedToPower(piRight, false, right, speedRight, dt));
     }
+    updateLampOutputs(now, indicator);
   }
 
   if (now - lastTelemetry >= TELEMETRY_PERIOD_MS) {

@@ -2,6 +2,8 @@
 .cache/
 runs/
 hue-calibration.json
+drive-settings.json
+.drive-settings-*
 .hue-calibration-*
 __pycache__/
 *.pyc

@@ -100,14 +100,21 @@ class LaneFollower:
         self.turn_diff = 0.0      # duty difference the PID asks for (right minus left), percent
         self.turn_p = 0.0
 
-    def _camera_turn_rate(self, lane, usable, now):
+    def hold_turn(self):
+        """The wheels are not obeying the steering (starting from rest): build nothing up."""
+        self._tr_i = self._tr_out = 0.0
+        self._tr_prev = None
+        self._omega = self.omega = 0.0
+        self.trim = 0.0
+
+    def _camera_turn_rate(self, heading, usable, now):
         """Update the camera's turn rate. usable: this frame's heading is a real heading
         (both lines seen, not sitting on a line). The rate is the change in heading
         between two consecutive usable frames; one unusable frame breaks the chain."""
-        if lane is None or not usable:
+        if not usable:
             self._cam_t = None
             return
-        theta = _clamp(lane.heading, config.LANE_MAX_HEADING)
+        theta = heading
         if self._cam_t is not None:
             gap = now - self._cam_t
             step = theta - self._cam_theta
@@ -177,8 +184,26 @@ class LaneFollower:
             right = 0.0
         return left, right
 
+    def _match_merge_tape(self, lane, merge_lane):
+        """Associate one visible tape with the predicted boundaries of this lane."""
+        half = config.LANE_WIDTH_CM / 2
+        best = None
+        best_error = config.LANE_JUMP_CM
+        for boundary, slot in ((-half, merge_lane), (half, merge_lane + 1)):
+            color = "red" if slot in (0, config.LANE_COUNT) else "yellow"
+            for seen_color, distance, angle in lane.tape_observations:
+                if seen_color != color or abs(-angle - self.pose.theta) > config.MERGE_POSE_HEADING_GATE:
+                    continue
+                offset = boundary - distance
+                error = abs(offset - self.pose.x)
+                if error < best_error:
+                    best_error = error
+                    best = offset
+        return best
+
     def update(self, lane, speed, target_offset, telemetry=None, now=None, relock=False,
-               gain_scale=1.0, changing=False, turn_meas=None, base_duty=0.0):
+               gain_scale=1.0, merge_blend=0.0, turn_meas=None, base_duty=0.0,
+               merge_lane=None, relock_shift=None, forward_speed=0.0, gyro_yaw_rate=None):
         """Return (left, right) wheel DUTY CYCLES in percent.
 
         speed is the nominal forward speed in cm/s and is used ONLY to turn the path's curvature
@@ -200,11 +225,16 @@ class LaneFollower:
             return 0.0, 0.0
 
         if relock:
-            self.pose.reset()
+            if relock_shift is None:
+                self.pose.reset()
+                self._tr_i = self._tr_out = 0.0
+            else:
+                # Change coordinate frames without losing the predicted pose or yaw.
+                self.pose.x -= relock_shift
             self._rejects = 0
             self._offset = None
             self.trim = 0.0
-            self._tr_i = self._tr_out = 0.0
+            self._cam_t = self._cam_rate_t = None
         # A new lane-change target: start the trim over.
         if self._last_target is not None and abs(target_offset - self._last_target) > config.LANE_WIDTH_CM / 6:      # cm (a sixth of a lane)
             self.trim = 0.0
@@ -216,6 +246,8 @@ class LaneFollower:
             else:
                 # Seed encoder baselines so the first lock does not get a huge Δ.
                 self.pose.capture_baseline(telemetry)
+        elif merge_lane is not None and self.pose.locked:
+            self.pose.advance(forward_speed * dt, -(gyro_yaw_rate or 0.0) * dt)
 
         if not config.VISION_CONTROL:
             self._omega = self.omega = 0.0
@@ -224,10 +256,34 @@ class LaneFollower:
             return base_duty, base_duty
 
         usable = False          # this frame's heading is a real heading (see _camera_turn_rate)
+        accepted = False
+        heading = 0.0
         if lane is not None:
             heading = _clamp(lane.heading, config.LANE_MAX_HEADING)
+            offset = lane.offset
+            both = lane.left_lane_exists and lane.right_lane_exists
             accept = True
-            if self._offset is not None and \
+            partial_merge_fix = False
+            if merge_lane is not None:
+                geometry = lane.lane_map.get(merge_lane)
+                if geometry is not None and geometry.observed:
+                    offset = -geometry.center_cm
+                    heading = _clamp(-geometry.angle, config.LANE_MAX_HEADING)
+                    both = True
+                else:
+                    accept = both and lane.lane_confirmed and lane.lane_index == merge_lane
+                if self.pose.locked:
+                    accept = (accept and abs(offset - self.pose.x) <= config.LANE_JUMP_CM
+                              and abs(heading - self.pose.theta) <= config.MERGE_POSE_HEADING_GATE)
+                    if not accept:
+                        match = self._match_merge_tape(lane, merge_lane)
+                        if match is not None:
+                            offset = match
+                            both = False
+                            partial_merge_fix = accept = True
+                if not accept:
+                    self.rejected += 1
+            elif self._offset is not None and \
                     abs(lane.offset - self._offset) > config.LANE_JUMP_CM:
                 self._rejects += 1
                 if self._rejects < config.LANE_JUMP_CONFIRM:
@@ -236,28 +292,29 @@ class LaneFollower:
                 else:
                     self._offset = None
             if accept:
+                accepted = True
                 self._rejects = 0
-                self._offset = lane.offset
-                both = lane.left_lane_exists and lane.right_lane_exists
+                self._offset = offset
                 blend = config.ODOM_CAMERA_BLEND if both else 0.5 * config.ODOM_CAMERA_BLEND
                 # One line only, and the car is sitting on it (mid lane change):
                 # the line runs under the camera and its slope is not a heading.
                 # Take the offset, keep the odometry heading.
                 on_line = (not both and abs(abs(lane.offset) - config.LANE_WIDTH_CM / 2)
                            < getattr(config, "SINGLE_LINE_HEADING_BAND_CM", 0.0))
-                heading_blend = 0.0 if on_line else None
+                heading_blend = 0.0 if on_line or partial_merge_fix else None
                 usable = both and not on_line
                 if not self.pose.locked:
-                    self.pose.lock(lane.offset, 0.0 if on_line else heading)
+                    self.pose.lock(offset, 0.0 if on_line else heading)
                 else:
-                    self.pose.correct(lane.offset, heading, blend, heading_blend=heading_blend)
+                    self.pose.correct(offset, heading, blend, heading_blend=heading_blend)
+        if accepted:
             self._last_seen = now
             self.lane_lost = False
             if telemetry is not None:
                 self._seen_odom = 0.5 * (float(telemetry.get("left_dist", 0.0))
                                          + float(telemetry.get("right_dist", 0.0)))
 
-        self._camera_turn_rate(lane, usable, now)
+        self._camera_turn_rate(heading, usable, now)
         cam_age = None if self._last_seen is None else now - self._last_seen
         # Blind distance: how far the wheels have rolled since the camera last
         # saw the lane. Stops the car the same distance past the end of the
@@ -282,7 +339,9 @@ class LaneFollower:
         # (not while crossing lanes) and only on a fresh camera frame, so
         # odometry-only stretches do not wind it up.
         ki = getattr(config, "TRIM_KI", 0.0)
-        if ki > 0 and lane is not None:
+        if merge_lane is not None:
+            self.trim = 0.0
+        elif ki > 0 and accepted:
             err = self.pose.x - target_offset
             if abs(err) < getattr(config, "TRIM_BAND_CM", 10):
                 lim = getattr(config, "TRIM_MAX_CM", 5)
@@ -302,10 +361,9 @@ class LaneFollower:
         self._prev_theta = self.pose.theta
         # The wanted turn rate: what pure pursuit asks for (a lane change asks for more, within its
         # own cap), eased in at MAX_OMEGA_RATE. The inner loop makes the car actually turn at it.
-        if changing:
-            target_omega = _clamp(target_omega * config.CHANGE_GAIN, config.CHANGE_MAX_OMEGA)
-        else:
-            target_omega = _clamp(target_omega, config.MAX_OMEGA)
+        gain = 1.0 + merge_blend * (config.CHANGE_GAIN - 1.0)
+        cap = config.MAX_OMEGA + merge_blend * (config.CHANGE_MAX_OMEGA - config.MAX_OMEGA)
+        target_omega = _clamp(target_omega * gain, cap)
         self._omega += _clamp(target_omega - self._omega, config.MAX_OMEGA_RATE * dt)
         self.omega = self._omega
         return self._turn_wheels(self._omega, turn_meas, base_duty, dt)

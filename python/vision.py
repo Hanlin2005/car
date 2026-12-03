@@ -7,18 +7,21 @@ through here.
 """
 
 import json
+import math
 import tempfile
 import threading
 import time
 from pathlib import Path
 
 import config
+import birdseye
 import lanepath
 
 _lock = threading.Lock()
 _state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
           "birdseye": None, "obstacles": [], "obstacle_mask": None,
-          "obstacle_debug": {}}
+          "obstacle_debug": {}, "brightness": None, "brightness_time": 0.0,
+          "scene": None}
 _stream_wanted = 0.0      # monotonic time the camera video was last asked for
 _birdseye_wanted = 0.0    # monotonic time the top-down view was last asked for
 _mask_wanted = 0.0        # monotonic time the obstacle mask preview was last asked for
@@ -79,6 +82,64 @@ def reset_lane_track():
     global _reset_track
     with _lock:
         _reset_track = True
+
+
+def camera_brightness():
+    with _lock:
+        return _state["brightness"] if time.monotonic() - _state["brightness_time"] < 1.0 else None
+
+
+def latest_scene():
+    with _lock:
+        scene = _state["scene"]
+        return scene if scene is not None and time.monotonic() - scene["t"] < 1.0 else None
+
+
+def _scene_geometry(detector, obstacles, frame, captured_at):
+    """Camera-relative locations in centimeters, with +x right and +z forward."""
+    h, w = frame.shape[:2]
+    horizon = detector.horizon_row
+    if horizon is None:
+        horizon = config.LANE_HORIZON_FRAC * h
+    lane_px = detector.lane_width_px or config.LANE_DEFAULT_WIDTH_FRAC * w
+    pose = birdseye.camera_pose(w, h, horizon, lane_px)
+    debug = detector.debug
+    lane = debug.get("lane")
+    candidates = [(debug.get("left"), "red" if lane == 0 else "yellow"),
+                  (debug.get("right"), "red" if lane == 2 else "yellow")]
+    candidates.extend((line, "red") for line in debug.get("left_extra", ()))
+    candidates.extend((line, "yellow") for line in debug.get("right_extra", ()))
+    lines = []
+    seen = set()
+    if pose is not None:
+        for line, color in candidates:
+            if line is None or id(line) in seen:
+                continue
+            seen.add(id(line))
+            samples = line.points or ((line.y_bottom, line.x_at(line.y_bottom)),
+                                      (line.y_top, line.x_at(line.y_top)))
+            points = [point for y, x in samples
+                      if (point := detector._to_floor(x, y, w, h, pose)) is not None
+                      and 0 < point[1] <= config.BIRDSEYE_RANGE_CM]
+            if len(points) >= 2:
+                lines.append({"color": color, "points": points})
+    lines.sort(key=lambda line: line["points"][0][0])
+    info = debug.get("info")
+    lane_guides = []
+    if info is not None:
+        for index, geometry in info.lane_map.items():
+            angle = geometry.angle
+            center = geometry.center_cm
+            points = [[(center + (z + config.LANE_REF_BEHIND_CAMERA_CM) * math.sin(angle))
+                       / math.cos(angle), z]
+                      for z in (0, min(65, config.BIRDSEYE_RANGE_CM))]
+            lane_guides.append({"index": index, "observed": geometry.observed, "points": points})
+    objects = sorted([[obj.lateral_cm, obj.forward_cm] for obj in obstacles
+                      if obj.lateral_cm is not None and obj.forward_cm is not None
+                      and 0 < obj.forward_cm <= config.BIRDSEYE_RANGE_CM])
+    return {"t": captured_at, "lines": lines, "lanes": lane_guides, "objects": objects,
+            "range": config.BIRDSEYE_RANGE_CM,
+            "car": [config.CAR_WIDTH_CM, config.CAR_LENGTH_CM]}
 
 
 def latest():
@@ -151,6 +212,8 @@ def _loop():
     birdseye = BirdsEye()
     previous_offset = 0
     last_draw = 0.0
+    last_brightness = 0.0
+    last_scene = 0.0
     stats = {"n": 0, "t0": time.monotonic(), "detect": 0.0, "obst": 0.0,
              "draw": 0.0, "since_read": 0.0}
     while True:
@@ -160,6 +223,15 @@ def _loop():
                 time.sleep(0.1)
                 continue
             t_read = time.monotonic()
+            if t_read - last_brightness >= 0.2:
+                # Sample the upper half of the raw image, away from the brightest
+                # part of the headlight beam on the floor immediately ahead.
+                upper = frame[:frame.shape[0] // 2:4, ::4]
+                brightness = cv2.mean(cv2.cvtColor(upper, cv2.COLOR_BGR2GRAY))[0]
+                with _lock:
+                    _state["brightness"] = brightness
+                    _state["brightness_time"] = t_read
+                last_brightness = t_read
             with _lock:
                 do_reset = _reset_track
                 _reset_track = False
@@ -174,6 +246,10 @@ def _loop():
             t_detect = time.monotonic()
             found = obstacles.detect(frame, detector, lane=lane, hue_offset=offset)
             t_obst = time.monotonic()
+            scene = None
+            if t_read - last_scene >= 0.10:
+                scene = _scene_geometry(detector, found, frame, t_read)
+                last_scene = t_read
 
             # Publish what the controller needs NOW, before any drawing or JPEG
             # work, so lane following never waits on the page's video. The
@@ -185,6 +261,8 @@ def _loop():
                 _state["obstacles"] = found
                 _state["obstacle_debug"] = obstacles.debug
                 _state["frame"] = frame
+                if scene is not None:
+                    _state["scene"] = scene
                 now = time.monotonic()
                 video_watched = now - _stream_wanted < 2.0
                 top_watched = now - _birdseye_wanted < 2.0

@@ -52,6 +52,10 @@ class LanePose:
         ds = 0.5 * (dl + dr)
         # Vision heading +: nose right. Right wheel farther => turn left => theta down.
         dtheta = (dl - dr) / max(config.WHEEL_BASE_CM, 0.1)
+        self.advance(ds, dtheta)
+
+    def advance(self, ds, dtheta):
+        """Integrate forward displacement and signed heading change."""
         mid = self.theta + 0.5 * dtheta
         # ds and x are both real cm (lane_scale() is 1.0 since the controller works in real cm).
         self.x += ds * math.sin(mid) * lanepath.lane_scale()
