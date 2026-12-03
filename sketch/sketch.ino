@@ -41,6 +41,7 @@ const float KP_STRAIGHT_HOLD = 4.0;        // cm/s of trim per cm the wheels dif
 const uint8_t IMU_ADDRESS = 0x4A;
 const unsigned long IMU_START_MS = 1500;   // do not try before this long after boot (the sensor needs time)
 const unsigned long IMU_RETRY_MS = 1000;
+const unsigned long IMU_SILENT_MS = 500;   // no report for this long: the sensor dropped out, start it again
 const unsigned long IMU_POLL_MS = 2;       // look for a new report this often (the chip makes one every 10 ms)
 const unsigned long IMU_SEND_MS = 20;      // 50 Hz to the Linux side
 BNO080 imu;
@@ -658,18 +659,23 @@ void loop() {
   static unsigned long lastControl = 0, lastTelemetry = 0, lastLight = 0, lastImuPoll = 0, lastImuSend = 0;
   unsigned long now = millis();
 
-  static unsigned long lastImuTry = 0;
+  static unsigned long lastImuTry = 0, lastImuReport = 0;
   if (!imuOk && now >= IMU_START_MS && now - lastImuTry >= IMU_RETRY_MS) {
     lastImuTry = now;
     imuOk = imu.begin(IMU_ADDRESS, Wire);
     if (imuOk) {
+      imu.enableLinearAccelerometer(40);     // gravity-removed m/s^2 for the inertial map
       imu.enableGyro(10);                    // one report every 10 ms
       imu.enableGameRotationVector(50);      // one report every 50 ms
+      lastImuReport = millis();
     }
   }
   if (imuOk && now - lastImuPoll >= IMU_POLL_MS) {
     lastImuPoll = now;
-    if (imu.dataAvailable()) {
+    uint16_t report = imu.getReadings();
+    if (report == 0 && millis() - lastImuReport > IMU_SILENT_MS) imuOk = false;
+    if (report != 0) {
+      lastImuReport = millis();
       gyroX = imu.getGyroX();
       gyroY = imu.getGyroY();
       gyroZ = imu.getGyroZ();
@@ -678,6 +684,10 @@ void loop() {
       quatY = imu.getQuatJ();
       quatZ = imu.getQuatK();
       imuCount++;
+      if (report == SENSOR_REPORTID_LINEAR_ACCELERATION) {
+        Bridge.notify("inertial", (unsigned long)now, quatW, quatX, quatY, quatZ,
+                      imu.getLinAccelX(), imu.getLinAccelY(), imu.getLinAccelZ());
+      }
     }
   }
   if (now - lastImuSend >= IMU_SEND_MS) {

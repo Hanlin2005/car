@@ -16,6 +16,7 @@ from pathlib import Path
 import config
 import birdseye
 import lanepath
+from motionmap import inertial
 
 _lock = threading.Lock()
 _state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
@@ -246,6 +247,7 @@ def _loop():
             t_detect = time.monotonic()
             found = obstacles.detect(frame, detector, lane=lane, hue_offset=offset)
             t_obst = time.monotonic()
+            inertial.observe(lane, found, t_obst)
             scene = None
             if t_read - last_scene >= 0.10:
                 scene = _scene_geometry(detector, found, frame, t_read)

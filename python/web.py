@@ -17,6 +17,7 @@ import config
 import hardware
 import lanepath
 import modes
+from motionmap import inertial
 import rowcal
 import vision
 from tuning import TUNE_GROUPS, TUNE_SPEC, save as save_tuning
@@ -237,7 +238,7 @@ _PAGE = r"""<!DOCTYPE html>
         <input id="merge" type="range" min="0.5" max="3.0" step="0.1" value="1.0">
         <span id="merge-label">1.0×</span>
       </label>
-      <p class="note">Sets the requested crossing distance for buttons and obstacle avoidance. At 1.0× it requests 80 cm. The planner extends shorter requests when needed to limit the crossing angle.</p>
+      <p class="note">At 1.0× the requested crossing distance is 80 cm. For an obstacle pass, the planner uses the measured gap to shorten the curve.</p>
     </div>
 
     <div class="opt" data-modes="drive">
@@ -369,7 +370,7 @@ _PAGE = r"""<!DOCTYPE html>
   <section class="scene" aria-label="Live track views">
     <div class="scene-panes">
       <canvas id="scene-top" width="500" height="340" role="img"
-              aria-label="Top-down view of detected tape, objects, and planned path"></canvas>
+              aria-label="IMU-only position and heading on the remembered lane and obstacle map"></canvas>
       <canvas id="scene-perspective" width="500" height="340" role="img"
               aria-label="Perspective view of detected tape, objects, and planned path"></canvas>
     </div>
@@ -434,6 +435,7 @@ function sceneAt(now) {
       move(point, sceneFrom.objects.length === sceneTarget.objects.length ? sceneFrom.objects[i] : null)),
     plan: samePath ? {
       ...plan,
+      edges: (plan.edges ?? []).map((edge, j) => edge.map((p, i) => move(p, oldPlan.edges?.[j]?.[i]))),
       points: plan.points.map((point, i) => move(point, oldPlan.points[i])),
       look: plan.look && move(plan.look, oldPlan.look)
     } : plan
@@ -502,6 +504,7 @@ function drawScene(ctx, scene, perspective) {
   if (scene?.plan) {
     const {points, look, merge} = scene.plan;
     const color = merge ? "#d39cff" : "#55e0f3";
+    for (const edge of scene.plan.edges ?? []) path(edge, color, 1.5);
     if (points.length >= 2) {
       path(points, "#10171e", 6);
       path(points, color, 3);
@@ -521,21 +524,89 @@ function drawScene(ctx, scene, perspective) {
   path([[-2.4, -5, 4.1], [0, -1, 4.1], [2.4, -5, 4.1]], "#153d47", 2);
 }
 
+function drawInertial(map, plan) {
+  const ctx = sceneTop;
+  const {width, height} = ctx.canvas;
+  ctx.fillStyle = "#10171e";
+  ctx.fillRect(0, 0, width, height);
+  if (!map) return;
+  const [x, z, yaw] = map.pose;
+  const scale = height / 145;
+  // Fixed world axes. Pan with the vehicle once it moves beyond the initial view.
+  const centerX = Math.abs(x) > 40 ? x - Math.sign(x)*40 : 0;
+  const bottomZ = Math.max(-25, z-40) + Math.min(0,z+10);
+  ctx.save();
+  ctx.translate(width/2 - centerX*scale, height + bottomZ*scale);
+  ctx.scale(scale,-scale);
+  function line(points,color,weight) {
+    if (!points.length) return;
+    ctx.beginPath();
+    ctx.moveTo(...points[0]);
+    for (const point of points.slice(1)) ctx.lineTo(...point);
+    ctx.strokeStyle=color;
+    ctx.lineWidth=weight/scale;
+    ctx.stroke();
+  }
+  const left=centerX-width/(2*scale), right=centerX+width/(2*scale), top=bottomZ+145;
+  for (let a=Math.ceil(left/15)*15; a<right; a+=15) line([[a,bottomZ],[a,top]],"#20313e",1);
+  for (let a=Math.ceil(bottomZ/15)*15; a<top; a+=15) line([[left,a],[right,a]],"#20313e",1);
+  if (map.anchor) {
+    const [[cx,cz,h], offset, heading] = map.anchor;
+    ctx.save();
+    ctx.translate(cx,cz);
+    ctx.rotate(heading-h);
+    const extent=Math.hypot(x-cx,z-cz)+200;
+    ctx.setLineDash([4,2]);
+    for (let i=0; i<=map.count; i++) {
+      const a=i*map.width-offset;
+      line([[a,-extent],[a,extent]],i===0 || i===map.count ? "#ff6c69" : "#eaca6e",2);
+    }
+    ctx.restore();
+  }
+  for (const [ox,oz] of map.objects) {
+    ctx.fillStyle="#ffae67";
+    ctx.fillRect(ox-3,oz-3,6,6);
+  }
+  line([...map.trail,[x,z]],"#77aabe",2);
+  ctx.save();
+  ctx.translate(x,z);
+  ctx.rotate(-yaw);
+  ctx.translate(0,map.axle);
+  if (plan) {
+    const color = plan.merge ? "#d39cff" : "#55e0f3";
+    for (const edge of plan.edges ?? []) line(edge, color, 1.25);
+    line(plan.points, color, 2);
+  }
+  const [bodyWidth,length]=map.body;
+  const [track,tire,diameter]=map.wheels;
+  ctx.fillStyle="#9be5dd";
+  ctx.fillRect(-bodyWidth/2,-length,bodyWidth,length);
+  ctx.fillStyle="#7c96a6";
+  for (const side of [-1,1]) ctx.fillRect(side*track/2-tire/2,-map.axle-diameter/2,tire,diameter);
+  line([[-2.4,-5],[0,-1],[2.4,-5]],"#153d47",2);
+  ctx.restore();
+  ctx.restore();
+  ctx.fillStyle="#dce6ea";
+  ctx.font="13px system-ui";
+  ctx.fillText(map.label + "   x " + x.toFixed(1) + "   z " + z.toFixed(1) + " cm   "
+               + (yaw*180/Math.PI).toFixed(0) + "°",10,18);
+}
+
 async function refreshScene() {
   try {
     const response = await fetch("/scene", {cache: "no-store"});
     const scene = await response.json();
+    drawInertial(scene?.inertial, scene?.plan);
     if (scene?.t === sceneTarget?.t && scene?.plan?.t === sceneTarget?.plan?.t
         && sceneTarget !== null) return;
     const now = performance.now();
     sceneFrom = sceneAt(now);
     sceneTarget = scene;
     sceneStarted = now;
-    sceneStatus.textContent = scene ? "" : "Waiting for camera…";
+    sceneStatus.textContent = scene?.t ? "" : "Waiting for camera…";
     cancelAnimationFrame(sceneAnimation);
     function animate(time) {
       const current = sceneAt(time);
-      drawScene(sceneTop, current, false);
       drawScene(scenePerspective, current, true);
       if (time - sceneStarted < 100) sceneAnimation = requestAnimationFrame(animate);
     }
@@ -543,7 +614,7 @@ async function refreshScene() {
   } catch (error) {
     sceneFrom = sceneTarget = null;
     cancelAnimationFrame(sceneAnimation);
-    drawScene(sceneTop, null, false);
+    drawInertial(null,null);
     drawScene(scenePerspective, null, true);
     sceneStatus.textContent = "Live track view disconnected.";
   } finally {
@@ -773,10 +844,12 @@ const fx = (v, d) => (v === null || v === undefined || Number.isNaN(v)) ? "  --"
 function showLive(data) {
   const lines = [];
   const imu = data.imu;
-  if (!imu || imu.age === null || imu.age > 1.0) {
+  if (!imu || imu.heard === null || imu.heard > 1.0) {
     lines.push('<span class="bad">IMU  no message from the car</span>');
   } else if (!imu.ok) {
     lines.push('<span class="bad">IMU  BNO085 not found (0x4A)</span>');
+  } else if (imu.age === null || imu.age > 1.0) {
+    lines.push('<span class="bad">IMU  BNO085 stopped reporting</span>');
   } else {
     lines.push("IMU  BNO085 ok");
     lines.push("yaw   " + fx(imu.yaw, 1) + " deg");
@@ -1557,9 +1630,10 @@ class _Handler(BaseHTTPRequestHandler):
                     path = None
                     if plan is not None and plan["state"] in ("FOLLOW_LANE", "SLOW", "CHANGE_LANE"):
                         path = {"t": plan["t"], "points": plan["pts"], "look": plan["look"],
-                                "merge": plan["state"] == "CHANGE_LANE"}
+                                "merge": plan["state"] == "CHANGE_LANE", "edges": plan.get("edges", [])}
                     scene = {**scene, "plan": path}
-                self._json(200, scene)
+                scene = scene or {"t": None, "lines": [], "objects": []}
+                self._json(200, {**scene, "inertial": inertial.scene()})
             elif url.path == "/stream.mjpg":
                 self._stream(vision.latest_stream)
             elif url.path == "/calibration":
@@ -1760,13 +1834,14 @@ class _Handler(BaseHTTPRequestHandler):
         import hardware
         imu = hardware.imu
         age = None if imu["t"] is None else round(time.monotonic() - imu["t"], 2)
+        heard = None if imu["heard"] is None else round(time.monotonic() - imu["heard"], 2)
         qw, qx, qy, qz = imu["qw"], imu["qx"], imu["qy"], imu["qz"]
         yaw = math.degrees(math.atan2(2.0 * (qx * qy + qz * qw), qx * qx - qy * qy - qz * qz + qw * qw))
         pitch = math.degrees(math.asin(max(-1.0, min(1.0, -2.0 * (qx * qz - qy * qw)))))
         roll = math.degrees(math.atan2(2.0 * (qy * qz + qx * qw), -qx * qx - qy * qy + qz * qz + qw * qw))
         return {"ok": imu["ok"], "gx": round(imu["gx"], 3), "gy": round(imu["gy"], 3),
                 "gz": round(imu["gz"], 3), "yaw": round(yaw, 1), "pitch": round(pitch, 1),
-                "roll": round(roll, 1), "age": age, "count": imu["count"]}
+                "roll": round(roll, 1), "age": age, "heard": heard, "count": imu["count"]}
 
     def _wheels_status(self):
         kind, left, right = hardware.pending_command()

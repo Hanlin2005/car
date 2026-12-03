@@ -65,11 +65,9 @@ TRIM_BAND_CM = 6.35          # only integrate when the error is smaller than thi
 # into steering (simulation: 3-4 cm swing with damping 0.35-0.7, about 1 cm with 0).
 HEADING_DAMPING = 0.0        # rad/s of turn per rad/s of heading rate (was 0.7 with the encoder pose)
 HEADING_RATE_FILTER = 0.4    # 0-1, how much each new heading-rate sample counts
-# Where the lane-following pose comes from. False (normal now): the CAMERA only. x and heading are
-# the camera's readings, smoothed by ODOM_CAMERA_BLEND per frame. The wheel encoders are not read
-# for the pose. The distance the car has driven (lane-change path, blind stop, obstacle pass)
-# is then the commanded wheel speed added up over time (the speed line in sketch.ino makes the
-# command close to the real speed). True: the old encoder odometry corrected by the camera.
+# False: predict lane pose with measured forward speed and gyro yaw, then correct with the
+# camera. The planner's distance for merges and blind travel uses nominal speed in this mode.
+# True: predict from left/right encoder distances and correct with the camera.
 POSE_FROM_ENCODERS = False
 # How hard each good camera frame pulls the pose (1 = snap, 0 = encoders only). With
 # POSE_FROM_ENCODERS = False it is the weight of each new camera reading (1 = use it raw).
@@ -277,7 +275,14 @@ AVOID_DISTANCE_CM = 100      # start the lane change when the obstacle is this c
 AVOID_LANE_BLOCKED_CM = 120   # a lane with an obstacle closer than this ahead is not a destination
 AVOID_RETURN = True          # merge back into the lane the car left
 AVOID_RETURN_MARGIN_CM = 50  # drive this far past where the obstacle was first (box depth + car length)
-AVOID_RETURN_TIMEOUT_S = 6.0 # could not merge back within this long after passing -> keep the new lane
+AVOID_YAW_PREVIEW_S = 0.4    # check footprint as measured and commanded turns develop
+AVOID_CLEARANCE_CM = 2.0     # clearance beyond the outer wheel and the observed obstacle edge
+# The sharp pass, used when the smooth curve does not fit: turn on one wheel, drive straight, turn back.
+AVOID_TURN_MARGIN_CM = 4.0   # finish the shift this much earlier still (reaction delay, wheel scrub)
+AVOID_SPARE_CM = 1.5         # aim this much past the clearance when the box reaches into the next lane
+AVOID_TOUCH_CM = 0.5         # during the sharp pass, stop only if the car gets this close to the box
+AVOID_TURN_PUSH_PCT_PER_S = 90.0  # extra duty per second while a one-wheel turn is not getting going
+AVOID_TURN_DONE_RAD = 0.08   # the turn back is finished when the heading is this close to the lane
 AVOID_PREFER_SIDE = "right"  # from the middle lane, pass on this side unless the box clearly sits on
                              # it (its position is more than AVOID_SIDE_MARGIN from the lane centre)
 AVOID_SIDE_MARGIN = 0.20     # lane widths. Below this the box counts as centred and the preference wins
@@ -317,8 +322,16 @@ CORNER_DUTY_PCT = 45.0       # duty during the whole corner (never above the pag
 CORNER_RATE = 0.9            # rad/s wanted while rotating
 CORNER_MIN_RATE = 0.4        # rad/s wanted just before the end
 CORNER_TAPER_GAIN = 2.0      # rad/s wanted per rad still to turn
+CORNER_YAW_ACCEL = 1.8       # rad/s² when building turn rate from the approach
 CORNER_FF = 80.0             # duty % of wheel difference per rad/s wanted, before feedback
 CORNER_MAX_REVERSE_PCT = 45.0    # the inside wheel may reverse up to this
+CORNER_AIM_AFTER_DEG = 20.0  # after rotating this far, both lines of the new lane may reset the target
+CORNER_AIM_MIN_DEG = 40.0    # a camera target below this is the old lane or noise ...
+CORNER_AIM_MAX_DEG = 135.0   # ... and so is one above this
+CORNER_AIM_FRAMES = 3        # consecutive frames that must agree ...
+CORNER_AIM_SPREAD_DEG = 8.0  # ... to within this
+CORNER_NO_ROTATION_S = 2.5   # this long into the rotation ...
+CORNER_NO_ROTATION_DEG = 10.0  # ... with less than this measured: stop the run
 CORNER_COAST_S = 0.15        # stop rotating this early (times the current rate): the car keeps turning
 CORNER_HEADING_GAIN = 2.0    # approach / exit: rad/s per rad of remembered heading error
 CORNER_OFFSET_GAIN = 0.03    # approach / exit: rad/s per cm of remembered offset
@@ -371,6 +384,8 @@ CHANGE_MAX_OMEGA = 1.0       # ... up to this many rad/s
 # The gyro and orientation. They are read by the microcontroller (sketch/sketch.ino) over I2C at 0x4A and sent up.
 IMU_YAW_AXIS = "up"          # "up" = work out which way is up from the sensor's own orientation, so any mounting
                              # works (upside down, tilted). "x", "y" or "z" take that gyro axis as it is.
+# Forward direction in sensor axes from this board’s IMU Drive nose-up calibration.
+IMU_FORWARD_AXIS = (-0.94998916, -0.29987831, -0.08714127)
 IMU_YAW_SIGN = 1.0           # multiplies the result: -1 flips it (only if the camera check says it is backwards)
 IMU_MAX_AGE_S = 0.15         # a gyro reading older than this is not used (the camera takes over)
 GYRO_FILTER = 0.5            # 0-1, weight of each new gyro sample in the turn rate

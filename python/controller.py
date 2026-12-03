@@ -203,7 +203,7 @@ class LaneFollower:
 
     def update(self, lane, speed, target_offset, telemetry=None, now=None, relock=False,
                gain_scale=1.0, merge_blend=0.0, turn_meas=None, base_duty=0.0,
-               merge_lane=None, relock_shift=None, forward_speed=0.0, gyro_yaw_rate=None):
+               merge_lane=None, relock_shift=None, forward_speed=0.0, gyro_yaw_rate=None, mapped=None):
         """Return (left, right) wheel DUTY CYCLES in percent.
 
         speed is the nominal forward speed in cm/s and is used ONLY to turn the path's curvature
@@ -246,7 +246,9 @@ class LaneFollower:
             else:
                 # Seed encoder baselines so the first lock does not get a huge Δ.
                 self.pose.capture_baseline(telemetry)
-        elif merge_lane is not None and self.pose.locked:
+        elif self.pose.locked:
+            # A brief loss of tape can happen in ordinary following as well as
+            # during a merge. Keep the last observed lane in the moving car's frame.
             self.pose.advance(forward_speed * dt, -(gyro_yaw_rate or 0.0) * dt)
 
         if not config.VISION_CONTROL:
@@ -258,7 +260,15 @@ class LaneFollower:
         usable = False          # this frame's heading is a real heading (see _camera_turn_rate)
         accepted = False
         heading = 0.0
-        if lane is not None:
+        map_tracking = mapped is not None and merge_lane is not None
+        if map_tracking:
+            # Re-express the continuous estimate in the lane the planner currently tracks.
+            offset = mapped.x - (merge_lane + 0.5) * config.LANE_WIDTH_TRUE_CM
+            heading = mapped.heading
+            self.pose.lock(offset, heading)
+            accepted = usable = mapped.corrected
+            self._offset = offset
+        elif lane is not None:
             heading = _clamp(lane.heading, config.LANE_MAX_HEADING)
             offset = lane.offset
             both = lane.left_lane_exists and lane.right_lane_exists
@@ -323,9 +333,9 @@ class LaneFollower:
         if telemetry is not None and self._seen_odom is not None:
             blind_cm = abs(0.5 * (float(telemetry.get("left_dist", 0.0))
                                  + float(telemetry.get("right_dist", 0.0))) - self._seen_odom)
-        if not self.pose.locked or cam_age is None or \
+        if not map_tracking and (not self.pose.locked or cam_age is None or \
                 cam_age > config.ODOM_BLIND_TIMEOUT_S or \
-                blind_cm > getattr(config, "ODOM_BLIND_DISTANCE_CM", float("inf")):
+                blind_cm > getattr(config, "ODOM_BLIND_DISTANCE_CM", float("inf"))):
             self.lane_lost = True
             self._omega = self.omega = 0.0
             self._tr_i = self._tr_out = 0.0
@@ -333,7 +343,7 @@ class LaneFollower:
             return 0.0, 0.0
 
         # Follow x = target_offset using the fused pose (encoders bridge camera gaps).
-        self.lane_lost = cam_age > config.LANE_LOST_TIMEOUT_S
+        self.lane_lost = not map_tracking and (cam_age is None or cam_age > config.LANE_LOST_TIMEOUT_S)
         # Integral trim: a small error that persists shifts the target the
         # other way until the car actually sits on it. Only inside TRIM_BAND_CM
         # (not while crossing lanes) and only on a fresh camera frame, so

@@ -29,6 +29,11 @@ class Launcher:
         """True while ramping: the steering is not reaching the wheels."""
         return self.state == RAMP
 
+    def skip(self, telemetry):
+        """Something else is driving the wheels: count them as moving."""
+        self._start_blend((float(telemetry.get("left_dist", 0.0)), float(telemetry.get("right_dist", 0.0))))
+        self.state = RUN
+
     def apply(self, left, right, telemetry, dt):
         """The duty to send for the duty the steering asked for."""
         if not config.LAUNCH_ENABLED or (left == 0.0 and right == 0.0):

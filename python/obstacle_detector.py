@@ -31,6 +31,8 @@ class Obstacle:
     lateral_cm: float  # cm to the right of the camera axis (None if not mapped)
     lane_pos: float = None   # sideways position in lane widths from the left red line (0..3)
     lane_index: int = None   # 0 red|yellow, 1 yellow|yellow, 2 yellow|red; None if unknown
+    half_width_cm: float = 0.0  # half the blob width projected onto the floor
+    clipped: bool = False      # a cropped box cannot give a reliable new range
 
 
 class ObstacleDetector:
@@ -92,10 +94,13 @@ class ObstacleDetector:
                 rejected.append(["fill", x, y, bw, bh, round(area)])
                 continue                       # a diagonal line (tape), not a solid blob
             forward = lateral = None
+            half_width = 0.0
             if pose is not None:
                 floor = LaneDetector._to_floor(x + bw / 2, y + bh - 1, w, h, pose)
                 if floor is not None:
                     lateral, forward = floor
+                    edge = LaneDetector._to_floor(x, y + bh - 1, w, h, pose)
+                    half_width = lateral - edge[0]
                     if forward > config.OBSTACLE_MAX_RANGE_CM:
                         rejected.append(["far", x, y, bw, bh, round(forward, 1)])
                         continue               # too far to be real at this size
@@ -113,7 +118,9 @@ class ObstacleDetector:
                 lane_pos = car_pos + across / config.LANE_WIDTH_TRUE_CM
                 if -0.2 <= lane_pos <= config.LANE_COUNT + 0.2:
                     lane_index = int(min(config.LANE_COUNT - 1, max(0, math.floor(lane_pos))))
-            found.append(Obstacle(x, y, bw, bh, area, forward, lateral, lane_pos, lane_index))
+            clipped = x == 0 or x + bw == w or y + bh == h
+            found.append(Obstacle(x, y, bw, bh, area, forward, lateral, lane_pos, lane_index,
+                                  half_width, clipped))
         self.debug = {
             "frame": [int(w), int(h), str(frame.dtype)],
             "mask_px": int(cv2.countNonZero(mask)),

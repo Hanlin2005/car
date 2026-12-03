@@ -10,6 +10,7 @@ import threading
 import time
 
 import config
+from motionmap import inertial
 
 telemetry = {
     "left_speed": 0.0,
@@ -33,7 +34,8 @@ sensors = {
 # The BNO085 gyroscope, read by the sketch. Rates are rad/s about the sensor's own axes; t is the
 # monotonic time this reading arrived here (None = never). ok False = the sensor was not found.
 imu = {"ok": False, "gx": 0.0, "gy": 0.0, "gz": 0.0, "qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0,
-       "t": None, "count": 0}
+       "t": None, "count": 0,
+       "heard": None}            # t: last fresh reading. heard: last message from the sketch
 
 lidar_stats = {
     "front": float("inf"),
@@ -71,6 +73,7 @@ def _on_telemetry(left_speed, right_speed, left_dist, right_dist, front, estop):
     telemetry["right_dist"] = float(right_dist)
     telemetry["tof_front"] = float(front)
     telemetry["estop"] = bool(estop)
+    telemetry["t"] = time.monotonic()
 
 
 def _on_timing(left_pd, left_ab, right_pd, right_ab):
@@ -87,13 +90,17 @@ def _on_sensors(tof_cm, lux, lights_on):
 
 
 def _on_imu(ok, gx, gy, gz, qw, qx, qy, qz, count):
+    imu["heard"] = time.monotonic()      # the sketch is talking, whatever the sensor is doing
     imu["ok"] = bool(ok)
     imu["gx"] = float(gx)
     imu["gy"] = float(gy)
     imu["gz"] = float(gz)
     imu["qw"], imu["qx"], imu["qy"], imu["qz"] = float(qw), float(qx), float(qy), float(qz)
-    imu["count"] = int(count)
-    imu["t"] = time.monotonic()
+    # The sketch repeats its last values 50 times a second whether or not the sensor said anything
+    # new. Only a rising report count makes them fresh; a silent sensor must go stale.
+    if int(count) != imu["count"]:
+        imu["count"] = int(count)
+        imu["t"] = time.monotonic()
 
 
 def _on_lidar(front, back, left, right, good, bad, nbytes):
@@ -129,6 +136,7 @@ def start():
     Bridge.provide("lidar", _on_lidar)
     Bridge.provide("sensors", _on_sensors)
     Bridge.provide("imu", _on_imu)
+    Bridge.provide("inertial", inertial.sample)
     with _lock:
         _pending["mode"] = config.MODE if config.MODE in (
             "web", "drive", "heading_align", "turn_test", "straight_test", "duty_test",

@@ -39,7 +39,8 @@ def lane_scale():
 
 
 class LanePath:
-    def __init__(self, s0, x0, x1, length):
+    def __init__(self, s0, x0, x1, length, start_heading=0.0):
+        self.start_slope = math.tan(start_heading) * lane_scale()
         self.s0 = float(s0)
         self.x0 = float(x0)
         self.x1 = float(x1)
@@ -56,7 +57,16 @@ class LanePath:
 
     def offset_at(self, s):
         """Lateral target at odometer position s."""
-        return self.x0 + (self.x1 - self.x0) * self._blend((s - self.s0) / self.length)
+        t = min(1.0, max(0.0, (s - self.s0) / self.length))
+        # Match the incoming heading and end parallel to the destination lane.
+        tangent = self.start_slope * self.length * t * (1-t)**3 * (1+3*t)
+        return self.x0 + (self.x1 - self.x0) * self._blend(t) + tangent
+
+    def heading_at(self, s):
+        t = min(1.0, max(0.0, (s - self.s0) / self.length))
+        slope = 30 * (self.x1-self.x0) / self.length * t*t * (1-t)**2
+        slope += self.start_slope * (1-t)**2 * (1+2*t-15*t*t)
+        return math.atan(slope / lane_scale())
 
     def recenter(self):
         """Translate the curve to the destination lane's coordinate frame."""
@@ -69,7 +79,105 @@ class LanePath:
         return math.sin(math.pi * progress) ** 2
 
 
+class TurnPath:
+    """The sharp way past a close obstacle: turn on one wheel, drive straight, turn back.
+
+    The crossing angle is solved from the two distances, so there is always
+    exactly one curve and it is only as sharp as it has to be. x0 and x1 are
+    the drive axle's start and end across the track (real cm from the starting
+    lane's centre) and forward is the distance the axle may use to get there.
+    A turn radius of half the wheel base means the inside wheel stands still.
+    Less than one wheel base of room needs a tighter turn (inside wheel in
+    reverse), down to turning on the spot."""
+
+    def __init__(self, s0, x0, x1, forward, heading=0.0):
+        self.s0 = float(s0)
+        self.side = 1.0 if x1 >= x0 else -1.0
+        self.target = x1                          # axle, across, when finished
+        self.radius = min(config.WHEEL_BASE_CM / 2, max(forward, 0.0) / 2)
+        r = self.radius
+        start = self.side * heading               # angle already turned toward that side
+        across = abs(x1 - x0)
+        # across = r(cos start - cos a) + straight sin a + r(1 - cos a)
+        # forward = r(sin a - sin start) + straight cos a + r sin a
+        # Removing "straight" leaves p sin a - q cos a = 2r, solved for a.
+        p = max(forward, 0.0) + r * math.sin(start)
+        q = across - r * (1.0 + math.cos(start))
+        size = max(math.hypot(p, q), 1e-9)
+        angle = math.asin(min(1.0, 2.0 * r / size)) + math.atan2(q, p)
+        self.angle = min(math.pi / 2, max(0.0, angle))
+        rise = r * (math.cos(start) - math.cos(self.angle))
+        fall = r * (1.0 - math.cos(self.angle))
+        straight = max(0.0, across - rise - fall) / max(math.sin(self.angle), 1e-6)
+        # Axle poses (across, along, heading toward the side), for the checks and drawing.
+        poses = []
+        x = z = 0.0
+        for kind, begin, end in (("arc", start, self.angle), ("line", self.angle, self.angle),
+                                 ("arc", self.angle, 0.0)):
+            x_start, z_start = x, z
+            for i in range(25):
+                f = i / 24
+                if kind == "line":
+                    a = begin
+                    x = x_start + straight * f * math.sin(a)
+                    z = z_start + straight * f * math.cos(a)
+                else:
+                    a = begin + (end - begin) * f
+                    turn = 1.0 if end >= begin else -1.0
+                    x = x_start + turn * r * (math.cos(begin) - math.cos(a))
+                    z = z_start + turn * r * (math.sin(a) - math.sin(begin))
+                poses.append((x0 + self.side * x, z, self.side * a))
+        arm = config.CORNER_CAMERA_TO_AXLE_CM
+        z0 = -arm * math.cos(heading)             # the axle, seen from the camera now
+        self.poses = [(px, z0 + pz, h) for px, pz, h in poses]
+        # The same curve as the camera moves along it, for offset_at and the overlays.
+        self._camera = []
+        for px, pz, h in self.poses:
+            along = pz + arm * math.cos(h)
+            if not self._camera or along > self._camera[-1][0]:
+                self._camera.append((along, (px + arm * math.sin(h)) * lane_scale(), h))
+        self.x0 = self._camera[0][1]
+        self.x1 = self._camera[-1][1]
+        self.length = max(self._camera[-1][0], 5.0)
+
+    @property
+    def s_end(self):
+        return self.s0 + self.length
+
+    def _at(self, s, column):
+        d = s - self.s0
+        table = self._camera
+        if d <= table[0][0]:
+            return table[0][column]
+        for a, b in zip(table, table[1:]):
+            if d <= b[0]:
+                f = (d - a[0]) / (b[0] - a[0])
+                return a[column] + f * (b[column] - a[column])
+        return table[-1][column]
+
+    def offset_at(self, s):
+        return self._at(s, 1)
+
+    def heading_at(self, s):
+        return self._at(s, 2)
+
+    def steering_blend(self, s):
+        return 0.0                                # the planner drives the wheels itself
+
+
+def wheel_section(x, z, sin_h, cos_h):
+    """Axle centre and outside half-width, referenced to the camera in real cm."""
+    arm = config.CORNER_CAMERA_TO_AXLE_CM
+    half_width = (config.WHEEL_BASE_CM + config.CAR_WHEEL_WIDTH_CM) / 2
+    return x - arm*sin_h, z - arm*cos_h, half_width
+
+
 def vehicle_points(path, s_car, x_car, heading, lookahead, rng=None, step=5.0):
+    points, look, _ = vehicle_plan(path, s_car, x_car, heading, lookahead, rng, step)
+    return points, look
+
+
+def vehicle_plan(path, s_car, x_car, heading, lookahead, rng=None, step=5.0):
     """The path ahead of the car, in the vehicle frame (x right, z ahead,
     controller units), plus the lookahead point. path None = lane centre.
     heading + is nose right, as the controller uses it."""
@@ -77,18 +185,26 @@ def vehicle_points(path, s_car, x_car, heading, lookahead, rng=None, step=5.0):
     rng = rng if rng is not None else getattr(config, "PLAN_RANGE_CM", 100.0)
     ch, sh = math.cos(heading), math.sin(heading)
     pts = []
+    edges = [[], []] if path is not None else []
     n = max(2, int(rng / step))
     for i in range(n + 1):
         dz_true = rng * i / n
         xp = path.offset_at(s_car + dz_true) if path is not None else 0.0
         rel_x = xp - x_car
         dz = dz_true * k
-        pts.append([rel_x * ch - dz * sh, rel_x * sh + dz * ch])
+        x, z = rel_x * ch - dz * sh, rel_x * sh + dz * ch
+        pts.append([x, z])
+        if edges:
+            h = path.heading_at(s_car + dz_true) - heading
+            sin_h, cos_h = math.sin(h), math.cos(h)
+            axle_x, axle_z, half = wheel_section(x / k, z / k, sin_h, cos_h)
+            for trace, side in zip(edges, (-half, half)):
+                trace.append([(axle_x + side*cos_h)*k, (axle_z - side*sin_h)*k])
     look_true = lookahead / k
     xl = path.offset_at(s_car + look_true) if path is not None else 0.0
     rel_x = xl - x_car
     look = [rel_x * ch - lookahead * sh, rel_x * sh + lookahead * ch]
-    return pts, look
+    return pts, look, edges
 
 
 def publish(plan):
@@ -134,12 +250,13 @@ def draw_camera(frame, plan, detector):
         return frame
     changing = plan.get("state") == "CHANGE_LANE"
     color = (255, 200, 0) if changing else (120, 255, 120)   # BGR: cyan-ish when changing, green when straight
-    prev = None
-    for x, z in plan.get("pts", []):
-        p = _floor_to_pixel(x, z, w, h, pose)
-        if p is not None and prev is not None and 0 <= p[1] < h and 0 <= prev[1] < h:
-            cv2.line(frame, prev, p, color, 2, cv2.LINE_AA)
-        prev = p
+    for points, thickness in [(edge, 1) for edge in plan.get("edges", [])] + [(plan.get("pts", []), 2)]:
+        prev = None
+        for x, z in points:
+            p = _floor_to_pixel(x, z, w, h, pose)
+            if p is not None and prev is not None and 0 <= p[1] < h and 0 <= prev[1] < h:
+                cv2.line(frame, prev, p, color, thickness, cv2.LINE_AA)
+            prev = p
     look = plan.get("look")
     if look:
         p = _floor_to_pixel(look[0], look[1], w, h, pose)
@@ -324,12 +441,13 @@ def draw_birdseye(img, plan, view):
     import cv2
     changing = plan.get("state") == "CHANGE_LANE"
     color = (255, 200, 0) if changing else (120, 255, 120)
-    prev = None
-    for x, z in plan.get("pts", []):
-        p = view._to_px(x, z)
-        if prev is not None:
-            cv2.line(img, prev, p, color, 2, cv2.LINE_AA)
-        prev = p
+    for points, thickness in [(edge, 1) for edge in plan.get("edges", [])] + [(plan.get("pts", []), 2)]:
+        prev = None
+        for x, z in points:
+            p = view._to_px(x, z)
+            if prev is not None:
+                cv2.line(img, prev, p, color, thickness, cv2.LINE_AA)
+            prev = p
     look = plan.get("look")
     if look:
         p = view._to_px(look[0], look[1])

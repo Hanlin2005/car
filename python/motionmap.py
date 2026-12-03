@@ -1,0 +1,189 @@
+"""Run-local motion estimates. Map axes are right and forward, in centimeters."""
+import math
+import threading
+import time
+
+import config
+
+
+def _rotate(q, v):
+    """Rotate from BNO085 sensor coordinates into its game-rotation frame."""
+    w, x, y, z = q
+    a, b, c = v
+    tx, ty, tz = 2*(y*c-z*b), 2*(z*a-x*c), 2*(x*b-y*a)
+    return (a+w*tx+y*tz-z*ty, b+w*ty+z*tx-x*tz, c+w*tz+x*ty-y*tx)
+
+
+def world_point(x, z, pose):
+    px, pz, h = pose
+    s, c = math.sin(h), math.cos(h)
+    return (px+c*x+s*z, pz-s*x+c*z)
+
+
+def solid(lane):
+    return (lane is not None and lane.lane_confirmed and lane.lane_pos is not None
+            and lane.left_lane_exists and lane.right_lane_exists)
+
+
+class InertialMap:
+    """The diagnostic pose has exactly one motion input: timestamped IMU reports."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.yaw_sample = None
+        self.reset()
+
+    def reset(self):
+        with self.lock:
+            self.pose = (0., 0., 0.)
+            self.vx = self.vz = 0.
+            self.previous = self.axes = self.last_ms = None
+            self.bias = [0., 0.]
+            self.samples = 0
+            self.interrupted = False
+            self.anchor = self.candidate = None
+            self.anchor_frames = 0
+            self.objects = []
+            self.pending = []
+            self.trail = [(0., 0.)]
+
+    def sample(self, ms, qw, qx, qy, qz, ax, ay, az):
+        norm = math.sqrt(qw*qw + qx*qx + qy*qy + qz*qz)
+        if not 0.8 < norm < 1.2:
+            return
+        q = tuple(v/norm for v in (qw,qx,qy,qz))
+        fx, fy, _ = _rotate(q, config.IMU_FORWARD_AXIS)
+        size = math.hypot(fx,fy)
+        if size < .5:
+            return
+        fx, fy = fx/size, fy/size
+        a, b, _ = _rotate(q, (ax,ay,az))
+        with self.lock:
+            self.yaw_sample = (time.monotonic(), math.atan2(fx, fy))
+            dt = 0 if self.last_ms is None else ((ms-self.last_ms) % (2**32)) / 1000
+            self.last_ms = ms
+            if self.samples < 25:
+                if dt > config.IMU_MAX_AGE_S or math.hypot(a,b) > .4:
+                    self.samples = 0
+                    self.bias = [0.,0.]
+                    return
+                self.samples += 1
+                for i, value in enumerate((a,b)):
+                    self.bias[i] += (value-self.bias[i]) / self.samples
+                self.axes = fx, fy
+                return
+            if dt > config.IMU_MAX_AGE_S:
+                self.interrupted = True
+            if self.interrupted or dt <= 0:
+                return
+            ex, ey = self.axes
+            h = math.atan2(ey*fx-ex*fy, ex*fx+ey*fy)
+            a, b = (a-self.bias[0])*100, (b-self.bias[1])*100
+            accel = (ey*a-ex*b, ex*a+ey*b)
+            old = self.previous or accel
+            self.previous = accel
+            vx = self.vx + (old[0]+accel[0])*dt/2
+            vz = self.vz + (old[1]+accel[1])*dt/2
+            x, z, _ = self.pose
+            self.pose = (x+(self.vx+vx)*dt/2, z+(self.vz+vz)*dt/2, h)
+            self.vx, self.vz = vx, vz
+            if math.dist(self.trail[-1], self.pose[:2]) >= 2:
+                self.trail.append(self.pose[:2])
+                if len(self.trail) > 1500:
+                    self.trail = self.trail[::2]
+
+    def yaw(self, now):
+        with self.lock:
+            if self.yaw_sample and now-self.yaw_sample[0] <= config.IMU_MAX_AGE_S:
+                return self.yaw_sample[1]
+
+    def observe(self, lane, objects, now):
+        with self.lock:
+            if (self.samples < 25 or self.interrupted or self.yaw_sample is None
+                    or now-self.yaw_sample[0] > config.IMU_MAX_AGE_S):
+                return
+            # Place the camera relative to the reference point at the drive axle.
+            camera = (*world_point(0, config.CORNER_CAMERA_TO_AXLE_CM, self.pose), self.pose[2])
+            if self.anchor is None:
+                if solid(lane):
+                    fix = (lane.lane_pos*config.LANE_WIDTH_TRUE_CM, lane.heading)
+                    stable = (self.candidate and abs(fix[0]-self.candidate[0]) < config.LANE_JUMP_CM
+                              and abs(fix[1]-self.candidate[1]) < config.MERGE_POSE_HEADING_GATE)
+                    self.anchor_frames = self.anchor_frames+1 if stable else 1
+                    self.candidate = fix
+                    if self.anchor_frames >= 3:
+                        self.anchor = (camera, *fix)
+                else:
+                    self.anchor_frames = 0
+            candidates = []
+            for obj in objects:
+                if obj.clipped or obj.forward_cm is None or obj.lateral_cm is None:
+                    continue
+                point = world_point(obj.lateral_cm,obj.forward_cm,camera)
+                if any(math.dist(point,p) < config.LANE_WIDTH_TRUE_CM/2 for p in self.objects):
+                    continue
+                if any(math.dist(point,p) < config.LANE_JUMP_CM for p in self.pending):
+                    self.objects.append(point)
+                candidates.append(point)
+            self.pending = candidates
+
+    def scene(self):
+        with self.lock:
+            status = "Hold still · zeroing IMU" if self.samples < 25 else "IMU only"
+            if self.yaw_sample is None or time.monotonic()-self.yaw_sample[0] > config.IMU_MAX_AGE_S:
+                status = "Waiting for IMU"
+            if self.interrupted:
+                status = "IMU gap · reset on next Run"
+            return dict(pose=self.pose, anchor=self.anchor, objects=list(self.objects),
+                        trail=list(self.trail), label=status, width=config.LANE_WIDTH_TRUE_CM,
+                        count=config.LANE_COUNT, axle=config.CORNER_CAMERA_TO_AXLE_CM,
+                        wheels=[config.WHEEL_BASE_CM,config.CAR_WHEEL_WIDTH_CM,config.CAR_WHEEL_DIAMETER_CM],
+                        body=[config.CAR_WIDTH_CM, config.CAR_LENGTH_CM])
+
+
+class LaneMapPose:
+    """Camera pose across the lane map, predicted by IMU rotation and axle travel."""
+    def __init__(self):
+        self.x = self.z = self.heading = 0.
+        self.previous = self.candidate = None
+        self.locked = False
+        self.fix_frames = 0
+        self.corrected = False
+
+    def update(self, lane, yaw, wheel, fresh, merging):
+        self.corrected = False
+        if yaw is None or not fresh:
+            self.__init__()
+            return None
+        if self.previous:
+            old_yaw, old_wheel = self.previous
+            dh = math.remainder(yaw-old_yaw, 2*math.pi)
+            ds = wheel-old_wheel
+            if abs(ds) > config.CAR_LENGTH_CM or abs(dh) > .7:
+                self.__init__()
+            else:
+                old = self.heading
+                self.heading += dh
+                arm = config.CORNER_CAMERA_TO_AXLE_CM
+                self.x += ds*math.sin(old+dh/2) + arm*(math.sin(self.heading)-math.sin(old))
+                self.z += ds*math.cos(old+dh/2) + arm*(math.cos(self.heading)-math.cos(old))
+        self.previous = yaw,wheel
+        if solid(lane):
+            x = lane.lane_pos * config.LANE_WIDTH_TRUE_CM
+            h = lane.heading
+            steady = (self.candidate and abs(x-self.candidate[0]) <= config.LANE_JUMP_CM
+                      and abs(h-self.candidate[1]) <= config.MERGE_POSE_HEADING_GATE)
+            self.fix_frames = self.fix_frames+1 if steady else 1
+            self.candidate = x,h
+            plausible = (abs(x-self.x) <= config.LANE_JUMP_CM
+                         and abs(math.remainder(h-self.heading,2*math.pi)) <= config.MERGE_POSE_HEADING_GATE)
+            if self.fix_frames >= 2 and (plausible or not self.locked or not merging):
+                blend = config.ODOM_CAMERA_BLEND if self.locked and plausible else 1.
+                self.x += blend*(x-self.x)
+                self.heading += blend*math.remainder(h-self.heading,2*math.pi)
+                self.locked = self.corrected = True
+        else:
+            self.fix_frames = 0
+        return self if self.locked else None
+
+
+inertial = InertialMap()
