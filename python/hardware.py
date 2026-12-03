@@ -35,6 +35,7 @@ sensors = {
 # monotonic time this reading arrived here (None = never). ok False = the sensor was not found.
 imu = {"ok": False, "gx": 0.0, "gy": 0.0, "gz": 0.0, "qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0,
        "t": None, "count": 0,
+       "reset_note": "",         # what the last "Restart gyro" found
        "heard": None}            # t: last fresh reading. heard: last message from the sketch
 
 lidar_stats = {
@@ -103,6 +104,30 @@ def _on_imu(ok, gx, gy, gz, qw, qx, qy, qz, count):
         imu["t"] = time.monotonic()
 
 
+def _on_imu_reset(sda_was_low, scl_low, sda_still_low, pin_wired):
+    if scl_low:
+        note = "clock line (SCL) held low: check wiring"
+    elif sda_still_low:
+        note = "data line (SDA) stuck low: power off"
+    elif sda_was_low:
+        note = "data line was stuck, now freed"
+    else:
+        note = "lines looked normal"
+    if pin_wired:
+        note = "chip reset, " + note
+    imu["reset_note"] = note
+    print(f"Gyro restart: {note}")
+
+
+def reset_imu():
+    """Ask the sketch to restart the gyro and its I2C lines. Only for an idle car."""
+    with _lock:
+        _pending["imu_reset"] = True
+    imu["t"] = None                      # readings from before the restart no longer count
+    imu["reset_note"] = "restarting, no answer from the sketch yet"
+    inertial.reset()
+
+
 def _on_lidar(front, back, left, right, good, bad, nbytes):
     def cm(value):
         value = float(value)
@@ -136,6 +161,7 @@ def start():
     Bridge.provide("lidar", _on_lidar)
     Bridge.provide("sensors", _on_sensors)
     Bridge.provide("imu", _on_imu)
+    Bridge.provide("imu_reset", _on_imu_reset)
     Bridge.provide("inertial", inertial.sample)
     with _lock:
         _pending["mode"] = config.MODE if config.MODE in (
@@ -162,6 +188,9 @@ def pump(camera_brightness=None):
         rear1 = _pending["rear1"]
         rear2 = _pending["rear2"]
         head = _pending["head"]
+        restart_imu = _pending.pop("imu_reset", False)
+    if restart_imu:
+        _Bridge.notify("reset_imu")
     _Bridge.notify("set_mode", mode)
     _Bridge.notify("set_speed_control", bool(speed_control))
     _Bridge.notify("set_straight_hold", bool(straight_hold))

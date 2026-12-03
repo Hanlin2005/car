@@ -66,6 +66,7 @@ _PAGE = r"""<!DOCTYPE html>
   #livebox { margin: 0; padding: 8px; background: #0d0f09; border: 1px solid #3a3d2e; border-radius: 6px;
              font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; color: #9fd77a; white-space: pre; overflow-x: auto; }
   #livebox .bad { color: #e07a4a; }
+  #imu-reset { height: 40px; font-size: 14px; }
   @media (max-width: 760px) {
     .views { grid-template-columns: 1fr; }
     .scene canvas { height: min(24vh, 200px); }
@@ -208,6 +209,7 @@ _PAGE = r"""<!DOCTYPE html>
     <p id="help"></p>
     <p id="detail"></p>
     <pre id="livebox">Waiting for the car...</pre>
+    <button type="button" id="imu-reset">Restart gyro</button>
 
     <div class="opt" data-modes="drive">
       <h3>Lane following</h3>
@@ -858,6 +860,7 @@ function showLive(data) {
     lines.push("gyro x " + fx(imu.gx, 2) + " y " + fx(imu.gy, 2));
     lines.push("gyro z " + fx(imu.gz, 2) + " rad/s");
   }
+  if (imu && imu.reset) lines.push("last restart: " + imu.reset);
   const t = data.turn;
   if (t && t.wanted !== null && t.wanted !== undefined) {
     lines.push("");
@@ -1276,6 +1279,20 @@ async function haltAll() {
 }
 haltBtn.addEventListener("click", haltAll);
 
+const imuResetBtn = document.getElementById("imu-reset");
+imuResetBtn.addEventListener("click", async () => {
+  imuResetBtn.disabled = true;
+  let text = "Restarting gyro…";
+  try {
+    const res = await post("/imu-reset");
+    if (res.error) text = res.error;
+  } catch (err) {
+    text = "No answer from the car";
+  }
+  imuResetBtn.textContent = text;
+  setTimeout(() => { imuResetBtn.textContent = "Restart gyro"; imuResetBtn.disabled = false; }, 3000);
+});
+
 window.addEventListener("keydown", (event) => {
   if (event.target === speed || event.target === correction || event.target === straightHold ||
       event.target === speedControl ||
@@ -1592,7 +1609,7 @@ class _Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/obstacles.mjpg", "/raw.jpg", "/mode", "/run",
                     "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/base-duty", "/tune", "/merge", "/merge-test",
-                    "/all-lights", "/lane-change", "/scene"):
+                    "/all-lights", "/lane-change", "/scene", "/imu-reset"):
             return
         super().log_message(fmt, *args)
 
@@ -1692,6 +1709,12 @@ class _Handler(BaseHTTPRequestHandler):
                 modes.stop()
                 _apply(0.0, 0.0)
                 self._json(200, self._status(None))
+            elif path == "/imu-reset":
+                if modes.status()["running"] is not None:
+                    self._json(409, {"error": "Press Stop first"})
+                else:
+                    hardware.reset_imu()
+                    self._json(200, {"ok": True})
             elif path == "/straight-hold":
                 self._straight_hold()
             elif path == "/speed-control":
@@ -1841,7 +1864,8 @@ class _Handler(BaseHTTPRequestHandler):
         roll = math.degrees(math.atan2(2.0 * (qy * qz + qx * qw), -qx * qx - qy * qy + qz * qz + qw * qw))
         return {"ok": imu["ok"], "gx": round(imu["gx"], 3), "gy": round(imu["gy"], 3),
                 "gz": round(imu["gz"], 3), "yaw": round(yaw, 1), "pitch": round(pitch, 1),
-                "roll": round(roll, 1), "age": age, "heard": heard, "count": imu["count"]}
+                "roll": round(roll, 1), "age": age, "heard": heard, "count": imu["count"],
+                "reset": imu["reset_note"]}
 
     def _wheels_status(self):
         kind, left, right = hardware.pending_command()

@@ -25,3 +25,7 @@ const int HEADLIGHTS = 13;
 // Lidar TX goes to Serial1 RX. A4/A5 are a different I2C bus; the sensors
 // use the header pins labeled SDA and SCL, which Wire already owns.
 const int LIDAR_RX = 0;
+
+// Optional: wire the BNO085's RST pin to D2 and set this to 2. "Restart gyro" on the page then
+// resets the chip itself. -1: not wired.
+const int IMU_RESET = -1;
