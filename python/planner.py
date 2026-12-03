@@ -259,6 +259,7 @@ class Planner:
         self._request = None
         self._auto = False
         self.path = None
+        self._waiting_pose = False
 
     def request(self, direction):
         """Ask to change lanes. Ignored unless that side is available."""
@@ -296,11 +297,10 @@ class Planner:
         pass_front = INF
         if self.pass_obstacle is not None and not self.pass_obstacle.passed:
             pass_front = self.pass_obstacle.update(lane, objects, wheel_cm, mapped, (yaw_rate, turn_command))
-            if self.tight:
+            if self.tight and mapped is not None:
                 # The path past this box was checked to clear it, and the car is still crossing
                 # when it comes inside STOP_DISTANCE. Only a car really about to touch it stops.
-                touching = mapped is not None and self.pass_obstacle.touching(mapped)
-                pass_front = 0.0 if touching else INF
+                pass_front = 0.0 if self.pass_obstacle.touching(mapped) else INF
                 visible_front = INF        # the remembered box; others are in camera_front by lane
         self.front = min(self.front, visible_front, pass_front)
         if self.turn is not None:
@@ -529,6 +529,17 @@ class Planner:
         self.path = self.turn = None
         self.tight = False
         self.hold_offset = self.turn_command = self._turn_boost = 0.0
+        if outbound and self.mapped is None:
+            # A swerve needs the car's place in the lane, which takes two frames showing both
+            # lines. Carry on (the stop distance still applies) and try again.
+            if not self._waiting_pose:
+                print(f"Obstacle {self.pass_obstacle.remaining:.0f} cm ahead: "
+                      "waiting to see both lane lines before swerving")
+                self._waiting_pose = True
+            self.avoiding = False
+            self.home_lane = None
+            self.pass_obstacle = None
+            return
         if outbound:
             target_distance = self.ahead[self.lane_index][0]
             nearby = [PassObstacle(obj, self._lane.heading, self.pass_obstacle.wheel_cm)
@@ -541,8 +552,9 @@ class Planner:
                 self.short_pass = self.turn is not None
             if self.path is None:
                 self._fail(f"cannot pass the obstacle {self.pass_obstacle.remaining:.0f} cm ahead: "
-                           + ("no gyro pose" if self.mapped is None else f"no room on the {direction}"))
+                           f"no room on the {direction}")
                 return
+            self._waiting_pose = False
             self.tight = True
             shape = (f"sharp turn of {math.degrees(self.turn.angle):.0f} deg" if self.turn
                      else f"{self.path.length:.0f} cm path")
