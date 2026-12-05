@@ -442,7 +442,14 @@ CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as no
 # 201.5 = 30, 174.5 = 40, 160 = 50, 141.5 = 75, 129.5 = 100). Height kept at the measured 10.16 cm;
 # focal and horizon fitted: rms error 2.4%, worst point 4%. The camera tilt had changed since the
 # fit below (horizon 110.6 -> 98.65), which read everything 30-70% too far. Nearest visible floor: 21.7 cm.
-OBSTACLE_POSE = (308.0, 98.65, 10.16)
+# Refit 2026-12-05 after the new ball caster tilted the camera up (lane horizon ~120 vs ~103): five
+# in-lane placements read live from the detector's box bottom row, 12/16/20/30/40 in from under the
+# lens = rows 214.5/195/183/161/150. Height 10.4 cm (measured 104 mm). Fitted focal and horizon:
+# rms 4.3%, worst 7% at 100 cm (one image row there is ~5 cm). The old pose read 11-40% short.
+# A box one lane to the right at 20 in sat 8 rows higher (175 vs 183): lens distortion or roll at
+# the image edge, so edge readings run ~10% long. Not corrected.
+OBSTACLE_POSE = (272.9, 123.91, 10.4)
+# Previous: OBSTACLE_POSE = (308.0, 98.65, 10.16)
 # Previous fit, kept for reference:
 # OBSTACLE_POSE = (321.3, 110.6, 10.16)  # 2026-11-22 evening: height back to the real 4 in. The 5.3
                              # fit absorbed the old V>=190 mask cutting the bottom ~5 cm off the box;
