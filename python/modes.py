@@ -22,6 +22,12 @@ import tuning
 # name: (button label, what it does, moves the car by itself)
 MODES = collections.OrderedDict([
     ("drive", ("Lane following", "", True)),
+    ("merge_test", ("Merge test",
+                    "Lane following with a scripted lane change: the car centres itself, "
+                    "changes lane the chosen way, settles, and (out and back) returns. "
+                    "Prints a report card per leg: time, peak heading, overshoot, settle. "
+                    "Car in a lane with both lines in view. Obstacle avoidance is off.",
+                    True)),
     ("web", ("Manual driving",
              "Drive with the buttons or WASD / arrow keys. Releasing stops the car.",
              False)),
@@ -143,7 +149,7 @@ def request_lane_change(direction):
     if direction not in ("left", "right"):
         return False
     with _lock:
-        if _running != "drive":
+        if _running not in ("drive", "merge_test"):
             return False
         if direction == "left" and not _lane_left:
             return False
@@ -210,8 +216,9 @@ def run():
             return
         name = _selected
         car_link.stop()
-        config.MODE = name          # the sketch reads this (e-stop, web timeout)
-        hardware.set_mode(name)
+        sketch_name = "drive" if name == "merge_test" else name
+        config.MODE = sketch_name   # the sketch reads this (e-stop, web timeout)
+        hardware.set_mode(sketch_name)
         heartbeat()
         _stop_event = threading.Event()
         _running, _result, detail = name, "", ""
@@ -787,6 +794,7 @@ def _run_motor2(stop_event):
 _RUNNERS = {
     "web": _run_web,
     "drive": _run_drive,
+    "merge_test": _run_merge_test,
     "heading_align": _run_heading_align,
     "turn_test": _run_turn_test,
     "straight_test": _run_straight,

@@ -209,7 +209,7 @@ _PAGE = r"""<!DOCTYPE html>
     <p id="detail"></p>
     <pre id="livebox">Waiting for the car...</pre>
 
-    <div class="opt" data-modes="drive">
+    <div class="opt" data-modes="drive merge_test">
       <h3>Lane following</h3>
       <div id="lanes" class="hidden">
         <p class="note">Merge with the Left / Right buttons on the video. A greyed button means that lane is not in view, not clear, or the car is already at that edge. Each change prints its time, heading, overshoot and a verdict below.</p>
@@ -218,7 +218,15 @@ _PAGE = r"""<!DOCTYPE html>
       <div id="tune"></div>
     </div>
 
-    <div class="opt" data-modes="drive">
+    <div class="opt" data-modes="merge_test">
+      <h3>Merge test</h3>
+      <p class="note">Press Run with the car centred in a lane. Direction is the first change.</p>
+      <label class="check"><input type="radio" name="merge-dir" value="left"> Left</label>
+      <label class="check"><input type="radio" name="merge-dir" value="right"> Right</label>
+      <label class="check"><input id="merge-back" type="checkbox"> Out and back</label>
+    </div>
+
+    <div class="opt" data-modes="drive merge_test">
       <h3>Vision control</h3>
       <label class="check">
         <input id="vision" type="checkbox" checked>
@@ -232,7 +240,7 @@ _PAGE = r"""<!DOCTYPE html>
       <p class="note">1.0 is normal strength. Lower if it zigzags; raise only if it under-steers. Off drives straight and ignores the lane lines.</p>
     </div>
 
-    <div class="opt" data-modes="drive">
+    <div class="opt" data-modes="drive merge_test">
       <h3>Merge</h3>
       <label class="speed">Merge
         <input id="merge" type="range" min="0.5" max="3.0" step="0.1" value="1.0">
@@ -241,7 +249,7 @@ _PAGE = r"""<!DOCTYPE html>
       <p class="note">At 1.0× the requested crossing distance is 80 cm. For an obstacle pass, the planner uses the measured gap to shorten the curve.</p>
     </div>
 
-    <div class="opt" data-modes="drive">
+    <div class="opt" data-modes="drive merge_test">
       <h3>Lane-following duty</h3>
       <label class="speed">Duty
         <input id="base-duty" type="range" min="0" max="100" step="1" value="60">
@@ -259,7 +267,7 @@ _PAGE = r"""<!DOCTYPE html>
       <p class="note">Manual driving uses this speed.</p>
     </div>
 
-    <div class="opt" data-modes="drive web heading_align turn_test straight_test duty_test motor1_test motor2_test">
+    <div class="opt" data-modes="drive merge_test web heading_align turn_test straight_test duty_test motor1_test motor2_test">
       <h3>Encoder correction</h3>
       <label class="check">
         <input id="speed-control" type="checkbox">
@@ -329,7 +337,7 @@ _PAGE = r"""<!DOCTYPE html>
       <p id="sensors"></p>
     </div>
 
-    <details class="opt" id="rowcal" data-modes="drive">
+    <details class="opt" id="rowcal" data-modes="drive merge_test">
       <summary>Distance calibration (image row to real distance)</summary>
       <p class="note">1. Put an object on the floor at a measured distance from the lens. 2. Drag the pink line on the camera view to the object's bottom edge, where it touches the floor (or use the buttons / arrow keys). 3. Type the real distance and press Record. Repeat at 5 or more distances (for example 25, 30, 40, 50, 75, 100 cm). The short marks on the right edge of the video are where the current calibration puts those distances.</p>
       <div class="rowtools">
@@ -348,7 +356,7 @@ _PAGE = r"""<!DOCTYPE html>
       <p class="note">The points are saved on the car (row-distance-points.json in the app folder), so I can read them. The fit keeps the camera height from config and adjusts the horizon (and the focal length with 3 or more points).</p>
     </details>
 
-    <details class="opt" data-modes="drive">
+    <details class="opt" data-modes="drive merge_test">
       <summary>Hue calibration</summary>
       <label class="check">
         <input id="hue-enabled" type="checkbox" disabled>
@@ -361,7 +369,7 @@ _PAGE = r"""<!DOCTYPE html>
       <p id="hue-status" class="note" role="status">Adjust while parked until the preview highlights both tapes.</p>
     </details>
 
-    <details class="opt" id="obstacle-panel" data-modes="drive">
+    <details class="opt" id="obstacle-panel" data-modes="drive merge_test">
       <summary>Obstacle mask (orange segmentation)</summary>
       <img id="obstacle-mask" class="birdseye" alt="Camera view with only the orange pixels lit">
       <p class="hint">Lit pixels are what counts as orange. Boxes are blobs that passed the shape checks. Adjust OBSTACLE_HSV_RANGES in config.py until the obstacle is lit and the red tape is not.</p>
@@ -729,7 +737,7 @@ function apply(data) {
     breakSpin.classList.remove("held");
   }
   drawModes();
-  document.getElementById("lanes").classList.toggle("hidden", running !== "drive");
+  document.getElementById("lanes").classList.toggle("hidden", running !== "drive" && running !== "merge_test");
   showLanes(data);
   showCurrentLane(data.lane);
   showObstacle(data.obstacle);
@@ -1119,6 +1127,11 @@ function postVision() {
   post("/vision", {enabled: vision.checked, gain: Number(visionGain.value)}).catch(() => {});
 }
 vision.addEventListener("change", postVision);
+const mergeBack = document.getElementById("merge-back");
+document.querySelectorAll('input[name="merge-dir"]').forEach((el) => el.addEventListener("change", () => {
+  if (el.checked) post("/merge-test", {direction: el.value}).catch(() => {});
+}));
+mergeBack.addEventListener("change", () => post("/merge-test", {out_and_back: mergeBack.checked}).catch(() => {}));
 visionGain.addEventListener("input", postVision);
 
 function showMerge() {
@@ -1189,7 +1202,7 @@ function showCurrentLane(lane) {
     (lane.confirmed ? "" : " (unsure)") + where + " · " + seen;
 }
 function showLanes(data) {
-  const driving = running === "drive";
+  const driving = running === "drive" || running === "merge_test";
   const left = driving && !!data.lane_left;
   const right = driving && !!data.lane_right;
   laneLeft.classList.toggle("hidden", !driving);
@@ -1354,6 +1367,11 @@ async function refresh() {
       localStorage.setItem("visionGain", visionGain.value);
       showVision();
       visionSynced = true;
+    }
+    if (data.merge_test) {
+      const dir = document.querySelector('input[name="merge-dir"][value="' + data.merge_test.direction + '"]');
+      if (dir && !dir.checked) dir.checked = true;
+      if (mergeBack.checked !== !!data.merge_test.out_and_back) mergeBack.checked = !!data.merge_test.out_and_back;
     }
     // The server owns the merge sharpness, like the speed.
     if (typeof data.merge_sharpness === "number" && !mergeDragging &&
