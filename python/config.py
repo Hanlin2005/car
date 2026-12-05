@@ -280,7 +280,6 @@ AVOID_CLEARANCE_CM = 2.0     # clearance beyond the outer wheel and the observed
 # The sharp pass, used when the smooth curve does not fit: turn on one wheel, drive straight, turn back.
 AVOID_TURN_MARGIN_CM = 4.0   # finish the shift this much earlier still (reaction delay, wheel scrub)
 AVOID_SPARE_CM = 1.5         # aim this much past the clearance when the box reaches into the next lane
-AVOID_TOUCH_CM = 0.5         # during the sharp pass, stop only if the car gets this close to the box
 AVOID_TURN_PUSH_PCT_PER_S = 90.0  # extra duty per second while a one-wheel turn is not getting going
 AVOID_TURN_DONE_RAD = 0.08   # the turn back is finished when the heading is this close to the lane
 AVOID_PREFER_SIDE = "right"  # from the middle lane, pass on this side unless the box clearly sits on

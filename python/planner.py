@@ -156,26 +156,20 @@ class PassObstacle:
                 return False
             sin_h, cos_h = math.sin(h), math.cos(h)
             axle_x, axle_z, _ = lanepath.wheel_section(x, i, sin_h, cos_h)
-            for cx, cz, half_length, half_width in _footprint(axle_x, axle_z, sin_h, cos_h):
-                extent = half_length*abs(sin_h) + half_width*abs(cos_h)
-                if cx - extent < 0 or cx + extent > track_width:
-                    return False
-                if any(not o._rectangle_clear(cx, cz, sin_h, cos_h, half_length, half_width)
-                       for o in obstacles):
-                    return False
+            if not self._pose_fits(axle_x, axle_z, sin_h, cos_h, obstacles, track_width):
+                return False
         return True
 
-    def clear_of_pose(self, axle_x, axle_z, heading, clearance=None):
-        """Is the whole car, with its axle there, clear of this obstacle?"""
-        sin_h, cos_h = math.sin(heading), math.cos(heading)
-        return all(self._rectangle_clear(cx, cz, sin_h, cos_h, half_length, half_width, clearance)
-                   for cx, cz, half_length, half_width in _footprint(axle_x, axle_z, sin_h, cos_h))
-
-    def touching(self, mapped):
-        """The car, where it is right now, is about to touch the obstacle."""
-        s, c = math.sin(mapped.heading), math.cos(mapped.heading)
-        axle_x, axle_z, _ = lanepath.wheel_section(mapped.x, 0.0, s, c)
-        return not self.clear_of_pose(axle_x, axle_z, mapped.heading, config.AVOID_TOUCH_CM)
+    @staticmethod
+    def _pose_fits(x, z, sin_h, cos_h, obstacles, track_width):
+        for cx, cz, half_length, half_width in _footprint(x, z, sin_h, cos_h):
+            extent = half_length*abs(sin_h) + half_width*abs(cos_h)
+            if cx - extent < 0 or cx + extent > track_width:
+                return False
+            if any(not obj._rectangle_clear(cx, cz, sin_h, cos_h, half_length, half_width)
+                   for obj in obstacles):
+                return False
+        return True
 
     def _corridor_clear(self, car_x, heading, car_z=0.0):
         """Separating axes of the car swept one stop distance along its current heading,
@@ -188,8 +182,8 @@ class PassObstacle:
         return self._rectangle_clear(car_x + mid*s, car_z + mid*c, s, c,
                                      half_length, _half_car_width())
 
-    def _rectangle_clear(self, cx, cz, s, c, half_length, half_width, clearance=None):
-        clearance = config.AVOID_CLEARANCE_CM if clearance is None else clearance
+    def _rectangle_clear(self, cx, cz, s, c, half_length, half_width):
+        clearance = config.AVOID_CLEARANCE_CM
         depth = max(0., config.AVOID_RETURN_MARGIN_CM - config.CAR_LENGTH_CM)
         dx = self.center - cx
         dz = self.remaining + depth/2 - cz
@@ -222,7 +216,7 @@ class Planner:
         self._last_offset = None
         self.short_pass = False
         self.turn = None               # lanepath.TurnPath while turning sharply past an obstacle
-        self.tight = False             # passing on a TurnPath: only actual contact stops the car
+        self.tight = False             # hold the planned lateral offset while passing
         self.hold_offset = 0.0         # cm from the lane centre to hold until the obstacle is behind
         self.turn_command = 0.0        # rad/s asked for by the sharp pass, + = left
         self._turn_boost = 0.0         # extra duty when a one-wheel turn does not get going
@@ -259,6 +253,7 @@ class Planner:
         self._request = None
         self._auto = False
         self.path = None
+        self._waiting_pose = False
 
     def request(self, direction):
         """Ask to change lanes. Ignored unless that side is available."""
@@ -293,18 +288,11 @@ class Planner:
         visible_front = min((o.forward_cm for o in objects if o.forward_cm is not None
                              and abs(o.lateral_cm) <= corridor + o.half_width_cm), default=INF)
         wheel_cm = self._odom if wheel_cm is None else wheel_cm
-        pass_front = INF
         if self.pass_obstacle is not None and not self.pass_obstacle.passed:
-            pass_front = self.pass_obstacle.update(lane, objects, wheel_cm, mapped, (yaw_rate, turn_command))
-            if self.tight:
-                # The path past this box was checked to clear it, and the car is still crossing
-                # when it comes inside STOP_DISTANCE. Only a car really about to touch it stops.
-                touching = mapped is not None and self.pass_obstacle.touching(mapped)
-                pass_front = 0.0 if touching else INF
-                visible_front = INF        # the remembered box; others are in camera_front by lane
-        self.front = min(self.front, visible_front, pass_front)
-        if self.turn is not None:
-            self.front = pass_front        # the camera and lidar see the very box being turned around
+            # Memory determines when the rear has passed and we can return home.
+            # Only current sensor observations can trigger an obstacle stop.
+            self.pass_obstacle.update(lane, objects, wheel_cm, mapped, (yaw_rate, turn_command))
+        self.front = min(self.front, visible_front)
         self._set_available(lane, obstacles)
 
         if self._hold:
@@ -314,27 +302,11 @@ class Planner:
         if self.state == IDLE:
             return self.state, 0.0, 0.0
 
-        # A box first seen inside the stop distance: turn around it rather than sit in front of it.
-        if (self.state in (FOLLOW_LANE, SLOW, STOP) and not self.cornering and not self.avoiding
-                and self.front <= config.STOP_DISTANCE_CM and obstacles.front > config.STOP_DISTANCE_CM
-                and mapped is not None and not telemetry.get("estop")):
-            self._consider_avoid(objects, wheel_cm)
-            self._consider_request(now, objects)
-            if self.state == CHANGE_LANE:
-                return self._changing(lane, obstacles, now, yaw_rate)
-            if self._hold:
-                return self.state, 0.0, 0.0
-
-        if (self.pass_obstacle is not None and not self.pass_obstacle.passed
-                and self.front <= config.STOP_DISTANCE_CM):
-            self._fail("insufficient obstacle clearance")
-            return self.state, 0.0, 0.0
-
-        # Safety first. A missing lane is handled by LaneFollower: it drives
-        # straight through short gaps and stops after LANE_LOST_TIMEOUT_S.
-        if telemetry.get("estop") or self.front <= (0.0 if self.turn else config.STOP_DISTANCE_CM):
-            if self.state == CHANGE_LANE and self.avoiding:
-                self._fail("obstacle stop during avoidance")
+        if telemetry.get("estop") or self.front <= config.STOP_DISTANCE_CM:
+            if self.avoiding:
+                reason = ("hardware emergency stop" if telemetry.get("estop")
+                          else f"obstacle observed ahead at {self.front:.0f} cm")
+                self._fail(reason)
                 return self.state, 0.0, 0.0
             self.state = STOP
             self.phase = None
@@ -529,20 +501,32 @@ class Planner:
         self.path = self.turn = None
         self.tight = False
         self.hold_offset = self.turn_command = self._turn_boost = 0.0
+        if outbound and self.mapped is None:
+            # A swerve needs the car's place in the lane, which takes two frames showing both
+            # lines. Hold the wheels until we can construct the first path.
+            if not self._waiting_pose:
+                print(f"Obstacle {self.pass_obstacle.remaining:.0f} cm ahead: "
+                      "waiting to see both lane lines before swerving")
+                self._waiting_pose = True
+            self.avoiding = False
+            self.home_lane = None
+            self.pass_obstacle = None
+            self.state = STOP
+            return
         if outbound:
             target_distance = self.ahead[self.lane_index][0]
             nearby = [PassObstacle(obj, self._lane.heading, self.pass_obstacle.wheel_cm)
                       for obj in objects if obj.lane_pos is not None and obj.forward_cm is not None
                       and (obj.lane_index != self.lane_index or obj.forward_cm != target_distance)]
             self.path = self._plan_change(direction, self.pass_obstacle, nearby)
-            if self.path is None:
-                # The smooth curve does not fit: take the sharper one.
-                self.path = self.turn = self._plan_turn(direction, self.pass_obstacle, nearby)
-                self.short_pass = self.turn is not None
+            if isinstance(self.path, lanepath.TurnPath):
+                self.turn = self.path
+                self.short_pass = True
             if self.path is None:
                 self._fail(f"cannot pass the obstacle {self.pass_obstacle.remaining:.0f} cm ahead: "
-                           + ("no gyro pose" if self.mapped is None else f"no room on the {direction}"))
+                           f"no room on the {direction}")
                 return
+            self._waiting_pose = False
             self.tight = True
             shape = (f"sharp turn of {math.degrees(self.turn.angle):.0f} deg" if self.turn
                      else f"{self.path.length:.0f} cm path")
@@ -592,7 +576,7 @@ class Planner:
         # length plus clearance before the box. A shortened one is sharper than the pursuit
         # steering can follow, so a closer box gets the sharp turn instead (_plan_turn).
         if obstacle.remaining - config.CORNER_CAMERA_TO_AXLE_CM - config.AVOID_CLEARANCE_CM < normal_length:
-            return None
+            return self._plan_turn(direction, obstacle, nearby)
         path = lanepath.LanePath(self._odom, x0, x1, normal_length, heading)
         return path if obstacle.fits_path(path, center, nearby) else None
 
@@ -625,8 +609,18 @@ class Planner:
                    - config.AVOID_CLEARANCE_CM - config.AVOID_TURN_MARGIN_CM)
         forward = min(forward, config.LANE_CHANGE_LENGTH_CM / max(config.MERGE_SHARPNESS, 0.1))
         path = lanepath.TurnPath(self._odom, axle - center, target - center, forward, heading)
-        clear = all(o.clear_of_pose(center + x, z, h) for o in nearby for x, z, h in path.poses)
-        return path if clear else None
+        obstacles = (obstacle, *nearby)
+        track_width = config.LANE_COUNT * config.LANE_WIDTH_TRUE_CM
+        for x, z, h in path.poses:
+            if not obstacle._pose_fits(center+x, z, math.sin(h), math.cos(h), obstacles, track_width):
+                return None
+        # Check the straight leg alongside the box until the rear has cleared it.
+        x, z, _ = path.poses[-1]
+        end = obstacle.remaining + config.AVOID_RETURN_MARGIN_CM
+        for along in range(math.floor(z), math.ceil(end) + 1):
+            if not obstacle._pose_fits(center+x, along, 0.0, 1.0, obstacles, track_width):
+                return None
+        return path
 
     def _advance_turn(self, yaw_rate):
         """Move the sharp pass on a phase from the gyro pose. True when it is finished.

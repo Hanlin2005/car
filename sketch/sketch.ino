@@ -583,6 +583,7 @@ void setup() {
   Bridge.provide("set_lamps", set_lamps);
   Bridge.provide("set_all_lights", set_all_lights);
   Bridge.provide("set_camera_light", set_camera_light);
+  Bridge.provide("reset_imu", reset_imu);
 
   setupMotors();
   setupEncoders();
@@ -648,6 +649,40 @@ void motorTest() {
   delay(3000);
 }
 
+// ========== Restart gyro (page button) ==========
+volatile bool imuResetAsked = false;       // set by the Bridge, acted on in loop() so I2C stays on one thread
+void reset_imu() { imuResetAsked = true; }
+
+void lineLow(int pin) { pinMode(pin, OUTPUT); digitalWrite(pin, LOW); delayMicroseconds(10); }
+void lineRelease(int pin) { pinMode(pin, INPUT_PULLUP); delayMicroseconds(10); }   // never driven high
+
+// Reset the gyro chip if its reset pin is wired, then free the I2C lines: a sensor interrupted in
+// the middle of a byte holds SDA low until it is clocked on. Wire.begin() takes the pins back.
+void restartImuBus() {
+  if (IMU_RESET >= 0) {
+    lineLow(IMU_RESET);
+    delay(10);
+    lineRelease(IMU_RESET);
+    delay(300);                            // the chip boots
+  }
+  Wire.end();
+  lineRelease(SDA);
+  lineRelease(SCL);
+  bool sdaWasLow = digitalRead(SDA) == LOW;
+  bool sclLow = digitalRead(SCL) == LOW;
+  for (int i = 0; i < 9; i++) {
+    lineLow(SCL);
+    lineRelease(SCL);
+  }
+  lineLow(SCL);                            // finish with a STOP: SDA rises while SCL is high
+  lineLow(SDA);
+  lineRelease(SCL);
+  lineRelease(SDA);
+  bool sdaStillLow = digitalRead(SDA) == LOW;
+  Wire.begin();
+  Bridge.notify("imu_reset", sdaWasLow, sclLow, sdaStillLow, IMU_RESET >= 0);
+}
+
 void loop() {
   lidarPoll();
 
@@ -660,6 +695,14 @@ void loop() {
   unsigned long now = millis();
 
   static unsigned long lastImuTry = 0, lastImuReport = 0;
+  if (imuResetAsked) {
+    imuResetAsked = false;
+    restartImuBus();
+    imuOk = false;
+    gyroX = gyroY = gyroZ = 0;
+    now = millis();
+    lastImuTry = now;                      // start it again after the usual retry wait
+  }
   if (!imuOk && now >= IMU_START_MS && now - lastImuTry >= IMU_RETRY_MS) {
     lastImuTry = now;
     imuOk = imu.begin(IMU_ADDRESS, Wire);
