@@ -69,6 +69,11 @@ HEADING_RATE_FILTER = 0.4    # 0-1, how much each new heading-rate sample counts
 # camera. The planner's distance for merges and blind travel uses nominal speed in this mode.
 # True: predict from left/right encoder distances and correct with the camera.
 POSE_FROM_ENCODERS = False
+# Which encoders count as the distance driven: "both" (average), "left", "right" or "none".
+# 2026-12-05: the PCB's right-wheel channel is unreliable (reverse dead, encoder doubtful), so
+# only the left encoder is trusted. "none" freezes the wheel distance: the pose then comes from
+# the gyro heading and the camera alone, and the planner advances paths at NOMINAL_SPEED_CMPS.
+ODOM_WHEELS = "left"
 # How hard each good camera frame pulls the pose (1 = snap, 0 = encoders only). With
 # POSE_FROM_ENCODERS = False it is the weight of each new camera reading (1 = use it raw).
 ODOM_CAMERA_BLEND = 0.5      # camera-only pose: weight of each new camera frame (0.3-1.0 all stable in simulation). Was 0.6 with encoders, 0.25 before that. The caster yaws the car without the encoders seeing it,

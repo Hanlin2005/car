@@ -19,6 +19,7 @@ direction +1 = right-hand corner, -1 = left-hand corner.
 import math
 from dataclasses import dataclass
 
+import car_link
 import config
 
 
@@ -201,7 +202,7 @@ class CornerTurn:
     def _distance(self, telemetry, moving, dt):
         """cm driven this tick: the encoders, or an assumed speed if they stay frozen."""
         try:
-            enc = 0.5 * (float(telemetry["left_dist"]) + float(telemetry["right_dist"]))
+            enc = car_link.wheel_cm(telemetry) if car_link.trusted_wheels() else None
         except (KeyError, TypeError, ValueError):
             enc = None
         step = 0.0

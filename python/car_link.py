@@ -4,10 +4,26 @@ hardware.py talks to the Uno Q microcontroller. This is the small API the
 rest of the program uses: set a speed, set a raw duty cycle, or read telemetry.
 """
 
+import config
 import hardware
 
 # Latest wheel data. Speeds are cm/s, distances are cm since startup.
 telemetry = hardware.telemetry
+
+
+def trusted_wheels():
+    """Telemetry keys of the encoders config.ODOM_WHEELS says to believe."""
+    choice = str(getattr(config, "ODOM_WHEELS", "both")).lower()
+    return {"left": ("left_dist",), "right": ("right_dist",), "none": ()}.get(choice, ("left_dist", "right_dist"))
+
+
+def wheel_cm(tel=None):
+    """Distance driven in cm from the trusted encoder(s) (0.0 when none is trusted)."""
+    tel = telemetry if tel is None else tel
+    keys = trusted_wheels()
+    if not keys:
+        return 0.0
+    return sum(float(tel.get(k, 0.0)) for k in keys) / len(keys)
 
 
 def set_wheel_speeds(left, right):

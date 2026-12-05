@@ -365,7 +365,7 @@ def _run_drive(stop_event, script=None):
             lane = None            # no fresh frame: treat as no lane
         last_id = frame_id
         elapsed = now - odom_t
-        wheel_cm = 0.5 * (car_link.telemetry["left_dist"] + car_link.telemetry["right_dist"])
+        wheel_cm = car_link.wheel_cm()
         wheel_fresh = now - car_link.telemetry.get("t", 0) <= config.IMU_MAX_AGE_S
         mapped = local_pose.update(lane, inertial.yaw(now), wheel_cm, wheel_fresh,
                                    planner.state == CHANGE_LANE or planner.avoiding)

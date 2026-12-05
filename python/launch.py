@@ -7,6 +7,7 @@ rising until the encoders see both of them move, and only then is the steering
 eased in.
 """
 
+import car_link
 import config
 
 STOPPED, RAMP, BLEND, RUN = "stopped", "ramp", "blend", "run"
@@ -31,7 +32,7 @@ class Launcher:
 
     def skip(self, telemetry):
         """Something else is driving the wheels: count them as moving."""
-        self._start_blend((float(telemetry.get("left_dist", 0.0)), float(telemetry.get("right_dist", 0.0))))
+        self._start_blend(tuple(float(telemetry.get(k, 0.0)) for k in car_link.trusted_wheels()))
         self.state = RUN
 
     def apply(self, left, right, telemetry, dt):
@@ -40,7 +41,10 @@ class Launcher:
             self.reset()
             return left, right
         dt = max(0.0, min(dt, 0.2))
-        dist = (float(telemetry.get("left_dist", 0.0)), float(telemetry.get("right_dist", 0.0)))
+        dist = tuple(float(telemetry.get(k, 0.0)) for k in car_link.trusted_wheels())
+        if not dist:                # no encoder is trusted: nothing to wait for
+            self.skip(telemetry)
+            return left, right
         if self.state == STOPPED:
             self._start_ramp(dist)
 
@@ -56,8 +60,9 @@ class Launcher:
                     self._time += dt
                     if self._time >= config.LAUNCH_GIVE_UP_S:
                         self.encoders_ok = False
-                        print("Launch: the encoders did not see both wheels move "
-                              f"(left {dist[0] - self._ref[0]:+.1f} cm, right {dist[1] - self._ref[1]:+.1f} cm). "
+                        moved_cm = ", ".join(f"{k[:-5]} {now - then:+.1f} cm"
+                                             for k, now, then in zip(car_link.trusted_wheels(), dist, self._ref))
+                        print(f"Launch: the trusted encoders did not see the wheels move ({moved_cm}). "
                               "Steering anyway.")
                         self._start_blend(dist)
             if self.state == RAMP:
