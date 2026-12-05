@@ -93,6 +93,7 @@ TUNE_GROUPS = [
         ('STOP_AT_BEND_FRAMES', 'Frames in a row before stopping', 1, 10, 1),
     ]),
     ("Stopping", [
+        ('AUTO_AVOID', 'Pass an obstacle on our own (1) or just stop (0)', 0, 1, 1),
         ('STOP_DISTANCE_CM', 'Stop for obstacles within (cm)', 15, 100, 1),
         ('SLOW_DISTANCE_CM', 'Slow for obstacles within (cm)', 20, 200, 5),
         ('SIDE_CLEAR_DISTANCE_CM', 'Side clearance to change lanes (cm)', 10, 200, 5),
