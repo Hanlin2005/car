@@ -290,6 +290,7 @@ class LaneDetector:
             self._lane = lane_kind
         if pos is not None:
             self._pos = pos
+        ahead_cm = self._ahead_cm(left, right, w, h)
         info = LaneInfo(offset=offset, heading=heading,
                         left_lane_exists=left is not None,
                         right_lane_exists=right is not None,
@@ -299,9 +300,10 @@ class LaneDetector:
                         lane_confirmed=confirmed,
                         lane_pos=pos,
                         bend_curvature=self._bend_curvature(left, right, w, h),
-                        ahead_cm=self._ahead_cm(left, right, w, h),
+                        ahead_cm=ahead_cm,
                         lane_map=lane_map,
-                        corner=self._corner(red_mask, yellow_mask, roi_top, w, h),
+                        corner=self._corner(red_mask, yellow_mask, roi_top, w, h,
+                                            ahead_cm, offset, heading),
                         tape_observations=tuple((color, u * config.LANE_WIDTH_CM, phi)
                                                 for line, color, u, phi in floor or ()
                                                 if len(line.points) >= 3))
@@ -311,7 +313,7 @@ class LaneDetector:
 
     # ---- Floor-based lane localization --------------------------------
 
-    def _corner(self, red_mask, yellow_mask, roi_top, w, h):
+    def _corner(self, red_mask, yellow_mask, roi_top, w, h, ahead_cm=None, offset=None, heading=None):
         # Only with a learned camera pose: guessed geometry gives guessed corners.
         if not config.CORNER_TURN or self._horizon is None or self._lane_px is None:
             return None
@@ -319,7 +321,13 @@ class LaneDetector:
         if pose is None:
             return None
         mask = self._cv2.bitwise_or(red_mask, yellow_mask)
-        return corner.find(self._cv2, self._np, mask, roi_top, w, h, pose)
+        sight = corner.find(self._cv2, self._np, mask, roi_top, w, h, pose)
+        if sight is None and config.CORNER_TAPE_END_CM > 0 and ahead_cm is not None \
+                and ahead_cm < config.CORNER_TAPE_END_CM and offset is not None and heading is not None:
+            # The tape ends ahead without a recognisable kink: take it as the course's corner.
+            sight = corner.CornerSight(ahead_cm, 1 if config.CORNER_TAPE_END_DIRECTION >= 0 else -1,
+                                       offset, heading)
+        return sight
 
     def _ahead_cm(self, left, right, w, h):
         """Farthest floor distance (cm ahead of the camera) of either fitted line's samples."""

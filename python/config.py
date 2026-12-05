@@ -329,7 +329,9 @@ CORNER_MIN_RATE = 0.4        # rad/s wanted just before the end
 CORNER_TAPER_GAIN = 2.0      # rad/s wanted per rad still to turn
 CORNER_YAW_ACCEL = 1.8       # rad/s² when building turn rate from the approach
 CORNER_FF = 80.0             # duty % of wheel difference per rad/s wanted, before feedback
-CORNER_MAX_REVERSE_PCT = 45.0    # the inside wheel may reverse up to this
+CORNER_MAX_REVERSE_PCT = 0.0     # the inside wheel may reverse up to this. 0 since 2026-12-05: the PCB's
+                                 # right motor cannot reverse (pin 9 -> BIN1 open) and the test corner turns
+                                 # right, so the plan must not count on it. Was 45.
 CORNER_AIM_AFTER_DEG = 20.0  # after rotating this far, both lines of the new lane may reset the target
 CORNER_AIM_MIN_DEG = 40.0    # a camera target below this is the old lane or noise ...
 CORNER_AIM_MAX_DEG = 135.0   # ... and so is one above this
@@ -350,6 +352,13 @@ CORNER_ONSET_CM = 2.5        # sideways departure that marks the start of the be
 CORNER_MIN_DEV_CM = 7.0      # the tape must depart at least this far ...
 CORNER_MIN_ANGLE_DEG = 33.0  # ... and run off at least this steeply
 CORNER_MIN_PIXELS = 60       # smallest piece of tape considered
+# Second way to sight a corner (2026-12-05): the fitted tape simply ends ahead. The corner finder
+# above missed the test corner (the mask splits at the kink) while the tape extent fell 80 -> 55 ->
+# 44 -> 36 cm. When no proper sighting exists and the tape ends within CORNER_TAPE_END_CM, a sighting
+# is made at that distance in CORNER_TAPE_END_DIRECTION (+1 right, -1 left: the course's corner).
+# 0 turns this off.
+CORNER_TAPE_END_CM = 45.0
+CORNER_TAPE_END_DIRECTION = 1
 CORNER_CONFIRM_FRAMES = 4    # sightings that must agree ...
 CORNER_MISS_FRAMES = 3       # ... with no longer gap than this between them
 CORNER_MATCH_CM = 9.0        # how far a sighting may differ from the expected distance
@@ -380,7 +389,7 @@ BEND_RELEASE_PER_S = 0.6    # restore duty gradually as the bend clears
 # 40 stops the nose ~20-25 cm short at 56 cm/s (run 22:45: trigger at 40 cm -> ~1.5 tiles short with
 # the old 45). The nearest visible floor is 26 cm, so below ~30 there is no signal left.
 # Corner handling does not start while this is on. 0: drive bends and corners as usual.
-STOP_AT_BEND = 1
+STOP_AT_BEND = 0
 STOP_AT_BEND_AHEAD_CM = 40.0
 STOP_AT_BEND_RADIUS_CM = 60.0
 STOP_AT_BEND_FRAMES = 3

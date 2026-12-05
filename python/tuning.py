@@ -75,6 +75,8 @@ TUNE_GROUPS = [
         ('CORNER_OFFSET_GAIN', 'Approach/exit offset gain', 0, 0.2, 0.005),
         ('CORNER_ARM_CM', 'Commit when this close (cm)', 20, 70, 1),
         ('CORNER_CONFIRM_FRAMES', 'Sightings needed', 1, 10, 1),
+        ('CORNER_TAPE_END_CM', 'Also a corner when the tape ends within (cm, 0 off)', 0, 70, 1),
+        ('CORNER_TAPE_END_DIRECTION', 'Direction of that corner (+1 right, -1 left)', -1, 1, 2),
         ('CORNER_MIN_ANGLE_DEG', 'Minimum bend angle seen (deg)', 15, 70, 1),
         ('CORNER_MIN_DEV_CM', 'Minimum sideways bend seen (cm)', 3, 20, 0.5),
         ('CORNER_EXIT_MAX_CM', 'Give up: no lane after (cm)', 15, 100, 5),
