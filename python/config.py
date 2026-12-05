@@ -376,10 +376,12 @@ BEND_RELEASE_PER_S = 0.6    # restore duty gradually as the bend clears
 # tape ending closer than STOP_AT_BEND_AHEAD_CM (it runs out or turns away at a corner; on a
 # straight the detector sees ~80 cm, replay of the 22:32 run: 55 -> 43 -> 36 -> 26 cm over the
 # last 0.6 s before the corner), the visible tape curving tighter than STOP_AT_BEND_RADIUS_CM,
-# or a corner sighted within CORNER_ARM_CM. Checked while following AND mid lane-change.
+# or a corner sighted closer than STOP_AT_BEND_AHEAD_CM. Checked while following AND mid lane-change.
+# 40 stops the nose ~20-25 cm short at 56 cm/s (run 22:45: trigger at 40 cm -> ~1.5 tiles short with
+# the old 45). The nearest visible floor is 26 cm, so below ~30 there is no signal left.
 # Corner handling does not start while this is on. 0: drive bends and corners as usual.
 STOP_AT_BEND = 1
-STOP_AT_BEND_AHEAD_CM = 50.0
+STOP_AT_BEND_AHEAD_CM = 40.0
 STOP_AT_BEND_RADIUS_CM = 60.0
 STOP_AT_BEND_FRAMES = 3
 SLOW_FRACTION = 0.5          # an obstacle ahead: this fraction of BASE_DUTY_PCT

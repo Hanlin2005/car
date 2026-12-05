@@ -433,7 +433,7 @@ def _run_drive(stop_event, script=None):
                 and not planner.avoiding and not cornering.active:
             short = lane.ahead_cm is not None and lane.ahead_cm < config.STOP_AT_BEND_AHEAD_CM
             tight = lane.bend_curvature >= 1.0 / max(config.STOP_AT_BEND_RADIUS_CM, 1.0)
-            corner_near = lane.corner is not None and lane.corner.distance_cm <= config.CORNER_ARM_CM
+            corner_near = lane.corner is not None and lane.corner.distance_cm < config.STOP_AT_BEND_AHEAD_CM
             bend_frames = bend_frames + 1 if (short or tight or corner_near) else 0
             if bend_frames >= config.STOP_AT_BEND_FRAMES:
                 car_link.set_wheel_speeds(0.0, 0.0)
