@@ -322,7 +322,7 @@ MERGE_SLOWDOWN = 0.0         # how much a sharper merge also slows down: speed d
 CORNER_TURN = 1              # see a corner ahead, then drive it from memory on the gyro and encoders
 CORNER_ANGLE_DEG = 90.0      # how far to rotate
 CORNER_RADIUS_CM = 18.0      # planned turn radius. Larger = starts the turn EARLIER
-CORNER_CAMERA_TO_AXLE_CM = 8.0   # camera to drive axle, along the car. A GUESS: tape-measure it
+CORNER_CAMERA_TO_AXLE_CM = 0.0   # camera to drive axle, along the car. 2026-12-05: the lens sits directly above the axle (was an 8 cm guess)
 CORNER_DUTY_PCT = 45.0       # duty during the whole corner (never above the page's Duty)
 CORNER_RATE = 0.9            # rad/s wanted while rotating
 CORNER_MIN_RATE = 0.4        # rad/s wanted just before the end
