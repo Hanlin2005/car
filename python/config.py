@@ -371,6 +371,17 @@ BEND_SLOW_RADIUS_CM = 85.0   # start reducing duty at this radius
 BEND_TIGHT_RADIUS_CM = 30.0  # give the full reduction at or below this radius
 BEND_MIN_FRACTION = 0.60    # fraction of the requested duty on a tight bend
 BEND_RELEASE_PER_S = 0.6    # restore duty gradually as the bend clears
+# Stop instead of driving a bend or corner (testing merges on a short straight, 2026-12-05).
+# 1: the run ends, wheels off, once STOP_AT_BEND_FRAMES frames in a row show any of: the fitted
+# tape ending closer than STOP_AT_BEND_AHEAD_CM (it runs out or turns away at a corner; on a
+# straight the detector sees ~80 cm, replay of the 22:32 run: 55 -> 43 -> 36 -> 26 cm over the
+# last 0.6 s before the corner), the visible tape curving tighter than STOP_AT_BEND_RADIUS_CM,
+# or a corner sighted within CORNER_ARM_CM. Checked while following AND mid lane-change.
+# Corner handling does not start while this is on. 0: drive bends and corners as usual.
+STOP_AT_BEND = 1
+STOP_AT_BEND_AHEAD_CM = 50.0
+STOP_AT_BEND_RADIUS_CM = 60.0
+STOP_AT_BEND_FRAMES = 3
 SLOW_FRACTION = 0.5          # an obstacle ahead: this fraction of BASE_DUTY_PCT
 NOMINAL_SPEED_CMPS = 30.0    # NOT tied to the duty. It only turns the path's curvature into a wanted turn rate
                              # (rate = nominal speed * curvature) and paces the lane-change path in TIME.

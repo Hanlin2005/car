@@ -47,6 +47,9 @@ class LaneInfo:
     lane_map: dict = field(default_factory=dict)
     tape_observations: tuple = ()  # (color, signed distance in cm, lane angle) for each robust fit
     corner: object = None     # corner.CornerSight for a corner coming up, or None
+    ahead_cm: float = None    # how far ahead the farthest fitted tape sample lies on the floor
+                              # (None: no line mapped). About 80 on a straight; it shrinks as
+                              # the tape ends or turns away at a corner.
 
 
 @dataclass
@@ -296,6 +299,7 @@ class LaneDetector:
                         lane_confirmed=confirmed,
                         lane_pos=pos,
                         bend_curvature=self._bend_curvature(left, right, w, h),
+                        ahead_cm=self._ahead_cm(left, right, w, h),
                         lane_map=lane_map,
                         corner=self._corner(red_mask, yellow_mask, roi_top, w, h),
                         tape_observations=tuple((color, u * config.LANE_WIDTH_CM, phi)
@@ -316,6 +320,21 @@ class LaneDetector:
             return None
         mask = self._cv2.bitwise_or(red_mask, yellow_mask)
         return corner.find(self._cv2, self._np, mask, roi_top, w, h, pose)
+
+    def _ahead_cm(self, left, right, w, h):
+        """Farthest floor distance (cm ahead of the camera) of either fitted line's samples."""
+        horizon = self._horizon if self._horizon is not None else config.LANE_HORIZON_FRAC * h
+        lane_px = self._lane_px or config.LANE_DEFAULT_WIDTH_FRAC * w
+        pose = birdseye.camera_pose(w, h, horizon, lane_px)
+        if pose is None:
+            return None
+        farthest = None
+        for line in (left, right):
+            for y, x in (line.points if line is not None else ()):
+                p = self._to_floor(x, y, w, h, pose)
+                if p is not None and 0 < p[1] < 300 and (farthest is None or p[1] > farthest):
+                    farthest = p[1]
+        return farthest
 
     def _bend_curvature(self, left, right, w, h):
         """Estimate curvature from tape samples before the straight-line fit."""

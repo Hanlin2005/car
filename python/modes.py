@@ -350,6 +350,7 @@ def _run_drive(stop_event, script=None):
     odom_t = time.monotonic()
     bend_fraction = 1.0
     applied_bend_fraction = 1.0
+    bend_frames = 0                 # consecutive frames showing a bend/corner ahead (STOP_AT_BEND)
     advance_path = False
     rec = _Recorder() if config.RECORD_DRIVE else None
     if script is None:
@@ -427,6 +428,23 @@ def _run_drive(stop_event, script=None):
         if lane is not None:
             wanted_fraction = _bend_duty_fraction(lane.bend_curvature)
             bend_fraction = min(wanted_fraction, bend_fraction + config.BEND_RELEASE_PER_S * elapsed)
+        # Stop short of a bend or corner instead of driving it (short test straights).
+        if config.STOP_AT_BEND and lane is not None and planner.state in (FOLLOW_LANE, SLOW, CHANGE_LANE) \
+                and not planner.avoiding and not cornering.active:
+            short = lane.ahead_cm is not None and lane.ahead_cm < config.STOP_AT_BEND_AHEAD_CM
+            tight = lane.bend_curvature >= 1.0 / max(config.STOP_AT_BEND_RADIUS_CM, 1.0)
+            corner_near = lane.corner is not None and lane.corner.distance_cm <= config.CORNER_ARM_CM
+            bend_frames = bend_frames + 1 if (short or tight or corner_near) else 0
+            if bend_frames >= config.STOP_AT_BEND_FRAMES:
+                car_link.set_wheel_speeds(0.0, 0.0)
+                why = (f"corner {lane.corner.distance_cm:.0f} cm ahead" if corner_near
+                       else f"tape ends {lane.ahead_cm:.0f} cm ahead" if short
+                       else f"bend of radius {1.0 / max(lane.bend_curvature, 1e-6):.0f} cm ahead")
+                detail = f"stopped: {why}"
+                print(f"Lane following: stopped, {why} (STOP_AT_BEND)")
+                break
+        elif lane is not None:
+            bend_frames = 0
         # Slow without dropping below the configured motor breakaway threshold.
         bend_duty = max(min(base_duty, config.DUTY_MIN_PCT), base_duty * bend_fraction)
         applied_bend_fraction = bend_duty / base_duty if base_duty > 0 else 1.0
@@ -450,7 +468,8 @@ def _run_drive(stop_event, script=None):
             # The corner has its own duty; the bend slowdown would take it below what turns.
             base_duty=0.0 if observe else config.BASE_DUTY_PCT * level,
             moving=advance_path and not observe,
-            allowed=planner.state in (FOLLOW_LANE, SLOW) and not follower.lane_lost,
+            allowed=planner.state in (FOLLOW_LANE, SLOW) and not follower.lane_lost
+                    and not config.STOP_AT_BEND,
             steer=follower._turn_wheels, lane_index=planner.lane_index)
         planner.cornering = cornering.active
         if was_cornering and not cornering.active and turn is None:

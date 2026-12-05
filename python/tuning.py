@@ -85,6 +85,10 @@ TUNE_GROUPS = [
         ('BEND_TIGHT_RADIUS_CM', 'Full slowdown at radius (cm)', 10, 39, 1),
         ('BEND_MIN_FRACTION', 'Duty fraction on tight bends', 0.3, 1, 0.05),
         ('BEND_RELEASE_PER_S', 'Speed recovery per s', 0.1, 3, 0.1),
+        ('STOP_AT_BEND', 'Stop at a bend or corner (1 on, 0 off)', 0, 1, 1),
+        ('STOP_AT_BEND_AHEAD_CM', 'Stop when the tape ends within (cm)', 20, 80, 1),
+        ('STOP_AT_BEND_RADIUS_CM', 'Stop when the bend radius is under (cm)', 20, 200, 5),
+        ('STOP_AT_BEND_FRAMES', 'Frames in a row before stopping', 1, 10, 1),
     ]),
     ("Stopping", [
         ('STOP_DISTANCE_CM', 'Stop for obstacles within (cm)', 15, 100, 1),
