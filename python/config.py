@@ -390,7 +390,9 @@ CHANGE_MAX_OMEGA = 1.0       # ... up to this many rad/s
 IMU_YAW_AXIS = "up"          # "up" = work out which way is up from the sensor's own orientation, so any mounting
                              # works (upside down, tilted). "x", "y" or "z" take that gyro axis as it is.
 # Forward direction in sensor axes from this board’s IMU Drive nose-up calibration.
-IMU_FORWARD_AXIS = (-0.94998916, -0.29987831, -0.08714127)
+# Redone 2026-12-05 after the sensor board moved with the new ball caster (17 deg lift).
+# Previous: (-0.94998916, -0.29987831, -0.08714127)
+IMU_FORWARD_AXIS = (-0.96736694, -0.24938896, -0.04479223)
 IMU_YAW_SIGN = 1.0           # multiplies the result: -1 flips it (only if the camera check says it is backwards)
 IMU_MAX_AGE_S = 0.15         # a gyro reading older than this is not used (the camera takes over)
 GYRO_FILTER = 0.5            # 0-1, weight of each new gyro sample in the turn rate
