@@ -94,6 +94,9 @@ TUNE_GROUPS = [
     ]),
     ("Stopping", [
         ('AUTO_AVOID', 'Pass an obstacle on our own (1) or just stop (0)', 0, 1, 1),
+        ('AVOID_CLEARANCE_CM', 'Pass: clearance beside the box (cm)', 0, 10, 0.5),
+        ('AVOID_SPARE_CM', 'Pass: aim this much further out (cm)', 0, 10, 0.5),
+        ('AVOID_TOUCH_CM', 'Pass: stop when this close to the box (cm, negative = tolerate)', -5, 5, 0.5),
         ('STOP_DISTANCE_CM', 'Stop for obstacles within (cm)', 15, 100, 1),
         ('SLOW_DISTANCE_CM', 'Slow for obstacles within (cm)', 20, 200, 5),
         ('SIDE_CLEAR_DISTANCE_CM', 'Side clearance to change lanes (cm)', 10, 200, 5),

@@ -284,8 +284,12 @@ AVOID_YAW_PREVIEW_S = 0.4    # check footprint as measured and commanded turns d
 AVOID_CLEARANCE_CM = 2.0     # clearance beyond the outer wheel and the observed obstacle edge
 # The sharp pass, used when the smooth curve does not fit: turn on one wheel, drive straight, turn back.
 AVOID_TURN_MARGIN_CM = 4.0   # finish the shift this much earlier still (reaction delay, wheel scrub)
-AVOID_SPARE_CM = 1.5         # aim this much past the clearance when the box reaches into the next lane
-AVOID_TOUCH_CM = 0.5         # during the sharp pass, stop only if the car gets this close to the box
+AVOID_SPARE_CM = 4.0         # aim this much past the clearance when the box reaches into the next lane.
+                             # 1.5 until 2026-12-05: a 12.6 cm box 1 cm right of centre needed a 19 cm shift and
+                             # the car had 16 with 16 deg of yaw when the touch check stopped it alongside the box.
+AVOID_TOUCH_CM = -1.5        # during the sharp pass, stop only if the car gets this close to the box.
+                             # Negative = tolerate that much modelled overlap: the footprint's rear corner is a
+                             # sharp rectangle and the pose is only good to a few cm (was 0.5).
 AVOID_TURN_PUSH_PCT_PER_S = 90.0  # extra duty per second while a one-wheel turn is not getting going
 AVOID_TURN_DONE_RAD = 0.08   # the turn back is finished when the heading is this close to the lane
 AVOID_PREFER_SIDE = "right"  # from the middle lane, pass on this side unless the box clearly sits on
