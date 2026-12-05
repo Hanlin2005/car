@@ -30,6 +30,7 @@ class TurnRate:
         # camera vs gyro, for the sign check
         self._dot = 0.0
         self._count = 0
+        self._neg = 0
         self._warned = False
         self.gyro_bad = False        # the gyro's sign was caught disagreeing with the camera: not used any more
 
@@ -60,13 +61,17 @@ class TurnRate:
             value = float(imu.get({"x": "gx", "y": "gy", "z": "gz"}.get(axis, "gz"), 0.0))
         return config.IMU_YAW_SIGN * value
 
-    def update(self, imu, camera_rate, still, now=None):
+    def update(self, imu, camera_rate, still, now=None, compare=True):
         """Call once per control tick.
 
         imu: hardware.imu. camera_rate: the controller's camera turn rate or None. still: the
-        wheels are stopped, so the gyro reads only its bias (learn it). Returns the rate or None.
+        wheels are stopped, so the gyro reads only its bias (learn it). compare: the camera's
+        heading is trustworthy right now (lane confirmed, not changing lanes), so its turn rate may
+        be held against the gyro's sign. Returns the rate or None.
         """
         now = time.monotonic() if now is None else now
+        if not compare:
+            self._dot, self._count, self._neg = 0.0, 0, 0
         gyro = self._gyro(imu, now)
         self.raw = gyro
         if gyro is not None and still:
@@ -79,7 +84,8 @@ class TurnRate:
             self._filtered += a * (value - self._filtered)
             self._have_filtered = True
             self.rate, self.source = self._filtered, "imu"
-            self._compare(self._filtered, camera_rate)
+            if compare and config.GYRO_SIGN_CHECK:
+                self._compare(self._filtered, camera_rate)
         elif camera_rate is not None:
             self._have_filtered = False
             self.rate, self.source = camera_rate, "camera"
@@ -95,11 +101,13 @@ class TurnRate:
             return
         self._dot += gyro_rate * camera_rate
         self._count += 1
+        self._neg += gyro_rate * camera_rate < 0
         if self._count >= 30:
-            if self._dot < 0:
+            # A wrong sign disagrees on nearly every sample; a few camera heading jumps do not.
+            if self._dot < 0 and self._neg >= 0.75 * self._count:
                 self._warned = True
                 self.gyro_bad = True
                 print("IMU turn rate has the OPPOSITE sign to the camera's while turning: NOT using the "
                       "IMU any more this run, the camera turn rate is used instead (check IMU_YAW_AXIS / "
                       "IMU_YAW_SIGN in config.py).")
-            self._dot, self._count = 0.0, 0
+            self._dot, self._count, self._neg = 0.0, 0, 0

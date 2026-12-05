@@ -418,6 +418,10 @@ IMU_FORWARD_AXIS = (-0.96736694, -0.24938896, -0.04479223)
 IMU_YAW_SIGN = 1.0           # multiplies the result: -1 flips it (only if the camera check says it is backwards)
 IMU_MAX_AGE_S = 0.15         # a gyro reading older than this is not used (the camera takes over)
 GYRO_FILTER = 0.5            # 0-1, weight of each new gyro sample in the turn rate
+GYRO_SIGN_CHECK = 1          # 1: drop the gyro for the run if its turn rate keeps disagreeing in SIGN with the
+                             # camera's while plainly following a confirmed lane (never during a lane change:
+                             # the camera heading jumps as the line pair changes, which falsely tripped this on
+                             # 2026-12-05 and left the car with no turn rate at all). 0: trust the gyro's sign.
 IMU_BIAS_ALPHA = 0.02        # how fast the gyro's rest offset is learned (only while the wheels are stopped)
 CAM_RATE_FILTER = 0.5        # 0-1, weight of each new camera turn-rate sample
 CAM_RATE_MAX_GAP_S = 0.25    # two usable frames further apart than this do not make a rate

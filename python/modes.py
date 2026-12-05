@@ -454,7 +454,9 @@ def _run_drive(stop_event, script=None):
         # Which turn rate is the car making? Gyro first, camera as backup; the gyro's rest offset
         # is learned while the wheels are stopped (before GO, or observing).
         still = planner.state == IDLE or observe or base_duty <= 0.0
-        measured = turn_rate.update(hardware.imu, follower.camera_turn_rate(now), still, now)
+        measured = turn_rate.update(hardware.imu, follower.camera_turn_rate(now), still, now,
+                                    compare=(planner.state in (FOLLOW_LANE, SLOW) and not planner.avoiding
+                                             and lane is not None and lane.lane_confirmed))
         set_lane_availability(planner.left_available, planner.right_available)
         # Lane changes steer harder or softer by the page's Merge slider
         # (with the planned path on, the slider sets the path length instead).
