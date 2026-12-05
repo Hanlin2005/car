@@ -301,7 +301,12 @@ class Planner:
                 # when it comes inside STOP_DISTANCE. Only a car really about to touch it stops.
                 touching = mapped is not None and self.pass_obstacle.touching(mapped)
                 pass_front = 0.0 if touching else INF
-                visible_front = INF        # the remembered box; others are in camera_front by lane
+                # The remembered box is ignored while the path clears it; others are in
+                # camera_front by lane. But anything the camera sees dead ahead, inside the
+                # car's own width, still stops the car (2026-12-05: a pass that only reached
+                # the lane line drove into the box it was ignoring).
+                visible_front = min((o.forward_cm for o in objects if o.forward_cm is not None
+                                     and abs(o.lateral_cm) <= _half_car_width()), default=INF)
         self.front = min(self.front, visible_front, pass_front)
         if self.turn is not None:
             self.front = pass_front        # the camera and lidar see the very box being turned around

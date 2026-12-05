@@ -160,6 +160,8 @@ class LaneDetector:
             if cv2.countNonZero(rel_yellow) < limit:
                 yellow_mask = cv2.bitwise_or(yellow_mask, rel_yellow)
 
+        red_mask = self._drop_solid(red_mask)
+        yellow_mask = self._drop_solid(yellow_mask)
         reds = self._fit_lines(red_mask, roi_top, w)
         yellows = self._fit_lines(yellow_mask, roi_top, w)
 
@@ -538,6 +540,22 @@ class LaneDetector:
         for m in (red, yellow):
             out.append(cv2.morphologyEx(m.astype(np.uint8) * 255, cv2.MORPH_OPEN, kernel))
         return out[0], out[1]
+
+    def _drop_solid(self, mask):
+        """Erase solid tape-coloured objects (an orange box) so they are not fitted as lines."""
+        cv2 = self._cv2
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        drop = None
+        for i in range(1, count):
+            x, y, bw, bh, area = stats[i]
+            if (bw >= config.LANE_SOLID_MIN_W_PX and bh >= config.LANE_SOLID_MIN_H_PX
+                    and area >= config.LANE_SOLID_MIN_FILL * bw * bh):
+                drop = (labels == i) if drop is None else (drop | (labels == i))
+        if drop is None:
+            return mask
+        out = mask.copy()
+        out[drop] = 0
+        return out
 
     def _fit_lines(self, mask, roi_top, width):
         """Fit every separate line of this color.

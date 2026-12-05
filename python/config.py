@@ -189,6 +189,14 @@ CAMERA_WHITE_BALANCE = True
 LEFT_LINE_HSV_RANGES = [((0, 50, 80), (19, 255, 255)),
                         ((165, 50, 80), (179, 255, 255))]        # red
 RIGHT_LINE_HSV_RANGES = [((26, 50, 100), (45, 255, 255))]        # yellow
+# A solid patch of tape colour is not tape (2026-12-05: the orange box 25 cm away was read as a red
+# line on the right and the car steered into it; its hue 0-22 is inside the red range). A connected
+# blob at least this wide AND this tall in the lane ROI, filling at least this fraction of its box,
+# is erased from the colour mask before lines are fitted. Tape is a thin strip: narrow, or sparse
+# in its bounding box when it runs diagonally.
+LANE_SOLID_MIN_W_PX = 40
+LANE_SOLID_MIN_H_PX = 25
+LANE_SOLID_MIN_FILL = 0.45
 # Second way to find the tape, for dim or washed-out light where the fixed
 # ranges above miss it: tape whose colour differs enough from the floor next to
 # it (Lab units, floor noise is about 2-3). Used together with the ranges above.
