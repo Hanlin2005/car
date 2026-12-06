@@ -285,7 +285,7 @@ void brakeMotors() {
 // was accelerating). Re-measure with the Car Benchmark app and replace these.
 const float FF_CMPS_PER_PCT = 0.95;
 const float FF_INTERCEPT_CMPS = -26.8;
-const float LEFT_EXTRA_PCT = 1.0;
+const float LEFT_EXTRA_PCT = 8.0;   // 2026-12-06 duty test (air, 9 %) + straight-line test (floor, 7 %)
 // Optional encoder correction on top, PI per wheel (speedControlEnabled, off by default).
 const float KP_SPEED = 3.0;     // PWM per cm/s of error
 const float KI_SPEED = 2.5;     // PWM per cm/s per second

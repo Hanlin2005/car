@@ -12,7 +12,7 @@ import car_link
 import config
 
 TEST_DISTANCE = 100     # cm to drive before stopping
-DUTY_PCT = 55.0         # PWM duty, percent, the same for both wheels (55 % is about the cruise speed)
+DUTY_PCT = 80.0         # PWM duty, percent, the same for both wheels (55 % no longer moves the car on the floor, 2026-12-06)
 START_DELAY_S = 3.0     # time to put the car down before it moves
 MAX_TIME_S = 10.0       # safety: stop after this long no matter what
 
