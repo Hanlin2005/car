@@ -84,6 +84,8 @@ SINGLE_LINE_HEADING_BAND_CM = 5.08  # one boundary seen and the car within this 
                              # slope is not a usable heading. Keep the offset, hold heading from
                              # odometry. Merge-left used to stall on the yellow line for ~3 s with a
                              # phantom 0.4 rad heading from exactly this (run 2026-11-22 21:28).
+POSE_CAMERA_OVERRIDE_FRAMES = 4  # mid-merge, a camera fix steady for this many frames corrects the pose even
+                                 # when it disagrees with the prediction by more than LANE_JUMP_CM (see motionmap)
 LANE_JUMP_CM = 5.08        # offset jumping more than this in one frame is ignored...
 LANE_JUMP_CONFIRM = 4        # ...unless it shows up this many frames in a row
 MERGE_POSE_HEADING_GATE = 0.25  # radians of allowed disagreement with the predicted heading

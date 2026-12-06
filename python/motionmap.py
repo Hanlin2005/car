@@ -176,7 +176,12 @@ class LaneMapPose:
             self.candidate = x,h
             plausible = (abs(x-self.x) <= config.LANE_JUMP_CM
                          and abs(math.remainder(h-self.heading,2*math.pi)) <= config.MERGE_POSE_HEADING_GATE)
-            if self.fix_frames >= 2 and (plausible or not self.locked or not merging):
+            # Mid-merge a fix that disagrees with the prediction is normally dropped, but one that
+            # has been steady for POSE_CAMERA_OVERRIDE_FRAMES frames wins: the prediction runs on one
+            # encoder and the inside wheel slips in a turn (2026-12-05: the pose "arrived" in the new
+            # lane while the camera saw the car on the boundary, and the change was declared done).
+            steady_enough = self.fix_frames >= config.POSE_CAMERA_OVERRIDE_FRAMES
+            if self.fix_frames >= 2 and (plausible or not self.locked or not merging or steady_enough):
                 blend = config.ODOM_CAMERA_BLEND if self.locked and plausible else 1.
                 self.x += blend*(x-self.x)
                 self.heading += blend*math.remainder(h-self.heading,2*math.pi)
