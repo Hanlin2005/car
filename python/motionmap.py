@@ -176,8 +176,7 @@ class LaneMapPose:
             self.candidate = x,h
             plausible = (abs(x-self.x) <= config.LANE_JUMP_CM
                          and abs(math.remainder(h-self.heading,2*math.pi)) <= config.MERGE_POSE_HEADING_GATE)
-            steady_enough = self.fix_frames >= config.POSE_CAMERA_OVERRIDE_FRAMES
-            if self.fix_frames >= 2 and (plausible or not self.locked or not merging or steady_enough):
+            if self.fix_frames >= 2 and (plausible or not self.locked or not merging):
                 blend = config.ODOM_CAMERA_BLEND if self.locked and plausible else 1.
                 self.x += blend*(x-self.x)
                 self.heading += blend*math.remainder(h-self.heading,2*math.pi)

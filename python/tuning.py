@@ -52,7 +52,6 @@ TUNE_GROUPS = [
         ('CHANGE_MAX_OMEGA', 'Max turn rate (rad/s)', 0.2, 1.5, 0.05),
         ('LANE_CHANGE_LENGTH_CM', 'Length at Merge 1.0 (cm)', 30, 200, 5),
         ('LANE_CHANGE_MAX_PATH_HEADING', 'Max crossing angle (rad)', 0.1, 1, 0.01),
-        ('POSE_CAMERA_OVERRIDE_FRAMES', 'Mid-merge: steady camera frames that override the pose', 2, 15, 1),
         ('LANE_CHANGE_DONE_CM', 'Done: offset under (cm)', 1, 10, 0.01),
         ('LANE_CHANGE_DONE_HEADING', 'Done: heading under (rad)', 0.05, 0.5, 0.01),
         ('LANE_CHANGE_DONE_YAW_RATE', 'Done: rotation under (rad/s)', 0.02, 1, 0.01),
