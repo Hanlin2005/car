@@ -45,6 +45,8 @@ TUNE_GROUPS = [
         ('TURN_KD', 'Kd', 0, 50, 1),
         ('TURN_I_MAX', 'Integral cap (duty %)', 0, 100, 5),
         ('DUTY_MIN_PCT', 'Lowest wheel duty %', 0, 60, 1),
+        ('RIGHT_DUTY_FLOOR_PCT', 'Right wheel: raise any ask below this to it (%)', 0, 80, 1),
+        ('LEFT_DUTY_FLOOR_PCT', 'Left wheel: raise any ask below this to it (%)', 0, 80, 1),
         ('DUTY_MAX_PCT', 'Highest wheel duty %', 30, 100, 1),
     ]),
     ("Lane changes", [

@@ -418,6 +418,10 @@ TURN_I_MAX = 60.0            # duty %: the integral part never adds more than th
 DUTY_MAX_PCT = 100.0         # a wheel's duty never goes above this; the PID's duty difference is limited to it too
 TURN_SIGN_DEADBAND = 0.05    # rad/s: a wanted turn smaller than this does not count as a direction (integral reset on a flip)
 DUTY_MIN_PCT = 25.0          # a wheel asked for less duty than this is sent as 0 (the motor would not turn)
+# Per-wheel stiction floor (2026-12-05): a duty between 0 and this is raised to this before it is sent.
+# The right motor on this PCB does not turn below ~55-60 %; the left is fine (0 = off).
+RIGHT_DUTY_FLOOR_PCT = 55.0
+LEFT_DUTY_FLOOR_PCT = 0.0
 CHANGE_GAIN = 7.0            # a lane change asks for this many times pure pursuit's turn rate ...
 CHANGE_MAX_OMEGA = 1.0       # ... up to this many rad/s
 # The gyro and orientation. They are read by the microcontroller (sketch/sketch.ino) over I2C at 0x4A and sent up.

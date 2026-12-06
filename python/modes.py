@@ -506,6 +506,13 @@ def _run_drive(stop_event, script=None):
         if observe or base_duty <= 0.0:
             car_link.set_duty(0.0, 0.0)             # left/right stay as "what it would send"
         else:
+            # The right motor gives nothing below ~55-60 % (PCB pin 9 path, 2026-12-05): a small
+            # positive ask is raised to a duty it can act on, so the turn-rate loop sees a response
+            # instead of a dead zone followed by a lurch. 0 stays 0 (one-wheel turns).
+            if 0.0 < right < config.RIGHT_DUTY_FLOOR_PCT:
+                right = config.RIGHT_DUTY_FLOOR_PCT
+            if 0.0 < left < config.LEFT_DUTY_FLOOR_PCT:
+                left = config.LEFT_DUTY_FLOOR_PCT
             car_link.set_duty(left, right)
         turn_info.update(wanted=follower.turn_target, measured=turn_rate.rate, source=turn_rate.source)
         if (config.PLAN_SHOW and planner.state != IDLE and turn is None
