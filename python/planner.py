@@ -733,8 +733,11 @@ class Planner:
                 # left the car between lanes. Need LANE_JUMP_FRAMES in a row.
                 if self.path is not None:
                     destination = self.lane_index + int(sign)
-                    if self.mapped is None:
-                        destination_seen = lane.lane_confirmed and lane.lane_index == destination
+                    camera_sure = lane is not None and lane.lane_confirmed
+                    if self.mapped is None or camera_sure:
+                        # A confirmed camera reading beats the pose: the pose runs on one encoder
+                        # and the inside wheel slips in a turn (2026-12-05: it "arrived" 9 cm short).
+                        destination_seen = camera_sure and lane.lane_index == destination
                     else:
                         center = (destination + 0.5) * config.LANE_WIDTH_TRUE_CM
                         destination_seen = abs(self.mapped.x-center) < config.LANE_WIDTH_TRUE_CM * 0.4
@@ -774,7 +777,8 @@ class Planner:
             return self.state, self._change_speed(obstacles), sign * config.LANE_WIDTH_CM * ramp
 
         destination = self.lane_index + int(sign)
-        if self.mapped is not None:
+        camera_sure = lane is not None and lane.lane_confirmed
+        if self.mapped is not None and not camera_sure:
             offset = self.mapped.x - (destination + 0.5) * config.LANE_WIDTH_TRUE_CM - self.hold_offset
             centered = abs(offset) < config.LANE_CHANGE_DONE_CM and abs(self.mapped.heading) < config.LANE_CHANGE_DONE_HEADING
         else:
