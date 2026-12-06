@@ -233,6 +233,8 @@ class Planner:
         self._return_since = None      # when the car first became eligible to return
         self._centred_since = None     # how long the car has sat centred in the new lane
         self._jump_frames = 0          # consecutive frames the centre has read as the new pair
+        self._blind_since = None       # when the camera last stopped seeing any tape mid-change
+        self._return_blocked = False   # the merge back was refused for a box in the way (printed once)
         self._odom = 0.0
         self.path = None               # lanepath.LanePath during a lane change (LANE_CHANGE_PATH)
         self._lane = None              # this frame's LaneInfo
@@ -413,7 +415,9 @@ class Planner:
             return                     # boxed in: SLOW / STOP handle it
         # Choose the destination before constructing the single trajectory.
         # It must also be open alongside and immediately beyond the target.
-        clear_until = forward + config.AVOID_RETURN_MARGIN_CM
+        # A box in the destination lane must leave room to get past mine and come back:
+        # the rear clearing my box plus most of the return curve (the weave, 2026-12-06).
+        clear_until = forward + getattr(config, "AVOID_WEAVE_GAP_CM", config.AVOID_RETURN_MARGIN_CM)
         sides = [side for side in sides
                  if self.ahead.get(self.lane_index + (-1 if side == "left" else 1), (INF,))[0] > clear_until]
         if not sides:
@@ -466,9 +470,12 @@ class Planner:
                    and abs(lane.heading) < config.AVOID_RETURN_HEADING)
         # Relaxed: offset small for a while but the heading never reads
         # small (an edge lane's pair carries a heading bias). Go anyway.
+        # Also when a box is coming up in this lane (the weave): no time to dwell.
+        hit = self.ahead.get(self.lane_index)
+        urgent = hit is not None and hit[0] < config.SLOW_DISTANCE_CM
         relaxed = (abs(lane.offset) < 1.5 * config.AVOID_RETURN_CENTRED_CM
                    and abs(lane.heading) < config.LANE_CHANGE_DONE_HEADING
-                   and now - self._return_since > getattr(config, "AVOID_RETURN_RELAXED_S", 1e9))
+                   and (urgent or now - self._return_since > getattr(config, "AVOID_RETURN_RELAXED_S", 1e9)))
         if not centred and not relaxed:
             self._centred_since = None
             return
@@ -477,6 +484,12 @@ class Planner:
         if not relaxed and now - self._centred_since < config.AVOID_RETURN_DWELL_S:
             return
         if not self.pass_obstacle.passed:
+            return
+        # Room: do not start back when the tape visibly ends just ahead. ahead_cm is the farthest
+        # fitted tape sample on the floor, about 80 cm on open track (the fit's ROI), so this only
+        # catches an end already in view (2026-12-06: a return begun 77 cm before the end of the
+        # test straight ran off the tape mid-merge and spun; see also LANE_CHANGE_BLIND_S).
+        if lane.ahead_cm is not None and lane.ahead_cm < getattr(config, "AVOID_RETURN_MIN_TAPE_CM", 0.0):
             return
         if not config.AVOID_RETURN:
             self.avoiding = False
@@ -555,6 +568,20 @@ class Planner:
                   f"obstacle {self.pass_obstacle.remaining:.0f} cm ahead")
         elif config.LANE_CHANGE_PATH:
             self.path = self._plan_change(direction)
+            if auto and self.avoiding and self.path is not None and self._lane is not None:
+                # Merging back: the curve, and the straight run after it, must clear every box
+                # in view (the one in the lane being left, or one just inside the home lane).
+                boxes = [PassObstacle(obj, self._lane.heading, self._odom) for obj in objects
+                         if obj.lane_pos is not None and obj.forward_cm is not None]
+                center = (self.lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
+                blocked = next((b for b in boxes if not b.fits_path(self.path, center, [o for o in boxes if o is not b])), None)
+                if blocked is not None:
+                    if not self._return_blocked:
+                        print(f"Return {direction} waits: box {blocked.remaining:.0f} cm ahead in the way")
+                    self._return_blocked = True
+                    self.path = None
+                    return
+                self._return_blocked = False
         self.state = CHANGE_LANE
         self.change_direction = direction
         self.phase = "turn_out" if self.turn else "shift"
@@ -562,6 +589,7 @@ class Planner:
         self._settle_since = None
         self._last_offset = None
         self._jump_frames = 0
+        self._blind_since = None
         self.left_available = False
         self.right_available = False
 
@@ -608,11 +636,16 @@ class Planner:
         sign = -1 if direction == "left" else 1
         half = _half_car_width()
         lane = (self.lane_index + sign + 0.5) * config.LANE_WIDTH_TRUE_CM
-        edge = obstacle.center + sign * (obstacle.half_width + half + config.AVOID_CLEARANCE_CM
-                                         + config.AVOID_SPARE_CM)
-        target = sign * max(sign * lane, sign * edge)
         widest = config.LANE_COUNT * config.LANE_WIDTH_TRUE_CM - half
-        return target if half <= target <= widest else None
+        # The spare margin is a wish, not a requirement: a centred 12.6 cm box in the middle
+        # lane needs the car's centre 0.3 cm past the track edge with it, and nothing stops the
+        # pass without it (2026-12-06: "no room on the right" at 86 cm, both sides refused).
+        for spare in (config.AVOID_SPARE_CM, 0.0):
+            edge = obstacle.center + sign * (obstacle.half_width + half + config.AVOID_CLEARANCE_CM + spare)
+            target = sign * max(sign * lane, sign * edge)
+            if half <= target <= widest:
+                return target
+        return None
 
     def _plan_turn(self, direction, obstacle, nearby=()):
         """The sharp pass (lanepath.TurnPath), finished before the car reaches the box."""
@@ -702,6 +735,15 @@ class Planner:
         sign = -1.0 if direction == "left" else 1.0
         if now - self._phase_t0 > config.LANE_CHANGE_TIMEOUT_S:
             self._fail()
+            return self.state, 0.0, 0.0
+        # No tape at all for a while: the car has left the course (end of a straight), and the
+        # pose alone cannot finish the change. The sharp turn phases steer by the gyro on purpose.
+        if self.phase in TURN_PHASES or lane is not None:
+            self._blind_since = None
+        elif self._blind_since is None:
+            self._blind_since = now
+        elif now - self._blind_since > getattr(config, "LANE_CHANGE_BLIND_S", 1.0):
+            self._fail("camera lost the tape during the lane change")
             return self.state, 0.0, 0.0
 
         if self.phase in TURN_PHASES:

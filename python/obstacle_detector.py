@@ -100,7 +100,7 @@ class ObstacleDetector:
                 if floor is not None:
                     lateral, forward = floor
                     edge = LaneDetector._to_floor(x, y + bh - 1, w, h, pose)
-                    half_width = lateral - edge[0]
+                    half_width = lateral - edge[0] if edge is not None else 0.0
                     if forward > config.OBSTACLE_MAX_RANGE_CM:
                         rejected.append(["far", x, y, bw, bh, round(forward, 1)])
                         continue               # too far to be real at this size
@@ -174,8 +174,15 @@ class ObstacleDetector:
     @staticmethod
     def _pose(lane_detector, w, h):
         if config.OBSTACLE_POSE:
-            # Calibrated with a tape measure; see config.OBSTACLE_POSE.
+            # Calibrated with a tape measure; see config.OBSTACLE_POSE. The horizon row is
+            # the camera's pitch, and that moves with the chassis (2026-12-06: the lane
+            # detector's learned horizon went 122 -> 117 across a reboot, and the fixed row
+            # read a 140 cm box at 235). Follow the live horizon the tape lines give, shifted
+            # by the calibrated difference between the two; fixed row until one is learned.
             focal, horizon, cam_h = config.OBSTACLE_POSE
+            learned = lane_detector.horizon_row
+            if learned is not None and getattr(config, "OBSTACLE_HORIZON_OFFSET", None) is not None:
+                horizon = learned + config.OBSTACLE_HORIZON_OFFSET
             return focal, math.atan2(h / 2 - horizon, focal), cam_h
         horizon = lane_detector.horizon_row
         if horizon is None:

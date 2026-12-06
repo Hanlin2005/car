@@ -348,6 +348,8 @@ def _run_drive(stop_event, script=None):
     last_id = None
     last_print = 0.0
     lost_since = None
+    gone_since = None               # when the camera last stopped seeing any lane
+    seen_streak = 0                 # consecutive frames with a lane since then
     # Measured travel paces the planned path when localization is available.
     # Observe mode can still preview the path with the wheels stopped.
     odom_cm = 0.0
@@ -378,6 +380,21 @@ def _run_drive(stop_event, script=None):
         if frame_id == last_id or now - frame_time > 0.3:
             lane = None            # no fresh frame: treat as no lane
         last_id = frame_id
+        # After the lane has been gone a while (end of the tape, car picked up), a single frame
+        # with a fit is a scrap, not the lane: 2026-12-06 the car stopped at the tape end, then
+        # one-frame fits on the end of the tape restarted it and spun it 130 deg, and each one
+        # reset the end-of-track timer. The lane is back when it holds for DRIVE_RESEEN_FRAMES.
+        if lane is None:
+            seen_streak = 0
+            if gone_since is None:
+                gone_since = now
+        else:
+            seen_streak += 1
+            if (gone_since is not None and now - gone_since > config.LANE_LOST_TIMEOUT_S
+                    and seen_streak < config.DRIVE_RESEEN_FRAMES):
+                lane = None
+            else:
+                gone_since = None
         elapsed = now - odom_t
         wheel_cm = car_link.wheel_cm()
         wheel_fresh = now - car_link.telemetry.get("t", 0) <= config.IMU_MAX_AGE_S
@@ -587,6 +604,8 @@ def _run_drive(stop_event, script=None):
         front = "---" if planner.front == float("inf") else f"{planner.front:.0f} cm"
         if ahead:
             front += " cam " + " ".join(f"L{i}:{d:.0f}" for i, (d, _) in sorted(ahead.items()))
+        if lane is not None and lane.ahead_cm is not None:
+            front += f" | tape {lane.ahead_cm:.0f} cm"
         changing = f" {planner.change_direction} {planner.phase}" if planner.phase else ""
         if script is not None and not getattr(script, "passive", False):
             changing += f" [{script.status}]"

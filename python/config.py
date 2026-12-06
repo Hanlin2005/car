@@ -113,6 +113,7 @@ LAUNCH_BLEND_S = 0.4         # then the steering is eased in over this long
 LAUNCH_GIVE_UP_S = 0.8       # at the top this long with no movement seen: steer anyway
 LAUNCH_STALL_S = 0.6         # both wheels frozen this long while driving: ramp again
 DRIVE_END_LOST_S = 2.5       # no lane this long while following -> the run is over (end of the tape, or picked up)
+DRIVE_RESEEN_FRAMES = 3      # after the lane was gone > LANE_LOST_TIMEOUT_S, it must hold this many frames to count again
 DRIVE_RAMP_S = 1.5           # reach cruise speed over this long after GO, so the caster lines up at low speed
 DRIVE_RAMP_START = 0.4       # fraction of cruise speed at the first instant of the ramp
 RECORD_DRIVE = True          # save camera frames + a CSV of each lane-following run in runs/
@@ -303,7 +304,10 @@ AVOID_DISTANCE_CM = 100      # start the lane change when the obstacle is this c
                              # (a change takes ~40 cm of track at cruise; STOP is at 30 cm)
 AVOID_LANE_BLOCKED_CM = 120   # a lane with an obstacle closer than this ahead is not a destination
 AVOID_RETURN = True          # merge back into the lane the car left
-AVOID_RETURN_MARGIN_CM = 50  # drive this far past where the obstacle was first (box depth + car length)
+AVOID_RETURN_MARGIN_CM = 32  # drive this far past where the obstacle was first (box depth + car length;
+                             # 50 until 2026-12-06, the 12.6 cm box and a 17.8 cm car need 30)
+AVOID_WEAVE_GAP_CM = 90      # a box in the destination lane closer than this beyond mine leaves no room to
+                             # pass and merge back before it, so that side is not taken
 AVOID_YAW_PREVIEW_S = 0.4    # check footprint as measured and commanded turns develop
 AVOID_CLEARANCE_CM = 2.0     # clearance beyond the outer wheel and the observed obstacle edge
 # The sharp pass, used when the smooth curve does not fit: turn on one wheel, drive straight, turn back.
@@ -324,6 +328,8 @@ AVOID_RETURN_RELAXED_S = 2.5 # waited this long past the return point with the o
                              # never under AVOID_RETURN_HEADING (the red|yellow pair reads a steady
                              # 0.1-0.17 rad bias): merge back anyway
 AVOID_RETURN_CENTRED_CM = 2.54  # centred: offset smaller than this ...
+AVOID_RETURN_MIN_TAPE_CM = 60  # no merge back while the fitted tape ends closer than this (reach is ~80 cm)
+LANE_CHANGE_BLIND_S = 1.0    # a lane change with no tape seen at all for this long stops (left the course)
 AVOID_RETURN_HEADING = 0.10  # ... and heading smaller than this (rad) for the whole dwell
 LANE_CHANGE_PATH = True      # follow a planned S-curve (lanepath.py) instead of sliding the target
                              # over LANE_CHANGE_RAMP_S. The curve is laid along the odometer when the
@@ -491,6 +497,10 @@ CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as no
 # A box one lane to the right at 20 in sat 8 rows higher (175 vs 183): lens distortion or roll at
 # the image edge, so edge readings run ~10% long. Not corrected.
 OBSTACLE_POSE = (272.9, 123.91, 10.4)
+# Obstacle horizon = the lane detector's learned horizon row + this. None = use the fixed row above.
+# 2026-12-06: fitted from the box at 80 cm reading 83 with the lane horizon at 122 (fixed row 123.9).
+# The lane horizon moved to 117.4 after a reboot and the fixed row then read 140 cm as 235.
+OBSTACLE_HORIZON_OFFSET = 0.6
 # Previous: OBSTACLE_POSE = (308.0, 98.65, 10.16)
 # Previous fit, kept for reference:
 # OBSTACLE_POSE = (321.3, 110.6, 10.16)  # 2026-11-22 evening: height back to the real 4 in. The 5.3

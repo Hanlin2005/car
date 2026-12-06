@@ -330,7 +330,9 @@ def _loop():
                       f"{', birdseye' if top_watched else ''}{', mask' if mask_watched else ''}")
                 stats.update(n=0, t0=t_draw, detect=0.0, obst=0.0, draw=0.0, since_read=0.0)
         except Exception as exc:
-            print(f"Camera read failed: {exc}")
+            import traceback
+            # One print: stdout is what the page's log shows (docker logs get NUL-corrupted).
+            print(f"Camera read failed: {exc}\n" + traceback.format_exc().rstrip())
             time.sleep(0.5)
 
 
