@@ -42,13 +42,14 @@ def _centred(lane):
 
 
 class MergeTest:
-    def __init__(self, direction="right", out_and_back=True):
+    def __init__(self, direction="right", out_and_back=True, stop_at_done=False):
         # direction=None: passive. Never presses a button, never ends the
         # run; just measures every lane change the planner makes and prints
         # the leg line with its verdict (Lane following uses this).
         self.passive = direction is None
         self.direction = direction if direction in ("left", "right") else "right"
         self.out_and_back = bool(out_and_back)
+        self.stop_at_done = bool(stop_at_done)   # end the run the moment the planner says done
         self.legs = []
         self.finished = False
         self.status = "waiting to start"
@@ -129,6 +130,19 @@ class MergeTest:
             # The planner declared the change done.
             leg["done_t"] = now
             leg["ok_lane"] = planner.lane_index == leg["to"]
+            if self.stop_at_done:
+                # Freeze here: where the car sits on the floor is where the merge ended,
+                # before the follower centres it any further.
+                cam = ("camera: no lane" if lane is None
+                       else f"camera {lane.offset:+.1f} cm from the centre of lane {lane.lane_index}")
+                print(f"Merge test: STOPPED at done after {now - leg['t0']:.1f} s | planner lane "
+                      f"{planner.lane_index} | {cam} | pose {follower.pose.x:+.1f} cm. "
+                      "Measure the car on the floor now.")
+                self.status = (f"stopped at merge done: lane {planner.lane_index}, {cam}, "
+                               f"pose {follower.pose.x:+.1f} cm")
+                self.out_and_back = False
+                self._end_leg()
+                return
             self._phase = "centring"
             self._since = None
             self.status = f"settling in lane {planner.lane_index}"

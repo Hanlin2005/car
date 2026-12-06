@@ -76,10 +76,11 @@ _stop_event = None
 _result = ""              # how the last run ended
 _heartbeat = time.monotonic()
 detail = ""               # one live status line from the running mode
+stage = {}                # page banner: current manoeuvre stage + where the last lane change ended
 _lane_left = False        # a lane change that way is available right now
 _lane_right = False
 _lane_request = None      # "left" or "right" from the page, not yet taken
-_merge_test = {"direction": "right", "out_and_back": True}   # Merge test options from the page
+_merge_test = {"direction": "right", "out_and_back": True, "stop_at_done": False}   # Merge test options from the page
 
 
 # ---------------------------------------------------------------- log
@@ -159,12 +160,14 @@ def request_lane_change(direction):
         return True
 
 
-def set_merge_test_options(direction=None, out_and_back=None):
+def set_merge_test_options(direction=None, out_and_back=None, stop_at_done=None):
     with _lock:
         if direction in ("left", "right"):
             _merge_test["direction"] = direction
         if isinstance(out_and_back, bool):
             _merge_test["out_and_back"] = out_and_back
+        if isinstance(stop_at_done, bool):
+            _merge_test["stop_at_done"] = stop_at_done
         return dict(_merge_test)
 
 
@@ -189,6 +192,7 @@ def status():
             "running": _running,
             "result": _result,
             "detail": detail,
+            "stage": dict(stage),
             "modes": [{"name": n, "label": m[0], "help": m[1], "moves": m[2]}
                       for n, m in MODES.items()],
         }
@@ -222,6 +226,7 @@ def run():
         heartbeat()
         _stop_event = threading.Event()
         _running, _result, detail = name, "", ""
+        stage.clear()
         _thread = threading.Thread(target=_run_mode, args=(name, _stop_event),
                                    name=f"mode-{name}", daemon=True)
         _thread.start()
@@ -353,6 +358,7 @@ def _run_drive(stop_event, script=None):
     bend_frames = 0                 # consecutive frames showing a bend/corner ahead (STOP_AT_BEND)
     advance_path = False
     rec = _Recorder() if config.RECORD_DRIVE else None
+    merge_prev_phase, merge_t0, merge_dir = None, None, None   # for the page stage banner
     if script is None:
         # Measure every lane change (buttons or avoidance) and print a verdict.
         import mergetest
@@ -598,6 +604,36 @@ def _run_drive(stop_event, script=None):
                   f"{pose_txt} | {rates} trim {follower.trim:+.1f} | "
                   f"rejected {follower.rejected} | "
                   f"duty L {left:.0f} R {right:.0f} % | front {front}")
+        # Stage banner for the page: which part of the manoeuvre the planner is in, plus
+        # where the last lane change was declared done (camera vs pose) to tune against.
+        phase = planner.phase
+        if phase and merge_prev_phase is None:
+            merge_t0 = now
+        if phase:
+            merge_dir = planner.change_direction
+        if merge_prev_phase == "settle" and phase is None and planner.state != IDLE:
+            stage["last_merge"] = {
+                "direction": merge_dir, "lane": planner.lane_index,
+                "camera_cm": None if lane is None else round(lane.offset, 1),
+                "camera_lane": None if lane is None else lane.lane_index,
+                "pose_cm": round(pose.x, 1) if pose.locked else None,
+                "time_s": None if merge_t0 is None else round(now - merge_t0, 1)}
+            merge_t0 = None
+        merge_prev_phase = phase
+        if cornering.active:
+            stage_name = "CORNER"
+        elif phase:
+            stage_name = f"MERGE {str(planner.change_direction).upper()}: {phase}"
+        elif planner.state == IDLE:
+            stage_name = "waiting"
+        elif follower.lane_lost and speed > 0:
+            stage_name = "LANE LOST"
+        else:
+            stage_name = f"FOLLOWING lane {planner.lane_index}"
+        stage.update(name=stage_name, lane=planner.lane_index,
+                     camera_cm=None if lane is None else round(lane.offset, 1),
+                     camera_lane=None if lane is None else lane.lane_index,
+                     pose_cm=round(pose.x, 1) if pose.locked else None)
         if now - last_print > 0.5:
             last_print = now
             print(detail)

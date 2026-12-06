@@ -275,9 +275,17 @@ class LaneDetector:
             cx_bot = line.x_at(y_bot) + (lane_px / 2 if left else -lane_px / 2)
 
         # Lane center left of the image center -> car is right of center.
-        offset = (w / 2 - cx_bot) * config.LANE_WIDTH_CM / lane_px
+        offset = (w / 2 - cx_bot) * config.LANE_WIDTH_CM / lane_px - config.CAMERA_LATERAL_OFFSET_CM
         # Vanishing point left of the image center -> car points right.
         heading = math.atan2(w / 2 - x_vp, self._focal_px(w))
+        if config.OFFSET_HEADING_CORRECTION:
+            # The bottom row is the floor z_bot cm ahead. A car pointing left (heading < 0)
+            # sees the lane centre there closer to straight ahead than it is at the camera:
+            # offset_at_camera = offset_at_bottom_row - z_bot * tan(heading).
+            near = self._to_floor(w / 2, y_bot, w, h,
+                                  birdseye.camera_pose(w, h, self._horizon, self._lane_px))
+            if near is not None:
+                offset -= near[1] * math.tan(heading)
         cx_look = cx_bot + (x_vp - cx_bot) * (y_bot - roi_top) / max(y_bot - y_vp, 1)
 
         if left is not None:
@@ -405,6 +413,7 @@ class LaneDetector:
                 # (the camera, or LANE_REF_BEHIND_CAMERA_CM behind it).
                 d = near[0] * dz - near[1] * dx
                 d -= config.LANE_REF_BEHIND_CAMERA_CM * dx
+                d += config.CAMERA_LATERAL_OFFSET_CM     # from the lens to the car's centreline
                 out.append((line, color, d / config.LANE_WIDTH_CM, math.atan2(dx, dz)))
         return out or None
 

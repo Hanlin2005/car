@@ -737,7 +737,7 @@ class Planner:
                         destination_seen = lane.lane_confirmed and lane.lane_index == destination
                     else:
                         center = (destination + 0.5) * config.LANE_WIDTH_TRUE_CM
-                        destination_seen = abs(self.mapped.x-center) < config.LANE_WIDTH_TRUE_CM * 0.4
+                        destination_seen = abs(self.mapped.x-center) < config.LANE_WIDTH_TRUE_CM * config.MERGE_HANDOVER_FRACTION
                 else:
                     destination_seen = (self._last_offset is not None
                                         and abs(lane.offset - self._last_offset) > config.LANE_WIDTH_CM * 0.5)
@@ -777,6 +777,13 @@ class Planner:
         if self.mapped is not None:
             offset = self.mapped.x - (destination + 0.5) * config.LANE_WIDTH_TRUE_CM - self.hold_offset
             centered = abs(offset) < config.LANE_CHANGE_DONE_CM and abs(self.mapped.heading) < config.LANE_CHANGE_DONE_HEADING
+            # 2026-12-06: the pose alone declared a left merge done with the car still on the
+            # yellow boundary (slipping inside wheel ran the odometer ahead); the follower then
+            # centred on whichever pair the camera fitted, sometimes the lane just left. When the
+            # camera has a confirmed lane it must agree: destination lane, and centred in it.
+            if centered and lane is not None and lane.lane_confirmed:
+                centered = (lane.lane_index == destination
+                            and abs(lane.offset) < config.LANE_CHANGE_DONE_CAMERA_CM)
         else:
             centered = (lane is not None and lane.lane_confirmed and lane.lane_index == destination
                         and abs(lane.offset) < config.LANE_CHANGE_DONE_CM

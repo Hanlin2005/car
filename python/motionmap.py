@@ -21,8 +21,16 @@ def world_point(x, z, pose):
 
 
 def solid(lane):
+    # 2026-12-06: "both boundaries of the labelled lane" was too strict mid-merge. Leaving lane 1
+    # to the left, the far yellow drops out of view at once and the visible pair is red|yellow;
+    # the detector fits both, confirms the position (lane_pos 1.1 -> 0.9) but keeps the label
+    # lane 1 with its right line unseen for the whole crossing, so every frame was rejected and
+    # the map pose coasted blind for 4 s (replay of drive-20261206-192246: the car straightened
+    # out 3 cm short of the yellow and sat there). Two robust fits with a confirmed position are
+    # as solid as a boundary pair.
     return (lane is not None and lane.lane_confirmed and lane.lane_pos is not None
-            and lane.left_lane_exists and lane.right_lane_exists)
+            and ((lane.left_lane_exists and lane.right_lane_exists)
+                 or len(lane.tape_observations) >= 2))
 
 
 class InertialMap:
@@ -174,14 +182,21 @@ class LaneMapPose:
                       and abs(h-self.candidate[1]) <= config.MERGE_POSE_HEADING_GATE)
             self.fix_frames = self.fix_frames+1 if steady else 1
             self.candidate = x,h
-            plausible = (abs(x-self.x) <= config.LANE_JUMP_CM
-                         and abs(math.remainder(h-self.heading,2*math.pi)) <= config.MERGE_POSE_HEADING_GATE)
+            heading_agrees = abs(math.remainder(h-self.heading,2*math.pi)) <= config.MERGE_POSE_HEADING_GATE
+            plausible = abs(x-self.x) <= config.LANE_JUMP_CM and heading_agrees
             # Mid-merge a fix that disagrees with the prediction is normally dropped, but one that
             # has been steady for POSE_CAMERA_OVERRIDE_FRAMES frames wins: the prediction runs on one
             # encoder and the inside wheel slips in a turn (2026-12-05: the pose "arrived" in the new
             # lane while the camera saw the car on the boundary, and the change was declared done).
             steady_enough = self.fix_frames >= config.POSE_CAMERA_OVERRIDE_FRAMES
-            if self.fix_frames >= 2 and (plausible or not self.locked or not merging or steady_enough):
+            # 2026-12-06: the prediction is the thing that is wrong mid-merge (5-8 cm short at relock
+            # in every left merge), so judging the camera by its distance from the prediction threw
+            # away the correct frames. The gyro is the referee instead: a fix whose heading matches
+            # the gyro-predicted heading fitted the right lines, so its offset is believed after two
+            # steady frames, at full weight. A fix with the wrong heading fitted the wrong lines.
+            gyro_backed = heading_agrees and self.fix_frames >= config.POSE_CAMERA_GYRO_FRAMES
+            if self.fix_frames >= 2 and (plausible or not self.locked or not merging
+                                         or steady_enough or gyro_backed):
                 blend = config.ODOM_CAMERA_BLEND if self.locked and plausible else 1.
                 self.x += blend*(x-self.x)
                 self.heading += blend*math.remainder(h-self.heading,2*math.pi)

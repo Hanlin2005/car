@@ -138,6 +138,8 @@ _PAGE = r"""<!DOCTYPE html>
   #run { background: #2f5a1e; border-color: #5f9a3c; }
   #halt { background: #6a1f17; border-color: #b04a3a; }
   #state { margin: 10px 0; color: #c8c2b2; }
+  #stage { font: 600 17px/1.3 system-ui, sans-serif; color: #ffd166; margin: 6px 0; }
+  #stage small { display: block; font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; color: #9fd77a; }
   #detail, #sensors { font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; color: #9fd77a;
             min-height: 1.4em; margin: 0 0 8px; }
   #link.bad, #state.bad { color: #e07a4a; }
@@ -207,6 +209,7 @@ _PAGE = r"""<!DOCTYPE html>
     </label>
     <p id="help"></p>
     <p id="detail"></p>
+    <p id="stage"></p>
     <pre id="livebox">Waiting for the car...</pre>
 
     <div class="opt" data-modes="drive merge_test">
@@ -224,6 +227,7 @@ _PAGE = r"""<!DOCTYPE html>
       <label class="check"><input type="radio" name="merge-dir" value="left"> Left</label>
       <label class="check"><input type="radio" name="merge-dir" value="right"> Right</label>
       <label class="check"><input id="merge-back" type="checkbox"> Out and back</label>
+      <label class="check"><input id="merge-stop" type="checkbox"> Stop when the merge is declared done (measure the car on the floor)</label>
     </div>
 
     <div class="opt" data-modes="drive merge_test">
@@ -752,6 +756,20 @@ function apply(data) {
       (data.result ? " (last run " + data.result + ")" : "") + ". Press Run.";
   }
   detailEl.textContent = running ? (data.detail || "") : "";
+  const stageEl = document.getElementById("stage");
+  const st = data.stage || {};
+  if (!st.name) {
+    stageEl.textContent = "";
+  } else {
+    const fmt = (v) => (v === null || v === undefined) ? "?" : (v > 0 ? "+" : "") + v.toFixed(1) + " cm";
+    let html = (running ? "" : "last: ") + st.name +
+      " | camera " + fmt(st.camera_cm) + " (lane " + st.camera_lane + "), pose " + fmt(st.pose_cm);
+    const m = st.last_merge;
+    if (m) html += "<small>merge " + m.direction + " declared done in lane " + m.lane + " after " +
+      (m.time_s == null ? "?" : m.time_s) + " s: camera " + fmt(m.camera_cm) + " (camera says lane " +
+      m.camera_lane + "), pose " + fmt(m.pose_cm) + ". The follower centres the rest.</small>";
+    stageEl.innerHTML = html;
+  }
 }
 
 function mark() {
@@ -1132,6 +1150,8 @@ document.querySelectorAll('input[name="merge-dir"]').forEach((el) => el.addEvent
   if (el.checked) post("/merge-test", {direction: el.value}).catch(() => {});
 }));
 mergeBack.addEventListener("change", () => post("/merge-test", {out_and_back: mergeBack.checked}).catch(() => {}));
+const mergeStop = document.getElementById("merge-stop");
+mergeStop.addEventListener("change", () => post("/merge-test", {stop_at_done: mergeStop.checked}).catch(() => {}));
 visionGain.addEventListener("input", postVision);
 
 function showMerge() {
@@ -1372,6 +1392,7 @@ async function refresh() {
       const dir = document.querySelector('input[name="merge-dir"][value="' + data.merge_test.direction + '"]');
       if (dir && !dir.checked) dir.checked = true;
       if (mergeBack.checked !== !!data.merge_test.out_and_back) mergeBack.checked = !!data.merge_test.out_and_back;
+      if (mergeStop.checked !== !!data.merge_test.stop_at_done) mergeStop.checked = !!data.merge_test.stop_at_done;
     }
     // The server owns the merge sharpness, like the speed.
     if (typeof data.merge_sharpness === "number" && !mergeDragging &&
@@ -1721,7 +1742,7 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/merge-test":
                 body = self._body()
                 self._json(200, {"merge_test": modes.set_merge_test_options(
-                    body.get("direction"), body.get("out_and_back"))})
+                    body.get("direction"), body.get("out_and_back"), body.get("stop_at_done"))})
             elif path == "/hue-calibration":
                 self._hue_calibration()
             elif path == "/speed":

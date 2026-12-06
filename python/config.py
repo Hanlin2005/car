@@ -73,7 +73,7 @@ POSE_FROM_ENCODERS = False
 # 2026-12-05: the PCB's right-wheel channel is unreliable (reverse dead, encoder doubtful), so
 # only the left encoder is trusted. "none" freezes the wheel distance: the pose then comes from
 # the gyro heading and the camera alone, and the planner advances paths at NOMINAL_SPEED_CMPS.
-ODOM_WHEELS = "left"
+ODOM_WHEELS = "both"   # 2026-12-06: right encoder reads fine forward (duty, straight-line, Motor1 tests); the car never reverses
 # How hard each good camera frame pulls the pose (1 = snap, 0 = encoders only). With
 # POSE_FROM_ENCODERS = False it is the weight of each new camera reading (1 = use it raw).
 ODOM_CAMERA_BLEND = 0.5      # camera-only pose: weight of each new camera frame (0.3-1.0 all stable in simulation). Was 0.6 with encoders, 0.25 before that. The caster yaws the car without the encoders seeing it,
@@ -89,6 +89,13 @@ POSE_CAMERA_OVERRIDE_FRAMES = 4  # mid-merge, a camera fix steady for this many 
 LANE_JUMP_CM = 5.08        # offset jumping more than this in one frame is ignored...
 LANE_JUMP_CONFIRM = 4        # ...unless it shows up this many frames in a row
 MERGE_POSE_HEADING_GATE = 0.25  # radians of allowed disagreement with the predicted heading
+POSE_CAMERA_GYRO_FRAMES = 2     # mid-merge, a camera fix whose heading agrees with the gyro (within
+                                # MERGE_POSE_HEADING_GATE) corrects the pose after this many steady
+                                # frames whatever its offset says: the gyro vouches for the fit, not
+                                # the dead-reckoned prediction (2026-12-06, see motionmap)
+MERGE_HANDOVER_FRACTION = 0.25  # shift -> settle when the pose is within this fraction of a lane width
+                                # of the new centre. Was 0.4 (hard-coded); the pose inherits less
+                                # error at relock when the hand-over happens closer to the centre
 LANE_LOST_TIMEOUT_S = 0.5    # camera gone this long -> UI "LANE_LOST" (still may roll on odom)
 ODOM_BLIND_TIMEOUT_S = 1.2   # camera gone this long -> stop (odometry-only limit)
 ODOM_BLIND_DISTANCE_CM = 30 # ... or this far driven without the camera, whichever comes first.
@@ -147,6 +154,7 @@ LANE_CHANGE_MAX_PATH_HEADING = 0.45   # maximum planned heading across the lane,
 LANE_CHANGE_DONE_YAW_RATE = 0.15      # rad/s; finish only after rotation settles
 LANE_JUMP_FRAMES = 2         # frames in a row the centre must read as the new pair before 'settle' starts
 LANE_CHANGE_DONE_CM = 5.08 # centered: offset smaller than this
+LANE_CHANGE_DONE_CAMERA_CM = 6.35  # and, when the camera has a confirmed lane, it must see the destination lane with an offset under this
 LANE_CHANGE_DONE_HEADING = 0.20  # and heading smaller than this (radians, ~11 deg)
 # Last-resort stop inside the motor loop, closer than STOP_DISTANCE_CM.
 # Keep this equal to STOP_DISTANCE_CM in sketch/sketch.ino. The VL53L1X and the lidar both use it.
@@ -225,6 +233,12 @@ LANE_WIDTH_TRUE_CM = LANE_WIDTH_CM   # same thing now; kept as a name so older c
 LANE_LOCATE_TOL = 0.35       # lane widths; how far a line may miss its slot and still count
 LANE_SWITCH_HYST = 0.15      # lane widths past a line before the detector calls it the next lane (no flip-flop on the line)
 LANE_REF_BEHIND_CAMERA_CM = 0  # judge the lane at this point behind the camera (0 = camera; set to the camera-to-axle distance to judge at the wheels)
+OFFSET_HEADING_CORRECTION = True  # bring the bottom-row offset back from the floor ~26 cm ahead to the camera
+                                  # using the heading. Off, a car running with its nose a few degrees left
+                                  # reads ~2 cm less offset than it has and the follower parks it that far
+                                  # right of centre (replay of drive-20261206-193141: offset +0.6, floor fit
+                                  # and tape measure +2.9). The floor fit was always corrected; this makes
+                                  # the offset the follower steers on agree with it.
 LANE_ROI_TOP = 0.55          # ignore the top 55% of the image (above the road; the floor's horizon is ~52%)
 LANE_BANDS = 8               # row bands used to fit each line
 LANE_MIN_PIXELS = 60         # fewer matching pixels than this = line not seen
@@ -337,6 +351,12 @@ CORNER_TURN = 1              # see a corner ahead, then drive it from memory on 
 CORNER_ANGLE_DEG = 90.0      # how far to rotate
 CORNER_RADIUS_CM = 18.0      # planned turn radius. Larger = starts the turn EARLIER
 CORNER_CAMERA_TO_AXLE_CM = 0.0   # camera to drive axle, along the car. 2026-12-05: the lens sits directly above the axle (was an 8 cm guess)
+CAMERA_LATERAL_OFFSET_CM = 0.0   # lens sideways from the car's centreline, + = lens to the RIGHT of it. The
+                                 # detector measures everything from the lens; this shifts offsets and the
+                                 # floor fit to the car's centre. CALIBRATE: put the car centred in a lane by
+                                 # ruler (same distance from each tape to the same point on each side of the
+                                 # car), read "car X cm right of centre" on the bird's-eye, and set this to X.
+                                 # 2026-12-06: after merges the car sat ~2.5 cm right while the camera read ~1.
 CORNER_DUTY_PCT = 45.0       # duty during the whole corner (never above the page's Duty)
 CORNER_RATE = 0.9            # rad/s wanted while rotating
 CORNER_MIN_RATE = 0.4        # rad/s wanted just before the end
