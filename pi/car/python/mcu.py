@@ -14,6 +14,7 @@ import config
 import gpio_io
 import pins
 import sensors_io
+import steering
 
 # ---------- Settings (same as the sketch) ----------
 STOP_DISTANCE_CM = 15           # VL53L1X and lidar emergency stop distance (cm)
@@ -59,6 +60,9 @@ class Controller:
         self.imu = sensors_io.Imu()
         self.tof = sensors_io.Tof()
         self.light = sensors_io.LightMeter()
+        # The steering servo. Nothing is claimed or sent until a driving command arrives.
+        self.steering = steering.Steering(self.gpio.h) if steering.STEERING_SERVO else None
+        self.raw_left = self.raw_right = 0.0            # what the driving code asked, for the indicators
 
         self.target_left = self.target_right = 0.0      # cm/s
         self.open_loop = False
@@ -92,11 +96,21 @@ class Controller:
 
     # ========== Commands from hardware.py (the sketch's Bridge handlers) ==========
     def set_wheel_speeds(self, left, right):
+        self.raw_left, self.raw_right = left, right
+        if self.steering is not None:
+            # Both wheels drive at the mean speed; the difference becomes the servo angle.
+            # A right wheel faster than the left means "turn left".
+            self.steering.set_turn_left((right - left) / steering.STEER_FULL_DIFF_CMPS)
+            left = right = (left + right) / 2.0
         self.target_left, self.target_right = left, right
         self.open_loop = False
         self.last_cmd = time.monotonic()
 
     def set_duty(self, left_pct, right_pct):
+        self.raw_left, self.raw_right = left_pct, right_pct
+        if self.steering is not None:
+            self.steering.set_turn_left((right_pct - left_pct) / steering.STEER_FULL_DIFF_PCT)
+            left_pct = right_pct = (left_pct + right_pct) / 2.0
         self.duty_left = int(left_pct * 255.0 / 100.0)
         self.duty_right = int(right_pct * 255.0 / 100.0)
         self.open_loop = True
@@ -110,6 +124,8 @@ class Controller:
         self.straight_hold_on = False
 
     def set_mode(self, mode):
+        if mode == "idle" and self.steering is not None:
+            self.steering.release()           # the mode ended: stop the servo signal
         if self.run_mode == "light_test" and mode != "light_test":
             self.auto_lights = False
             self.write_lights(self.force_lights)
@@ -265,7 +281,7 @@ class Controller:
             self.integral_left = self.integral_right = 0.0
             self.straight_hold_on = False
         elif self.open_loop:
-            indicator = self.turn_indicator(self.duty_left, self.duty_right, 10.0)
+            indicator = self.turn_indicator(self.raw_left, self.raw_right, 10.0)
             self.motors.drive_left(self.duty_left)
             self.motors.drive_right(self.duty_right)
             self.integral_left = self.integral_right = 0.0
@@ -275,8 +291,9 @@ class Controller:
             if self.run_mode == "web" and tof_close:
                 left = min(left, 0)
                 right = min(right, 0)
-            indicator = self.turn_indicator(left, right, 3.0)
-            left, right = self.hold_straight(left, right)
+            indicator = self.turn_indicator(self.raw_left, self.raw_right, 3.0)
+            if self.steering is None:
+                left, right = self.hold_straight(left, right)
             self.motors.drive_left(self.speed_to_power(True, left, self.speed_left, dt))
             self.motors.drive_right(self.speed_to_power(False, right, self.speed_right, dt))
         self.update_lamp_outputs(now, indicator)
@@ -346,6 +363,8 @@ class Controller:
         if self.thread is not None:
             self.thread.join(timeout=1.0)
         self.motors.coast()
+        if self.steering is not None:
+            self.steering.release()
         self.left_enc.close()
         self.right_enc.close()
         self.gpio.close()
