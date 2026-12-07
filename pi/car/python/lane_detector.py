@@ -278,7 +278,9 @@ class LaneDetector:
         offset = (w / 2 - cx_bot) * config.LANE_WIDTH_CM / lane_px - config.CAMERA_LATERAL_OFFSET_CM
         # Vanishing point left of the image center -> car points right.
         heading = math.atan2(w / 2 - x_vp, self._focal_px(w))
-        if config.OFFSET_HEADING_CORRECTION:
+        # No horizon or lane width learned yet (no confirmed pair of lines so far): skip the
+        # correction. Without this check camera_pose() fails and the frame is lost.
+        if config.OFFSET_HEADING_CORRECTION and self._horizon is not None and self._lane_px:
             # The bottom row is the floor z_bot cm ahead. A car pointing left (heading < 0)
             # sees the lane centre there closer to straight ahead than it is at the camera:
             # offset_at_camera = offset_at_bottom_row - z_bot * tan(heading).
