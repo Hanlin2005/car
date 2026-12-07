@@ -53,5 +53,10 @@ def set_duty(left_pct, right_pct):
     hardware.set_duty(left_pct, right_pct)
 
 
+def set_steered_duty(left_pct, right_pct, turn_left):
+    """Duty for the wheels plus the servo steering, -1 (full right) .. +1 (full left)."""
+    hardware.set_steered_duty(left_pct, right_pct, turn_left)
+
+
 def stop():
     hardware.stop()

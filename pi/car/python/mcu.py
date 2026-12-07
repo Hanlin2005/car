@@ -99,8 +99,9 @@ class Controller:
         self.raw_left, self.raw_right = left, right
         if self.steering is not None:
             # Both wheels drive at the mean speed; the difference becomes the servo angle.
-            # A right wheel faster than the left means "turn left".
-            self.steering.set_turn_left((right - left) / steering.STEER_FULL_DIFF_CMPS)
+            # A right wheel faster than the left means "turn left". Zero leaves the servo alone.
+            if left or right:
+                self.steering.set_turn_left((right - left) / steering.STEER_FULL_DIFF_CMPS)
             left = right = (left + right) / 2.0
         self.target_left, self.target_right = left, right
         self.open_loop = False
@@ -109,8 +110,20 @@ class Controller:
     def set_duty(self, left_pct, right_pct):
         self.raw_left, self.raw_right = left_pct, right_pct
         if self.steering is not None:
-            self.steering.set_turn_left((right_pct - left_pct) / steering.STEER_FULL_DIFF_PCT)
+            if left_pct or right_pct:
+                self.steering.set_turn_left((right_pct - left_pct) / steering.STEER_FULL_DIFF_PCT)
             left_pct = right_pct = (left_pct + right_pct) / 2.0
+        self.duty_left = int(left_pct * 255.0 / 100.0)
+        self.duty_right = int(right_pct * 255.0 / 100.0)
+        self.open_loop = True
+        self.last_cmd = time.monotonic()
+
+    def set_steered_duty(self, left_pct, right_pct, turn_left):
+        """The driving code's own steering (the turn-rate PID): the servo takes it as it is."""
+        self.raw_left = left_pct - 20.0 * turn_left        # only for the turn indicators
+        self.raw_right = right_pct + 20.0 * turn_left
+        if self.steering is not None and (left_pct or right_pct):
+            self.steering.set_turn_left(turn_left)
         self.duty_left = int(left_pct * 255.0 / 100.0)
         self.duty_right = int(right_pct * 255.0 / 100.0)
         self.open_loop = True
@@ -349,6 +362,7 @@ class Controller:
     def start(self):
         for name, function in (
             ("set_wheel_speeds", self.set_wheel_speeds), ("set_duty", self.set_duty),
+            ("set_steered_duty", self.set_steered_duty),
             ("stop", self.stop_car), ("set_mode", self.set_mode),
             ("set_speed_control", self.set_speed_control), ("set_straight_hold", self.set_straight_hold),
             ("set_lamps", self.set_lamps), ("set_all_lights", self.set_all_lights),

@@ -56,6 +56,7 @@ _pending = {
     "kind": "stop",          # "stop" | "speed" | "duty"
     "left": 0.0,
     "right": 0.0,
+    "steer": 0.0,            # servo steering for kind "steered", -1 (right) .. +1 (left)
     "mode": "idle",
     "speed_control": False,  # encoder PI on top of the measured PWM line, web page toggle
     "straight_hold": False,  # encoder-difference straightening, web page toggle
@@ -159,6 +160,7 @@ def pump(camera_brightness=None):
         kind = _pending["kind"]
         left = _pending["left"]
         right = _pending["right"]
+        steer = _pending["steer"]
         mode = _pending["mode"]
         speed_control = _pending["speed_control"]
         straight_hold = _pending["straight_hold"]
@@ -177,6 +179,8 @@ def pump(camera_brightness=None):
         _Bridge.notify("set_wheel_speeds", float(left), float(right))
     elif kind == "duty":
         _Bridge.notify("set_duty", float(left), float(right))
+    elif kind == "steered":
+        _Bridge.notify("set_steered_duty", float(left), float(right), float(steer))
     else:
         _Bridge.notify("stop")
 
@@ -255,11 +259,21 @@ def set_duty(left_pct, right_pct):
         _pending["right"] = float(right_pct)
 
 
+def set_steered_duty(left_pct, right_pct, turn_left):
+    """Raw duty for the wheels with the steering servo set directly (-1 right .. +1 left)."""
+    with _lock:
+        _pending["kind"] = "steered"
+        _pending["left"] = float(left_pct)
+        _pending["right"] = float(right_pct)
+        _pending["steer"] = float(turn_left)
+
+
 def pending_command():
     """What is being sent to the wheels now: (kind, left, right). kind is "duty" (percent),
     "speed" (cm/s) or "stop"."""
     with _lock:
-        return _pending["kind"], _pending["left"], _pending["right"]
+        kind = "duty" if _pending["kind"] == "steered" else _pending["kind"]
+        return kind, _pending["left"], _pending["right"]
 
 
 def stop():

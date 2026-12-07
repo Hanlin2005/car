@@ -15,6 +15,7 @@ import time
 import traceback
 
 import car_link
+import steering
 import config
 import hardware
 import tuning
@@ -256,7 +257,12 @@ def _run_mode(name, stop_event):
     global _running, _result
     result = "finished"
     try:
-        _RUNNERS[name](stop_event)
+        if steering.STEERING_SERVO and name in ("heading_align", "turn_test"):
+            print("This mode spins the car in place, which a servo-steered car cannot do. "
+                  "Set STEERING_SERVO = False in steering.py to use it.")
+            result = "not possible with servo steering"
+        else:
+            _RUNNERS[name](stop_event)
         if stop_event.is_set():
             result = "stopped"
     except Exception:
@@ -522,6 +528,15 @@ def _run_drive(stop_event, script=None):
             if launcher.holding:
                 follower.hold_turn()
                 cornering.hold_turn()
+        if steering.STEERING_SERVO:
+            # The two places that turned by driving one wheel become full-lock arcs: both wheels
+            # take the outer wheel's duty (with its stall boost) and the servo does the turning.
+            if sharp is not None and planner.turn_command and planner.phase != "straight":
+                follower.servo = 1.0 if planner.turn_command > 0 else -1.0
+                left = right = max(left, right)
+            elif sharp is None and turn is not None and cornering.rotating:
+                follower.servo = -1.0 if cornering.direction > 0 else 1.0
+                left = right = max(left, right)
         if planner.stop_reason:
             left = right = level = 0.0
         # While ramping up from rest the car is not travelling yet.
@@ -532,11 +547,15 @@ def _run_drive(stop_event, script=None):
             # The right motor gives nothing below ~55-60 % (PCB pin 9 path, 2026-12-05): a small
             # positive ask is raised to a duty it can act on, so the turn-rate loop sees a response
             # instead of a dead zone followed by a lurch. 0 stays 0 (one-wheel turns).
-            if 0.0 < right < config.RIGHT_DUTY_FLOOR_PCT:
-                right = config.RIGHT_DUTY_FLOOR_PCT
-            if 0.0 < left < config.LEFT_DUTY_FLOOR_PCT:
-                left = config.LEFT_DUTY_FLOOR_PCT
-            car_link.set_duty(left, right)
+            if steering.STEERING_SERVO:
+                # No per-wheel floors: they existed to keep a wheel difference honest.
+                car_link.set_steered_duty(left, right, follower.servo)
+            else:
+                if 0.0 < right < config.RIGHT_DUTY_FLOOR_PCT:
+                    right = config.RIGHT_DUTY_FLOOR_PCT
+                if 0.0 < left < config.LEFT_DUTY_FLOOR_PCT:
+                    left = config.LEFT_DUTY_FLOOR_PCT
+                car_link.set_duty(left, right)
         turn_info.update(wanted=follower.turn_target, measured=turn_rate.rate, source=turn_rate.source)
         if (config.PLAN_SHOW and planner.state != IDLE and turn is None
                 and (not follower.lane_lost or follower.aim is not None)):

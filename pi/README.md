@@ -1,21 +1,27 @@
 # Raspberry Pi version (servo steering branch)
 
 On this branch (`pi-steering`) the car app **turns with the front servo**, not by slowing a wheel.
-Both rear wheels now drive at the same speed, and the servo angle comes from the left/right
-wheel-speed difference the driving code already produces (`car/python/steering.py`). The servo
-signal is GPIO18 (header pin 12). Settings are at the top of `steering.py`: the servo range
-(1090 to 1660 us for now), the centre (1375), which way is left, and how big a wheel-speed
-difference means "full lock".
+
+- Lane following, corners and obstacle passing: the planner asks for a turn rate, the PID in
+  `controller.py` compares it with the gyro (camera as backup), and **its output sets the servo
+  directly**. Both wheels get the base duty. `PID_FULL_LOCK` in `car/python/steering.py` is the PID
+  output that means full lock; `TURN_KP`/`TURN_KI` in `config.py` were never tuned for a servo.
+- The two moves that turned by driving one wheel (the corner pivot and the sharp pass) are now
+  full-lock arcs. A servo car's arc is much wider than a one-wheel turn, so expect to retune them.
+- Manual driving and the tests that ask for two wheel values: the mean drives both wheels and the
+  difference sets the servo.
+- Heading align and Turn test spin in place, which this car cannot do, so they do not run.
+
+The servo signal is GPIO18 (header pin 12). The range (1090 to 1660 us for now), the centre and
+which way is left are at the top of `steering.py`.
 
 Servo safety: it gets no signal, and its pin is not claimed, until the first driving command
 (Run on the page, or manual driving). It never leaves the range in `steering.py`. When a mode
 stops it goes slack where it is. Power it from its own 5 to 6 V supply (ground joined to the
 Pi's), not from the Pi's 5 V pin. Set `STEERING_SERVO = False` to turn with the wheels again.
 
-What this does not change: odometry and the encoder-based heading still assume the wheel
-difference turns the car. With both wheels at one speed the encoders read "straight", so
-corners and lane changes depend on the gyro (which needs setup.sh).
-
+Still assumes two-wheel turning: the encoder-based heading (both wheels read "straight" now) and
+the sizes of corner and pass moves. The gyro matters more than before, and needs setup.sh.
 
 Two apps ported from the Arduino Uno Q. The car code is the newest `origin/main` on GitHub
 (commit 8811a2e, 2026-12-06: obstacle avoidance with merging); the steering app is `servotest/`.

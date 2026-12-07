@@ -25,9 +25,13 @@ SERVO_CENTER_US = 1375      # wheels straight
 SERVO_LEFT_US = 1660        # full left lock. Swap LEFT and RIGHT if the car turns the wrong way.
 SERVO_RIGHT_US = 1090       # full right lock
 
-# How much wheel-speed difference the driving code means by "full lock": a right wheel this many
-# cm/s faster than the left (left turn) puts the servo at SERVO_LEFT_US. Smaller differences give
-# proportionally smaller angles. Duty-cycle commands use the same idea in percent.
+# Lane following, corners and obstacle passing: the turn-rate PID (controller.py, gyro feedback)
+# drives the servo directly. This is the PID output that means full lock. With TURN_KP = 50 a
+# turn-rate error of 0.6 rad/s alone reaches it. Smaller = steers harder. Not tuned on the floor.
+PID_FULL_LOCK = 30.0
+
+# Everything else that still asks for two wheel values (manual driving and the tests): this much
+# difference between the wheels means full lock, as speed (cm/s) or duty (percent).
 STEER_FULL_DIFF_CMPS = 20.0
 STEER_FULL_DIFF_PCT = 30.0
 
