@@ -1,4 +1,8 @@
-# Raspberry Pi version
+# Raspberry Pi version (no steering servo)
+
+On this branch (`pi-no-steering`) the car app **turns by driving the two back wheels at different
+duties**. It has the same lane vision as `pi-steering`, which turns with the front servo instead.
+The `steering/` folder is still the separate servo bench test.
 
 Two apps ported from the Arduino Uno Q. The car code is the newest `origin/main` on GitHub
 (commit 8811a2e, 2026-12-06: obstacle avoidance with merging); the steering app is `servotest/`.
