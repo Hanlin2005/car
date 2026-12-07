@@ -6,7 +6,7 @@ Two apps ported from the Arduino Uno Q. The car code is the newest `origin/main`
 | Folder | What it is |
 | --- | --- |
 | `car/` | The lane-following car: camera lane detection, driving modes, lidar, gyro, the web page. `car/python/` is the Uno Q `python/` folder; the microcontroller sketch became `mcu.py`. |
-| `steering/` | The servo bench test: camera page, hold-to-drive for two motors, steering servo slider, WASD and arrow keys. |
+| `steering/` | The servo bench test: camera page, hold-to-drive for two motors, steering servo slider, WASD and arrow keys, gyro readout, optional differential. |
 
 Only one can run at a time (both use port 8080 and the same motor pins).
 

@@ -8,6 +8,7 @@ import threading
 import time
 
 import config
+import imu
 import web
 from camera import Camera
 
@@ -40,9 +41,10 @@ def camera_loop():
     web.camera_state["ok"] = False
 
 
-def on_state(servo_enabled, servo_us, servo_target_us, drive):
+def on_state(servo_enabled, servo_us, servo_target_us, drive, wheels=(0, 0), differential=False):
     web.mcu.update(t=time.monotonic(), servo_enabled=bool(servo_enabled), servo_us=int(servo_us),
-                   servo_target_us=int(servo_target_us), drive=int(drive))
+                   servo_target_us=int(servo_target_us), drive=int(drive),
+                   left=int(wheels[0]), right=int(wheels[1]), differential=bool(differential))
 
 
 def pump(bridge):
@@ -51,6 +53,7 @@ def pump(bridge):
         method, args = web.servo_commands.get()
         print(method, *args)
         bridge.notify(method, *args)
+    bridge.notify("set_differential", web.differential_on())
     bridge.notify("set_drive", web.drive_duty())
     time.sleep(0.05)
 
@@ -61,6 +64,7 @@ def main():
     board.start()
     threading.Thread(target=web.serve, name="web", daemon=True).start()
     threading.Thread(target=camera_loop, name="camera", daemon=True).start()
+    imu.start()
     print(f"Servo Car Test page on port {config.WEB_PORT}. The servo gets no signal until enabled.")
     try:
         while True:

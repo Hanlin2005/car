@@ -24,3 +24,10 @@ LAMPS_ON = True
 REAR_LIGHT_1 = 24
 REAR_LIGHT_2 = 25
 HEADLIGHTS = 26
+
+# Differential steering (page checkbox, off at start). Measure these on the car and change them:
+WHEELBASE_CM = 20.0      # front axle to rear axle
+TRACK_CM = 14.0          # distance between the two rear wheels
+SERVO_CENTER_US = 1375   # servo pulse that points the wheels straight ahead
+STEER_DEG_PER_US = 0.05  # wheel angle per microsecond away from centre (about 14 deg at 1660)
+STEER_DIRECTION = 1      # -1 if a higher pulse turns the car right instead of left
