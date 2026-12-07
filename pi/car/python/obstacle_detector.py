@@ -147,9 +147,9 @@ class ObstacleDetector:
             return
         lane = d.get("lane", 0)
         lines = list(d.get("left_extra", []))
-        if lane == 0 and d.get("left") is not None:
+        if config.LANE_TAPE_COLORS[lane] == "red" and d.get("left") is not None:
             lines.append(d["left"])
-        if lane == 2 and d.get("right") is not None:
+        if config.LANE_TAPE_COLORS[lane + 1] == "red" and d.get("right") is not None:
             lines.append(d["right"])
         if not lines:
             return

@@ -318,8 +318,9 @@ def draw_lane_lines(img, detector, view, w, h, lane=None):
     kind = d.get("lane", 1)
     red, yellow = (0, 0, 255), (0, 255, 255)
     fits = {}
-    for name, line, color in (("left", d.get("left"), red if kind == 0 else yellow),
-                              ("right", d.get("right"), red if kind == 2 else yellow)):
+    paint = {"red": red, "yellow": yellow}
+    for name, line, color in (("left", d.get("left"), paint[config.LANE_TAPE_COLORS[kind]]),
+                              ("right", d.get("right"), paint[config.LANE_TAPE_COLORS[kind + 1]])):
         if line is None:
             continue
         pts = []

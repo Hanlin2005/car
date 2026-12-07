@@ -190,7 +190,7 @@ class LaneFollower:
         best = None
         best_error = config.LANE_JUMP_CM
         for boundary, slot in ((-half, merge_lane), (half, merge_lane + 1)):
-            color = "red" if slot in (0, config.LANE_COUNT) else "yellow"
+            color = config.LANE_TAPE_COLORS[slot]
             for seen_color, distance, angle in lane.tape_observations:
                 if seen_color != color or abs(-angle - self.pose.theta) > config.MERGE_POSE_HEADING_GATE:
                     continue

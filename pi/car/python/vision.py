@@ -106,8 +106,8 @@ def _scene_geometry(detector, obstacles, frame, captured_at):
     pose = birdseye.camera_pose(w, h, horizon, lane_px)
     debug = detector.debug
     lane = debug.get("lane")
-    candidates = [(debug.get("left"), "red" if lane == 0 else "yellow"),
-                  (debug.get("right"), "red" if lane == 2 else "yellow")]
+    candidates = [(debug.get("left"), config.LANE_TAPE_COLORS[lane]),
+                  (debug.get("right"), config.LANE_TAPE_COLORS[lane + 1])]
     candidates.extend((line, "red") for line in debug.get("left_extra", ()))
     candidates.extend((line, "yellow") for line in debug.get("right_extra", ()))
     lines = []
@@ -243,6 +243,8 @@ def _loop():
                 previous_offset = offset
             elif do_reset:
                 detector.reset_track()
+            import modes      # here, not at the top: modes imports this module
+            detector.learn_layout = modes.status()["running"] is None
             lane = detector.detect(frame, hue_offset=offset)
             t_detect = time.monotonic()
             found = obstacles.detect(frame, detector, lane=lane, hue_offset=offset)

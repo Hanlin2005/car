@@ -85,6 +85,10 @@ class Camera:
             subprocess.run(["v4l2-ctl", "-d", str(self._usb_device()),
                             "--set-ctrl=exposure_dynamic_framerate=0"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+            # Set separately, so a camera lacking one control still gets the other.
+            subprocess.run(["v4l2-ctl", "-d", str(self._usb_device()),
+                            f"--set-ctrl=saturation={config.CAMERA_SATURATION}"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
         except (OSError, subprocess.SubprocessError):
             pass
 

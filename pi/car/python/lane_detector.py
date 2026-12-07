@@ -14,6 +14,7 @@ The fit keeps the pair from the previous frame. When that pair drifts far
 off-center (lane change), it re-locks onto the pair nearest the image center.
 """
 
+import collections
 import math
 import time
 from dataclasses import dataclass, field
@@ -96,6 +97,12 @@ class LaneDetector:
         self._floor_misses = 0
         # When the lines were last all gone (None while they are in view).
         self._lost_since = None
+        # Count lanes from what is seen (config.LANE_AUTO_LAYOUT). The caller
+        # turns this off during a run, so lane numbers cannot shift mid-drive.
+        self.learn_layout = True
+        self._layouts = collections.deque(maxlen=config.LANE_LAYOUT_FRAMES)
+        # Lines followed over frames, per colour (config.LANE_TRACKED_LINES).
+        self._tracks = {"red": [], "yellow": []}
         # The last frame's results, for drawing on the web page.
         self.debug = None
 
@@ -122,6 +129,7 @@ class LaneDetector:
         self._lane_px = None
         self._horizon = None
         self._floor_misses = 0
+        self._tracks = {"red": [], "yellow": []}
 
     @property
     def lane_index(self):
@@ -160,10 +168,16 @@ class LaneDetector:
             if cv2.countNonZero(rel_yellow) < limit:
                 yellow_mask = cv2.bitwise_or(yellow_mask, rel_yellow)
 
-        red_mask = self._drop_solid(red_mask)
-        yellow_mask = self._drop_solid(yellow_mask)
-        reds = self._fit_lines(red_mask, roi_top, w)
-        yellows = self._fit_lines(yellow_mask, roi_top, w)
+        if config.LANE_TRACKED_LINES:
+            # _tape_lines judges patches row by row: erasing "solid" blobs lost
+            # the whole tape when it touched a red door.
+            reds = self._track("red", self._tape_lines(red_mask, roi_top), h)
+            yellows = self._track("yellow", self._tape_lines(yellow_mask, roi_top), h)
+        else:
+            red_mask = self._drop_solid(red_mask)
+            yellow_mask = self._drop_solid(yellow_mask)
+            reds = self._fit_lines(red_mask, roi_top, w)
+            yellows = self._fit_lines(yellow_mask, roi_top, w)
 
         y_bot = h - 1
         left, right, lane_kind = self._choose_pair(reds, yellows, y_bot, w)
@@ -179,6 +193,8 @@ class LaneDetector:
         # lane it is in whatever way the car is pointing. The image-row pair
         # above is only a fallback for when the floor mapping is unusable.
         floor = self._floor_lines(reds, yellows, w, h, roi_top)
+        if config.LANE_AUTO_LAYOUT and self.learn_layout:
+            self._learn(floor)
         located = self._locate(floor) if floor else None
         pos = None
         lane_map = {}
@@ -254,7 +270,9 @@ class LaneDetector:
         if left and right and abs(left.slope - right.slope) > 0.05:
             y_vp = (right.intercept - left.intercept) / (left.slope - right.slope)
             lo_h = getattr(config, "LANE_HORIZON_MIN_FRAC", 0.0) * h
-            hi_h = min(roi_top, getattr(config, "LANE_HORIZON_MAX_FRAC", 1.0) * h)
+            hi_h = getattr(config, "LANE_HORIZON_MAX_FRAC", 1.0) * h
+            if not config.LANE_TRACKED_LINES:
+                hi_h = min(roi_top, hi_h)
             # Remember the horizon row for frames with only one line, but
             # only from a pair the floor fit accepted and a row where the
             # floor's horizon can actually be. Two unrelated lines (mid lane
@@ -432,7 +450,11 @@ class LaneDetector:
         k = cam_h / down
         return a * k, (c - b * s) * k
 
-    _SLOTS = {"red": (0, 3), "yellow": (1, 2)}   # tape index from the left red
+    @property
+    def _SLOTS(self):
+        """Which tapes, counted from the left, have each colour."""
+        return {color: tuple(i for i, c in enumerate(config.LANE_TAPE_COLORS) if c == color)
+                for color in ("red", "yellow")}
 
     @staticmethod
     def _map_lanes(floor, slots, position):
@@ -454,10 +476,69 @@ class LaneDetector:
                                             heading, False)
         return lanes
 
-    def _locate(self, floor):
-        """Fit the floor lines to RED|YEL|YEL|RED.
+    @staticmethod
+    def _read_layout(floor):
+        """(tape colours left to right, lane the car is in) from one frame, or None.
 
-        Tape k sits at k lane widths from the left red. A line of color c at
+        Starts at the pair of lines either side of the car, one lane apart, and
+        adds each further line that is another lane width out and parallel.
+        """
+        tol = config.LANE_LOCATE_TOL
+        left = [t for t in floor if t[2] <= 0]
+        right = [t for t in floor if t[2] > 0]
+        pairs = [(a, b) for a in left for b in right
+                 if abs(b[2] - a[2] - 1.0) <= tol
+                 and abs(b[3] - a[3]) <= config.LANE_LAYOUT_PARALLEL_RAD]
+        if not pairs:
+            return None
+        chain = list(min(pairs, key=lambda p: abs(p[1][2] - p[0][2] - 1.0)))
+        direction = (chain[0][3] + chain[1][3]) / 2
+        lanes_left = 0
+        for side in (-1, 1):
+            while True:
+                end = chain[0] if side < 0 else chain[-1]
+                further = [t for t in floor
+                           if abs((t[2] - end[2]) * side - 1.0) <= tol
+                           and abs(t[3] - direction) <= config.LANE_LAYOUT_PARALLEL_RAD]
+                if not further:
+                    break
+                nearest = min(further, key=lambda t: abs((t[2] - end[2]) * side - 1.0))
+                if side < 0:
+                    chain.insert(0, nearest)
+                    lanes_left += 1
+                else:
+                    chain.append(nearest)
+        return tuple(t[1] for t in chain), lanes_left
+
+    def _learn(self, floor):
+        """Adopt the widest layout that keeps showing up in recent frames."""
+        self._layouts.append(self._read_layout(floor) if floor else None)
+        if len(self._layouts) < self._layouts.maxlen:
+            return
+        counts = collections.Counter(item for item in self._layouts if item is not None)
+        steady = [item for item, n in counts.items()
+                  if n >= config.LANE_LAYOUT_MIN_SHARE * len(self._layouts)]
+        if not steady:
+            return
+        colors, lane = max(steady, key=lambda item: (len(item[0]), counts[item]))
+        current = (config.LANE_TAPE_COLORS, config.START_LANE)
+        if (colors, lane) == current:
+            return
+        # A far line comes and goes: only drop a lane once it has all but vanished.
+        if (len(colors) < len(current[0])
+                and counts[current] >= config.LANE_LAYOUT_KEEP_SHARE * len(self._layouts)):
+            return
+        config.LANE_TAPE_COLORS = colors
+        config.LANE_COUNT = len(colors) - 1
+        config.START_LANE = self._lane = lane
+        self._pos = lane + 0.5
+        self._prev_left = self._prev_right = None
+        print(f"Lanes seen: {config.LANE_COUNT} ({' | '.join(colors)}), car in lane {lane + 1} from the left.")
+
+    def _locate(self, floor):
+        """Fit the floor lines to config.LANE_TAPE_COLORS.
+
+        Tape k sits at k lane widths from the leftmost tape. A line of color c at
         sideways distance u puts the car at p = k - u for each slot k of that
         color. The p with the most agreeing lines wins; ties go to the p
         closest to last frame's. Returns (left, right, lane, p, confirmed,
@@ -478,6 +559,8 @@ class LaneDetector:
         for p0 in candidates:
             slots = {}
             for line, color, u, phi in floor:
+                if not self._SLOTS[color]:
+                    continue              # no tape of this colour on the course
                 k = min(self._SLOTS[color], key=lambda kk: abs(kk - u - p0))
                 err = abs(k - u - p0)
                 if err <= tol and (k not in slots or slots[k][1] > err):
@@ -683,41 +766,26 @@ class LaneDetector:
 
     def _width_bounds(self, width):
         if self._lane_px is None:
-            return config.LANE_MIN_WIDTH_FRAC * width, 0.95 * width
+            return config.LANE_MIN_WIDTH_FRAC * width, config.LANE_MAX_WIDTH_FRAC * width
         return 0.5 * self._lane_px, 1.6 * self._lane_px
 
     def _choose_pair(self, reds, yellows, y_bot, width):
         """Pick the lane pair being followed.
 
-        Lane 0: red left + yellow right. Lane 1: yellow + yellow.
-        Lane 2: yellow left + red right. A pair has to be about one lane
-        wide with no other tape between.
+        Lane k has tape colour k on its left and k+1 on its right. A pair has
+        to be about one lane wide with no other tape between.
         """
         lo, hi = self._width_bounds(width)
         all_lines = list(reds) + list(yellows)
+        by_color = {"red": reds, "yellow": yellows}
+        colors = config.LANE_TAPE_COLORS
         pairs = []  # (left, right, lane_index)
-
-        for red in reds:
-            for yel in yellows:
-                gap = yel.x_at(y_bot) - red.x_at(y_bot)
-                if gap >= 0:
-                    kind = 0           # red on the left
-                else:
-                    gap = -gap
-                    kind = 2           # red on the right
-                left_line, right_line = (red, yel) if kind == 0 else (yel, red)
-                if lo <= gap <= hi and not self._pair_blocked(
-                        left_line, right_line, all_lines, y_bot):
-                    pairs.append((left_line, right_line, kind))
-
-        for i, a in enumerate(yellows):
-            for b in yellows[i + 1:]:
-                y_left, y_right = ((a, b) if a.x_at(y_bot) <= b.x_at(y_bot)
-                                   else (b, a))
-                gap = y_right.x_at(y_bot) - y_left.x_at(y_bot)
-                if lo <= gap <= hi and not self._pair_blocked(
-                        y_left, y_right, all_lines, y_bot):
-                    pairs.append((y_left, y_right, 1))
+        for kind in range(config.LANE_COUNT):
+            for a in by_color[colors[kind]]:
+                for b in by_color[colors[kind + 1]]:
+                    if (lo <= b.x_at(y_bot) - a.x_at(y_bot) <= hi
+                            and not self._pair_blocked(a, b, all_lines, y_bot)):
+                        pairs.append((a, b, kind))
 
         if not pairs:
             return None, None, self._lane
@@ -727,13 +795,13 @@ class LaneDetector:
             mid = (left_line.x_at(y_bot) + right_line.x_at(y_bot)) / 2.0
             return abs(mid - width / 2.0)
 
-        lane_px = self._lane_px if self._lane_px is not None else 0.45 * width
+        lane_px = self._lane_px if self._lane_px is not None else config.LANE_DEFAULT_WIDTH_FRAC * width
         if self._prev_left is not None and self._prev_right is not None:
             prev_mid = (self._prev_left.x_at(y_bot) + self._prev_right.x_at(y_bot)) / 2.0
             # During a lane change the old pair drifts off-center. Once the
             # car is past that lane's edge tape (more than half a lane from
             # its center), re-lock onto whichever valid pair is nearest the
-            # image center, so a change through the middle lane sees it.
+            # image center.
             if abs(prev_mid - width / 2.0) > 0.6 * lane_px:
                 left_line, right_line, lane_kind = min(pairs, key=center_dist)
             else:
@@ -743,9 +811,6 @@ class LaneDetector:
                             + abs(right_line.x_at(y_bot) - self._prev_right.x_at(y_bot)))
                 left_line, right_line, lane_kind = min(pairs, key=rank)
         else:
-            # No history: take the lane the car is actually in (the pair
-            # around the image center). START_LANE only breaks a tie when
-            # the car sits between two lanes at startup.
             centered = [p for p in pairs if center_dist(p) < 0.5 * lane_px]
             preferred = ([p for p in centered if p[2] == config.START_LANE]
                          or centered or pairs)
@@ -764,6 +829,80 @@ class LaneDetector:
                 return True
         return False
 
+    def _tape_lines(self, mask, roi_top):
+        """Straight lines through the tape-narrow runs of colour (RANSAC).
+
+        Each image row gives the middle of every run no wider than tape. Straight
+        lines are then picked out of those points one at a time, so a reflection
+        or door touching the tape is outvoted instead of bending or hiding it.
+        """
+        np = self._np
+        # Where each run of colour starts and ends, row by row.
+        padded = np.pad(mask > 0, ((0, 0), (1, 1))).astype(np.int8)
+        step = np.diff(padded, axis=1)
+        rows, starts = np.nonzero(step == 1)
+        ends = np.nonzero(step == -1)[1]
+        width = ends - starts
+        thin = (width >= 2) & (width <= config.LANE_TAPE_MAX_WIDTH_PX)
+        ys = rows[thin].astype(float) + roi_top
+        xs = (starts[thin] + ends[thin] - 1) / 2.0
+        rng = np.random.default_rng(1)             # same picture, same answer
+        lines = []
+        while len(lines) < config.LANE_TAPE_MAX_LINES and len(ys) >= config.LANE_TAPE_MIN_ROWS:
+            a, b = rng.integers(0, len(ys), (2, config.LANE_TAPE_TRIES))
+            use = np.abs(ys[a] - ys[b]) >= 6
+            if not use.any():
+                break
+            a, b = a[use], b[use]
+            slope = (xs[a] - xs[b]) / (ys[a] - ys[b])
+            icept = xs[a] - slope * ys[a]
+            off = np.abs(xs[None, :] - slope[:, None] * ys[None, :] - icept[:, None])
+            close = off <= config.LANE_TAPE_TOL_PX * np.sqrt(1 + slope[:, None] ** 2)
+            best = int(close.sum(axis=1).argmax())
+            member = close[best]
+            # Tape is unbroken: keep the longest stretch of rows without a big gap.
+            on = np.unique(ys[member])
+            parts = np.split(on, np.nonzero(np.diff(on) > config.LANE_TAPE_MAX_GAP_ROWS)[0] + 1)
+            run = max(parts, key=len)
+            if len(run) >= config.LANE_TAPE_MIN_ROWS and len(run) >= 0.6 * (run[-1] - run[0] + 1):
+                kept = member & (ys >= run[0]) & (ys <= run[-1])
+                m, c = np.polyfit(ys[kept], xs[kept], 1)
+                order = np.argsort(-ys[kept])
+                lines.append(_Line(float(m), float(c), int(run[0]), int(run[-1]),
+                                   tuple(zip(ys[kept][order].tolist(), xs[kept][order].tolist()))))
+            ys, xs = ys[~member], xs[~member]
+        return lines
+
+    def _track(self, color, lines, height):
+        """This colour's lines, steadied over frames.
+
+        A line near one from the last frame is blended into it. A new one has to
+        be seen a few frames before it counts. A line that vanishes is held briefly.
+        """
+        ref = height * 0.7
+        tracks = self._tracks[color]
+        fresh = list(lines)
+        for track in tracks:
+            old = track["line"]
+            near = [l for l in fresh if abs(l.x_at(ref) - old.x_at(ref)) <= config.LANE_TRACK_JUMP_PX]
+            if not near:
+                track["missed"] += 1
+                continue
+            best = max(near, key=lambda l: len(l.points))
+            fresh = [l for l in fresh if l not in near]
+            a = config.LANE_TRACK_BLEND
+            track["line"] = _Line(old.slope + a * (best.slope - old.slope),
+                                  old.intercept + a * (best.intercept - old.intercept),
+                                  best.y_top, best.y_bottom, best.points)
+            track["missed"] = 0
+            track["seen"] += 1
+        need = config.LANE_TRACK_NEW_FRAMES
+        # An unconfirmed line is dropped the first time it is missed.
+        tracks[:] = [t for t in tracks
+                     if t["missed"] <= (config.LANE_TRACK_HOLD_FRAMES if t["seen"] >= need else 0)]
+        tracks.extend({"line": l, "seen": 1, "missed": 0} for l in fresh)
+        return [t["line"] for t in tracks if t["seen"] >= need]
+
     def _fallback_lines(self, reds, yellows, y_bot, width):
         """One-sided detection when no full-width pair is visible.
 
@@ -771,17 +910,10 @@ class LaneDetector:
         which lane it belongs to.
         """
         lane = self._lane
-        if lane == 0:
-            left = self._nearest(reds, self._prev_left, y_bot, width)
-            right = self._nearest(yellows, self._prev_right, y_bot, width)
-        elif lane == 2:
-            left = self._nearest(yellows, self._prev_left, y_bot, width)
-            right = self._nearest(reds, self._prev_right, y_bot, width)
-        else:
-            # Middle lane: both boundaries are yellow.
-            left = self._nearest(yellows, self._prev_left, y_bot, width)
-            others = [line for line in yellows if line is not left]
-            right = self._nearest(others, self._prev_right, y_bot, width)
+        by_color = {"red": reds, "yellow": yellows}
+        left = self._nearest(by_color[config.LANE_TAPE_COLORS[lane]], self._prev_left, y_bot, width)
+        others = [line for line in by_color[config.LANE_TAPE_COLORS[lane + 1]] if line is not left]
+        right = self._nearest(others, self._prev_right, y_bot, width)
         return left, right, lane
 
     def _nearest(self, lines, previous, y_bot, width):
@@ -792,12 +924,8 @@ class LaneDetector:
         return min(lines, key=lambda line: abs(line.x_at(y_bot) - width / 2.0))
 
     def _neighbors(self, left, right, reds, yellows, y_bot, lane_px, lane):
-        """Neighbor lanes for RED|YELLOW|YELLOW|RED.
-
-        A neighbor exists when that lane's far boundary is seen about one
-        lane width beyond the pair. Lane 0: a yellow to the right. Lane 1:
-        a red on either side. Lane 2: a yellow to the left.
-        """
+        """(left, right): whether that neighbor lane's far boundary is seen about
+        one lane width beyond the pair."""
         if left is None or right is None:
             return False, False
         lx = left.x_at(y_bot)
@@ -811,11 +939,10 @@ class LaneDetector:
             return any(lx - 1.5 * lane_px < line.x_at(y_bot) < lx - 0.65 * lane_px
                        for line in lines if line is not left)
 
-        if lane == 0:
-            return False, beyond_right(yellows)
-        if lane == 2:
-            return beyond_left(yellows), False
-        return beyond_left(reds), beyond_right(reds)
+        by_color = {"red": reds, "yellow": yellows}
+        colors = config.LANE_TAPE_COLORS
+        return (lane > 0 and beyond_left(by_color[colors[lane - 1]]),
+                lane + 1 < config.LANE_COUNT and beyond_right(by_color[colors[lane + 2]]))
 
     def draw(self, frame):
         """Draw the last detection on a copy of the frame (for the video).
@@ -850,8 +977,9 @@ class LaneDetector:
                      (int(line.x_at(y_bot)), y_bot), (0, 180, 180), 1)
         lane = d.get("lane", 0)
         red, yellow = (0, 0, 255), (0, 255, 255)
-        left_color = red if lane == 0 else yellow
-        right_color = red if lane == 2 else yellow
+        paint = {"red": red, "yellow": yellow}
+        left_color = paint[config.LANE_TAPE_COLORS[lane]]
+        right_color = paint[config.LANE_TAPE_COLORS[lane + 1]]
         for line, color in ((d["left"], left_color), (d["right"], right_color)):
             if line:
                 cv2.line(out, (int(line.x_at(top)), top),
@@ -867,8 +995,8 @@ class LaneDetector:
         else:
             side = "R" if info.offset > 0 else "L"
             turn = "R" if info.heading > 0 else "L"
-            l_col = "R" if lane == 0 else "Y"
-            r_col = "R" if lane == 2 else "Y"
+            l_col = config.LANE_TAPE_COLORS[lane][0].upper()
+            r_col = config.LANE_TAPE_COLORS[lane + 1][0].upper()
             l = l_col if info.left_lane_exists else "-"
             r = r_col if info.right_lane_exists else "-"
             kind = f"L{lane}" + ("" if info.lane_confirmed else "?")

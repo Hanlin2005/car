@@ -143,8 +143,17 @@ TURN_TEST_ARC_OMEGA = 0.20   # rad/s commanded turn rate during the arcs
 STOP_DISTANCE_CM = 30         # something this close ahead -> STOP
 SLOW_DISTANCE_CM = 80         # something this close ahead -> drive slower
 SIDE_CLEAR_DISTANCE_CM = 100   # side must be clear this far to change lanes
-LANE_COUNT = 3               # marked lanes on the course (RED|YEL|YEL|RED)
-START_LANE = 0               # 0 = leftmost (red|yellow). The car starts here.
+# The course is read from the camera (LANE_AUTO_LAYOUT): while parked, the lane detector counts the
+# tape lines it sees and rewrites LANE_TAPE_COLORS, LANE_COUNT and START_LANE below, which are only
+# the starting guess. They are held during a run. "red" is the pink tape, "yellow" the yellow-green.
+LANE_AUTO_LAYOUT = True
+LANE_LAYOUT_FRAMES = 30        # frames looked back over
+LANE_LAYOUT_MIN_SHARE = 0.4    # a layout must show in this share of them
+LANE_LAYOUT_KEEP_SHARE = 0.1   # a wider layout is kept while it still shows in this share
+LANE_LAYOUT_PARALLEL_RAD = 0.45  # a line this far from the others' direction is not a lane line
+LANE_TAPE_COLORS = ("red", "red")   # left to right
+LANE_COUNT = len(LANE_TAPE_COLORS) - 1   # marked lanes on the course
+START_LANE = 0               # lane the car is in, counted from the left. Learned with the layout
 LANE_CHANGE_TIMEOUT_S = 8.0  # stop if a lane change has not finished by then (was 4; too short at these speeds)
 LANE_CHANGE_RAMP_S = 0.6     # the target slides over to the next lane over this long. 1.0 crossed at ~20 deg in
                              # 4 s / 100 cm of track; 0.6 aims for ~25-30 deg, the most the camera reads cleanly.
@@ -170,7 +179,7 @@ CAMERA_SOURCE = "usb"        # "usb" = USB webcam on /dev/video<CAMERA_INDEX>, "
 CAMERA_INDEX = 0             # /dev/video0, only used when CAMERA_SOURCE = "usb"
 # "none" | "180" | "horizontal" | "vertical". Use "180" if the ribbon cable
 # forces the camera to be mounted upside down. Lanes must look right on the page.
-CAMERA_FLIP = "none"
+CAMERA_FLIP = "180"
 # Size asked of libcamera before scaling down to FRAME_WIDTH x FRAME_HEIGHT.
 # 816x612 makes libcamera read the IMX219's full-view 1640x1232 mode; smaller
 # requests pick the 640x480 mode, which crops the middle (zoomed in). Larger
@@ -186,6 +195,8 @@ FRAME_WIDTH = 320
 FRAME_HEIGHT = 240
 # Automatic white balance on every frame. Removes the CSI camera's purple
 # cast so the HSV ranges below see the tape's real colors.
+CAMERA_SATURATION = 80       # USB webcam colour strength, 0-100. Its default 64 washed the pink tape out to near
+                             # white; at 100 doors and reflections turned vivid orange and red
 CAMERA_WHITE_BALANCE = False   # was True for the purple cast of the CSI camera; a USB webcam does not need it
 
 # --- Lane detection (lane_detector.py) ---
@@ -197,9 +208,10 @@ CAMERA_WHITE_BALANCE = False   # was True for the purple cast of the CSI camera;
 # OpenCV HSV: H 0-179, S 0-255, V 0-255. Red wraps around hue 0.
 # Measured on the CSI camera with white balance on: red tape H 6-17,
 # yellow tape H 35-40, both S 72-106. The gray floor is S ~13.
-LEFT_LINE_HSV_RANGES = [((0, 50, 80), (19, 255, 255)),
-                        ((165, 50, 80), (179, 255, 255))]        # red
-RIGHT_LINE_HSV_RANGES = [((26, 50, 100), (45, 255, 255))]        # yellow
+# 2026-12-07, Pi webcam at CAMERA_SATURATION 80: pink tape H 139-169, S 36-70, V 180-255; yellow-green
+# tape H 30-57, S 41-125, V 112-217; gray floor H 72-114.
+LEFT_LINE_HSV_RANGES = [((135, 36, 180), (176, 255, 255))]       # "red": the pink tape
+RIGHT_LINE_HSV_RANGES = [((28, 45, 110), (62, 255, 255))]        # "yellow": the yellow-green tape
 # A solid patch of tape colour is not tape (2026-12-05: the orange box 25 cm away was read as a red
 # line on the right and the car steered into it; its hue 0-22 is inside the red range). A connected
 # blob at least this wide AND this tall in the lane ROI, filling at least this fraction of its box,
@@ -240,8 +252,23 @@ OFFSET_HEADING_CORRECTION = True  # bring the bottom-row offset back from the fl
                                   # right of centre (replay of drive-20261206-193141: offset +0.6, floor fit
                                   # and tape measure +2.9). The floor fit was always corrected; this makes
                                   # the offset the follower steers on agree with it.
-LANE_ROI_TOP = 0.55          # ignore the top 55% of the image (above the road; the floor's horizon is ~52%)
+LANE_ROI_TOP = 0.48          # ignore the top 48% of the image (above the road). The webcam's horizon is ~48%;
+                             # higher up are the red door bases. Was 0.55, which cut off far tape
 LANE_BANDS = 8               # row bands used to fit each line
+LANE_MAX_WIDTH_FRAC = 2.5    # widest first pair accepted (fraction of image width). The webcam sits low, so one
+                             # lane is wider than the picture on the bottom row
+LANE_TRACKED_LINES = True    # find lines as patches of tape and steady them over frames (for the low webcam).
+                             # False = the row-band fitting used on the Uno Q
+LANE_TAPE_MIN_ROWS = 12      # a line needs this many image rows of tape
+LANE_TAPE_MAX_WIDTH_PX = 45  # a run of colour wider than this in one row is not tape (door, box)
+LANE_TAPE_TOL_PX = 3.0       # how far a run's middle may sit from a line and belong to it
+LANE_TAPE_MAX_GAP_ROWS = 8   # a bigger break than this ends a line
+LANE_TAPE_MAX_LINES = 3      # most lines looked for per colour
+LANE_TAPE_TRIES = 150        # random line guesses per search
+LANE_TRACK_BLEND = 0.35      # share of each new frame in a line. Lower = steadier but later
+LANE_TRACK_JUMP_PX = 35      # a line farther than this from last frame's is a different line
+LANE_TRACK_NEW_FRAMES = 3    # a new line has to be seen this many frames before it counts
+LANE_TRACK_HOLD_FRAMES = 5   # keep a vanished line this many frames (about 0.3 s)
 LANE_MIN_PIXELS = 60         # fewer matching pixels than this = line not seen
 LANE_LINK_MAX_SLOPE_SWING = 0.5  # px of x per px of y (~27 deg). A band point that would bend a
                              # track's direction by more than this starts a new track instead.
@@ -254,10 +281,10 @@ LANE_RELEARN_FRAMES = 12      # lines in view that the floor model cannot place 
 LANE_FORGET_S = 1.0           # no lane lines at all for this long (the car was lifted): forget the learned lane
                              # width and horizon, so the first good frame after it is put down relearns them.
 LANE_MIN_BAND_PIXELS = 4
-LANE_DEFAULT_WIDTH_FRAC = 0.8   # lane width guess (fraction of image width) before both lines seen
+LANE_DEFAULT_WIDTH_FRAC = 1.35  # lane width guess (fraction of image width) before both lines seen. The webcam is low
 LANE_MIN_WIDTH_FRAC = 0.4       # narrower than this = bad detection, don't learn it (a real lane is ~0.7-0.9 here)
-LANE_HORIZON_FRAC = 0.4      # horizon row guess (fraction of image height); learned once both lines are seen
-LANE_HORIZON_MIN_FRAC = 0.28 # only learn a horizon inside this band of the image height. A wrong
+LANE_HORIZON_FRAC = 0.43     # horizon row guess (fraction of image height); learned once both lines are seen
+LANE_HORIZON_MIN_FRAC = 0.22 # only learn a horizon inside this band of the image height. A wrong
 LANE_HORIZON_MAX_FRAC = 0.52 # pair mid lane-change once taught row 52 of 240 (true ~105) and the
                              # floor fit then rejected the real pair until the next Run (2026-11-22).
 CAMERA_HFOV_DEG = 62         # camera horizontal field of view (TODO: set from the CSI camera's spec; 62 was the C920)
@@ -281,8 +308,9 @@ SHOW_LANES = True            # draw the detected lines on the camera video
 # every red line the lane detector fitted (OBSTACLE_TAPE_ERASE_PX) before
 # looking for blobs, and a blob narrower than OBSTACLE_MIN_WIDTH_PX is
 # never an obstacle.
-OBSTACLE_HSV_RANGES = [((0, 55, 110), (22, 255, 255)),
-                       ((165, 55, 110), (179, 255, 255))]
+# 2026-12-07, Pi webcam at CAMERA_SATURATION 100: the orange box is H 12-13, S 254. Red and pink hues
+# (H 165-179, 0-3) were the pink tape and reflections, which stopped the car as a "29 cm obstacle".
+OBSTACLE_HSV_RANGES = [((4, 110, 110), (22, 255, 255))]
 OBSTACLE_TAPE_ERASE_PX = 14  # half-width of the corridor blanked along each fitted red line (bottom row;
                              # it narrows toward the horizon with the lane width)
 OBSTACLE_MIN_WIDTH_PX = 10   # blobs thinner than this are tape or noise, not a printed obstacle

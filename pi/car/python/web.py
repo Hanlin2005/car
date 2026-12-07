@@ -2050,7 +2050,8 @@ def _current_lane():
     _frame_id, frame_time, lane, _jpeg = vision.latest()
     if lane is None or time.monotonic() - frame_time > 1.0:
         return None
-    colors = {0: ("red", "yellow"), 1: ("yellow", "yellow"), 2: ("yellow", "red")}
+    tapes = config.LANE_TAPE_COLORS
+    colors = {i: (tapes[i], tapes[i + 1]) for i in range(config.LANE_COUNT)}
     left_col, right_col = colors.get(lane.lane_index, ("?", "?"))
     return {
         "index": lane.lane_index,
