@@ -62,12 +62,35 @@ class Camera:
         found = sorted(glob.glob("/dev/v4l/by-id/*-video-index0"))
         return found[0] if found else config.CAMERA_INDEX
 
-    def _open_usb(self):
+    def _new_usb_capture(self):
+        """Open the webcam asking for MJPG. Without it the camera sends raw YUYV, which is several
+        times the USB data per frame and gives a slow, laggy picture. The format must be set
+        before the size."""
         cv2 = self._cv2
         cap = cv2.VideoCapture(self._usb_device(), cv2.CAP_V4L2)
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
+        cap.set(cv2.CAP_PROP_FPS, config.CAMERA_FPS)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        if cap.isOpened():
+            self._keep_frame_rate()
+        return cap
+
+    def _keep_frame_rate(self):
+        """Many webcams halve or third their frame rate in dim light to expose longer (seen here:
+        30 asked, 10 delivered). Turn that off. The camera forgets it when replugged, so it is
+        set on every open. A camera without the control, or no v4l2-ctl, is left as it is."""
+        try:
+            subprocess.run(["v4l2-ctl", "-d", str(self._usb_device()),
+                            "--set-ctrl=exposure_dynamic_framerate=0"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def _open_usb(self):
+        cv2 = self._cv2
+        cap = self._new_usb_capture()
         if not cap.isOpened():
             print(f"No camera on /dev/video{config.CAMERA_INDEX}. "
                   "Plug a USB webcam into the Pi.")
@@ -89,10 +112,7 @@ class Camera:
             self._cap.release()
         except Exception:
             pass
-        cap = self._cv2.VideoCapture(self._usb_device(), self._cv2.CAP_V4L2)
-        cap.set(self._cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
-        cap.set(self._cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
-        cap.set(self._cv2.CAP_PROP_BUFFERSIZE, 1)
+        cap = self._new_usb_capture()
         if cap.isOpened():
             self._cap = cap
             self._fails = 0
