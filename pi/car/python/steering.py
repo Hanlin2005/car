@@ -11,6 +11,7 @@ SERVO SAFETY. The linkage can only travel a limited way, so:
   - when a mode stops (back to idle) the signal stops and the servo goes slack where it is.
 """
 
+import math
 from pathlib import Path
 
 import pins
@@ -37,6 +38,90 @@ STEER_FULL_DIFF_PCT = 30.0
 SERVO_PWM_CHIP = 0          # hardware PWM: /sys/class/pwm/pwmchip<N>, channel 0 = GPIO18 (needs the
 SERVO_PWM_CHANNEL = 0       # dtoverlay=pwm,pin=18,func=2 line in /boot/firmware/config.txt)
 SERVO_PIN = 18
+
+
+# ---------- Electronic differential ----------
+# In a turn the inside rear wheel rolls a smaller circle than the outside one. The wheel speeds
+# are split to match the servo angle, and the encoders correct the split until it is real.
+DIFFERENTIAL = True
+TRACK_CM = 13.97            # rear tyre centre to rear tyre centre. OLD chassis value: measure.
+WHEELBASE_CM = 18.0         # front axle to rear axle. PLACEHOLDER: measure.
+MAX_STEER_DEG = 25.0        # front wheel angle at full lock. PLACEHOLDER: measure.
+# Rough motor line (old car), used only for the first guess of the split: the encoders correct it.
+LINE_CMPS_PER_PCT = 0.95
+LINE_INTERCEPT_CMPS = -26.8
+DIFF_KP = 0.3               # percent duty per cm/s of wheel-difference error
+DIFF_KI = 0.8               # percent duty per cm/s per second
+DIFF_I_MAX = 15.0           # percent
+DIFF_CORRECTION_MAX = 20.0  # percent: the encoders can never move a wheel further than this
+MOVING_CMPS = 2.0           # both encoders must read at least this before they are believed
+MIN_WHEEL_PCT = 45.0        # the inner wheel is not taken below this (or below the base, if lower)
+
+
+def wheel_spread(servo_us):
+    """How much faster the right wheel, and slower the left, should be (fraction of the mean).
+    + for a left turn."""
+    toward_left = (servo_us - SERVO_CENTER_US) * (SERVO_LEFT_US - SERVO_CENTER_US) >= 0
+    end = SERVO_LEFT_US if toward_left else SERVO_RIGHT_US
+    fraction = abs(servo_us - SERVO_CENTER_US) / abs(end - SERVO_CENTER_US)
+    angle = math.radians(min(1.0, fraction) * MAX_STEER_DEG) * (1 if toward_left else -1)
+    return (TRACK_CM / 2.0) * math.tan(angle) / WHEELBASE_CM
+
+
+class Differential:
+    """Splits one drive command into left and right wheel power (-255..255).
+
+    The split starts from the geometry and the rough motor line. A PI on the DIFFERENCE between
+    the two encoder speeds then corrects it, so the overall speed is still set by the command and
+    the distance-per-tick number does not need to be right. Straight ahead it holds both wheels
+    at the same speed. Encoder sign does not matter (speeds are used as magnitudes). If either
+    encoder reads nothing, only the geometry's first guess is used.
+    """
+
+    def __init__(self):
+        self.reset()
+        self._silent = 0.0
+        self._warned = False
+
+    def reset(self):
+        self.integral = 0.0
+
+    def split(self, left_power, right_power, servo_us, speed_left, speed_right, dt):
+        if left_power * right_power <= 0:       # stopped, or not both driving the same way
+            self.reset()
+            return left_power, right_power
+        sign = 1 if left_power > 0 else -1
+        left = abs(left_power) / 2.55           # percent
+        right = abs(right_power) / 2.55
+        mean = (left + right) / 2.0
+        spread = wheel_spread(servo_us)
+        speed_guess = max(0.0, LINE_CMPS_PER_PCT * mean + LINE_INTERCEPT_CMPS)
+        shift = speed_guess * spread / LINE_CMPS_PER_PCT        # percent, + = right wheel faster
+
+        measured_left, measured_right = abs(speed_left), abs(speed_right)
+        if measured_left >= MOVING_CMPS and measured_right >= MOVING_CMPS:
+            self._silent = 0.0
+            wanted = 2.0 * spread * (measured_left + measured_right) / 2.0     # right - left, cm/s
+            error = wanted - (measured_right - measured_left)
+            self.integral = max(-DIFF_I_MAX, min(DIFF_I_MAX, self.integral + DIFF_KI * error * dt))
+            correction = DIFF_KP * error + self.integral
+            shift += max(-DIFF_CORRECTION_MAX, min(DIFF_CORRECTION_MAX, correction))
+        else:
+            self.reset()
+            self._silent += dt
+            if self._silent > 2.0 and not self._warned:
+                self._warned = True
+                print(f"Differential: an encoder reads nothing while driving (left {measured_left:.0f}, "
+                      f"right {measured_right:.0f} cm/s). Using the geometry only.")
+
+        left, right = left - shift, right + shift
+        floor = min(mean, MIN_WHEEL_PCT)
+        left, right = max(left, floor), max(right, floor)
+        over = max(left, right) - 100.0
+        if over > 0:                            # keep the difference when a wheel tops out
+            left, right = left - over, right - over
+        left, right = max(0.0, left), max(0.0, right)
+        return int(round(sign * left * 2.55)), int(round(sign * right * 2.55))
 
 
 def clamp_us(us):

@@ -63,6 +63,7 @@ class Controller:
         # The steering servo. Nothing is claimed or sent until a driving command arrives.
         self.steering = steering.Steering(self.gpio.h) if steering.STEERING_SERVO else None
         self.raw_left = self.raw_right = 0.0            # what the driving code asked, for the indicators
+        self.differential = steering.Differential()
 
         self.target_left = self.target_right = 0.0      # cm/s
         self.open_loop = False
@@ -271,6 +272,16 @@ class Controller:
         trim = clamp(KP_STRAIGHT_HOLD * (drift - self.straight_ref), -limit, limit)
         return left - trim, right + trim
 
+    def apply_differential(self, left_power, right_power, dt):
+        """Split the wheels to match the steering angle, for lane following and manual driving.
+        The motor and straight-line tests get exactly what they ask for."""
+        if (self.steering is None or not steering.DIFFERENTIAL or not self.steering.on
+                or self.run_mode not in ("drive", "web")):
+            self.differential.reset()
+            return left_power, right_power
+        return self.differential.split(left_power, right_power, self.steering.us,
+                                       self.speed_left, self.speed_right, dt)
+
     # ========== One 50 Hz control step ==========
     def control_step(self, now, dt):
         front = self.lidar.sector(0)
@@ -293,10 +304,12 @@ class Controller:
                 self.motors.coast()
             self.integral_left = self.integral_right = 0.0
             self.straight_hold_on = False
+            self.differential.reset()
         elif self.open_loop:
             indicator = self.turn_indicator(self.raw_left, self.raw_right, 10.0)
-            self.motors.drive_left(self.duty_left)
-            self.motors.drive_right(self.duty_right)
+            power_left, power_right = self.apply_differential(self.duty_left, self.duty_right, dt)
+            self.motors.drive_left(power_left)
+            self.motors.drive_right(power_right)
             self.integral_left = self.integral_right = 0.0
         else:
             left, right = self.target_left, self.target_right
@@ -307,8 +320,11 @@ class Controller:
             indicator = self.turn_indicator(self.raw_left, self.raw_right, 3.0)
             if self.steering is None:
                 left, right = self.hold_straight(left, right)
-            self.motors.drive_left(self.speed_to_power(True, left, self.speed_left, dt))
-            self.motors.drive_right(self.speed_to_power(False, right, self.speed_right, dt))
+            power_left = self.speed_to_power(True, left, self.speed_left, dt)
+            power_right = self.speed_to_power(False, right, self.speed_right, dt)
+            power_left, power_right = self.apply_differential(power_left, power_right, dt)
+            self.motors.drive_left(power_left)
+            self.motors.drive_right(power_right)
         self.update_lamp_outputs(now, indicator)
 
     # ========== Main loop ==========

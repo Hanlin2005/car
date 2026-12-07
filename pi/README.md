@@ -12,6 +12,11 @@ On this branch (`pi-steering`) the car app **turns with the front servo**, not b
   difference sets the servo.
 - Heading align and Turn test spin in place, which this car cannot do, so they do not run.
 
+**Differential** (`DIFFERENTIAL` in `steering.py`): in lane following and manual driving the inner
+rear wheel runs slower and the outer faster, to match the servo angle. A PI on the difference of
+the two encoder speeds corrects the split; if an encoder reads nothing, only the geometry is used.
+Measure `TRACK_CM`, `WHEELBASE_CM` and `MAX_STEER_DEG`: they are placeholders.
+
 The servo signal is GPIO18 (header pin 12). The range (700 to 1700 us, centre 1200), the centre and
 which way is left are at the top of `steering.py`.
 
