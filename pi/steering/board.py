@@ -9,6 +9,7 @@ servo_release) and keeps its safety rules:
   - the motors stop if set_drive stops arriving.
 """
 
+import math
 import threading
 import time
 from pathlib import Path
@@ -110,7 +111,8 @@ class Board:
         self.servo_enabled = False
         self.servo_us = 0                     # 0 = never set since start
         self.drive_pct = 0
-        self.applied = 0
+        self.applied = (0, 0)                 # left, right duty now on the motors
+        self.differential = False
         self.last_drive = 0.0
         self.stop_flag = threading.Event()
 
@@ -140,12 +142,31 @@ class Board:
         else:
             lgpio.tx_pwm(self.h, pin, pins.PWM_HZ, duty_pct)
 
-    def _drive_motors(self, pct):
-        """Both motors, same command. Fast decay: PWM on IN1 forward, on IN2 backward."""
-        duty = abs(pct)
-        for in1, in2 in ((pins.LEFT_IN1, pins.LEFT_IN2), (pins.RIGHT_IN1, pins.RIGHT_IN2)):
+    def _drive_motors(self, left_pct, right_pct):
+        """Each motor on its own duty. Fast decay: PWM on IN1 forward, on IN2 backward."""
+        for pct, (in1, in2) in ((left_pct, (pins.LEFT_IN1, pins.LEFT_IN2)),
+                                (right_pct, (pins.RIGHT_IN1, pins.RIGHT_IN2))):
+            duty = abs(pct)
             self._pwm(in1, duty if pct > 0 else 0)
             self._pwm(in2, duty if pct < 0 else 0)
+
+    def wheel_duties(self):
+        """Left and right duty for the commanded drive. With the differential off both are the
+        same. On, the inside wheel of a turn runs slower and the outside wheel faster, as the
+        steering angle says they would roll if neither slipped (Ackermann geometry)."""
+        pct = self.drive_pct
+        if not self.differential or not self.servo_enabled or pct == 0:
+            return pct, pct
+        delta = math.radians((self.servo_us - pins.SERVO_CENTER_US) * pins.STEER_DEG_PER_US
+                             * pins.STEER_DIRECTION)       # + = turning left
+        spread = (pins.TRACK_CM / 2.0) * math.tan(delta) / pins.WHEELBASE_CM
+        left, right = 1.0 - spread, 1.0 + spread
+        left, right = max(left, 0.0), max(right, 0.0)
+        biggest = max(left, right, 1.0)                    # never ask more than the commanded duty
+        return int(round(pct * left / biggest)), int(round(pct * right / biggest))
+
+    def set_differential(self, on):
+        self.differential = bool(on)
 
     # ---------- Commands (same names as the Uno Q sketch's Bridge handlers) ----------
     def set_drive(self, pct):
@@ -183,14 +204,16 @@ class Board:
             now = time.monotonic()
             if self.drive_pct != 0 and now - self.last_drive > DRIVE_TIMEOUT_S:
                 self.drive_pct = 0
-            if self.drive_pct != self.applied:
-                self.applied = self.drive_pct
-                self._drive_motors(self.applied)
+            duties = self.wheel_duties()
+            if duties != self.applied:
+                self.applied = duties
+                self._drive_motors(*duties)
             if now - last_report >= REPORT_PERIOD_S:
                 last_report = now
-                self.on_state(self.servo_enabled, self.servo_us, self.servo_us, self.applied)
+                self.on_state(self.servo_enabled, self.servo_us, self.servo_us, self.drive_pct,
+                              self.applied, self.differential)
             time.sleep(0.005)
-        self._drive_motors(0)
+        self._drive_motors(0, 0)
 
     def start(self):
         threading.Thread(target=self.run, name="board", daemon=True).start()
@@ -198,6 +221,6 @@ class Board:
     def close(self):
         self.stop_flag.set()
         time.sleep(0.05)
-        self._drive_motors(0)
+        self._drive_motors(0, 0)
         self.servo_release()
         lgpio.gpiochip_close(self.h)

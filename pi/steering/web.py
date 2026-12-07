@@ -10,18 +10,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import config
+import imu
 
 PAGE = Path(__file__).with_name("page.html")
 HOLD_TIMEOUT_S = 0.4         # the page repeats "held" every 100 ms; silent this long = released
 SERVO_MIN_US, SERVO_MAX_US = 500, 2500       # as in sketch/sketch.ino
 
 servo_commands = queue.Queue()        # (bridge method, args), only ever filled by a user's request
-mcu = {"t": None, "servo_enabled": False, "servo_us": 0, "servo_target_us": 0, "drive": 0}
+mcu = {"t": None, "servo_enabled": False, "servo_us": 0, "servo_target_us": 0, "drive": 0,
+       "left": 0, "right": 0, "differential": False}
 camera_state = {"ok": False, "jpeg": None, "seq": 0, "t": 0.0}
 frame_ready = threading.Condition()
 
 _lock = threading.Lock()
-_drive = {"duty": 0, "t": 0.0}
+_drive = {"duty": 0, "t": 0.0, "differential": False}
 _last_seq = {}               # (page id, channel) -> newest request seen
 
 
@@ -47,6 +49,17 @@ def handle_drive(body):
             _drive.update(duty=duty, t=time.monotonic())
 
 
+def differential_on():
+    with _lock:
+        return _drive["differential"]
+
+
+def handle_differential(body):
+    with _lock:
+        if _newer(body, "differential"):
+            _drive["differential"] = bool(body["on"])
+
+
 def handle_servo(body):
     action = body["action"]
     if action not in ("enable", "move", "release"):
@@ -68,6 +81,7 @@ def status():
     seen = state.pop("t")
     state["mcu_ok"] = seen is not None and now - seen < 1.0
     state["camera_ok"] = camera_state["ok"] and now - camera_state["t"] < 2.0
+    state["imu"] = dict(imu.state)
     return state
 
 
@@ -121,6 +135,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             if self.path == "/drive":
                 handle_drive(body)
+            elif self.path == "/differential":
+                handle_differential(body)
             elif self.path == "/servo":
                 handle_servo(body)
             else:

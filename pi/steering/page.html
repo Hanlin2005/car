@@ -20,6 +20,7 @@ input[type=number]{font:inherit;width:80px}
 </style>
 <h2>Servo Car Test</h2>
 <div id="state">connecting...</div>
+<div id="imu" class="note" style="color:#9fd">IMU: waiting...</div>
 <img id="video" alt="camera">
 
 <section>
@@ -28,6 +29,8 @@ input[type=number]{font:inherit;width:80px}
   <div class="row">Keys: hold <b>W</b> / <b>&uarr;</b> / <b>Space</b> for forward, <b>S</b> / <b>&darr;</b> for backward</div>
   <div class="row">Duty cycle <span class="big"><span id="dutyText">50</span>%</span></div>
   <input id="duty" type="range" min="0" max="100" value="50">
+  <div class="row"><label><input id="diff" type="checkbox"> Differential steering (inside wheel slower when turning; needs the servo enabled)</label></div>
+  <div class="row">Left wheel <span class="big"><span id="leftText">0</span>%</span> Right wheel <span class="big"><span id="rightText">0</span>%</span></div>
   <div class="row"><label><input id="reverse" type="checkbox"> Motor direction is backwards (swap forward and backward)</label></div>
 </section>
 
@@ -177,6 +180,7 @@ function showFromCar(us) {
 try { const r = JSON.parse(localStorage.getItem("servoRange4")); if (r) { $("lo").value = r[0]; $("hi").value = r[1]; } } catch (e) {}
 applyRange(); showUs();
 
+$("diff").onchange = () => post("/differential", {on: $("diff").checked});
 // ---------- status and video ----------
 let cameraWas = false;
 const video = () => { $("video").src = "/stream.mjpg?" + Date.now(); };
@@ -185,6 +189,11 @@ async function poll() {
   try {
     const d = await (await fetch("/status", {cache: "no-store", signal: AbortSignal.timeout(2000)})).json();
     $("state").textContent = `Microcontroller ${d.mcu_ok ? "ok" : "NOT REPORTING"} | camera ${d.camera_ok ? "ok" : "NO PICTURE"} | motor ${d.drive}%`;
+    $("leftText").textContent = d.left; $("rightText").textContent = d.right;
+    const i = d.imu;
+    $("imu").textContent = i && i.ok
+      ? `IMU: yaw ${i.yaw}\u00b0  pitch ${i.pitch}\u00b0  roll ${i.roll}\u00b0 | turn rate ${i.gyro_dps[2]}\u00b0/s (x ${i.gyro_dps[0]}, y ${i.gyro_dps[1]}) | accel ${i.accel.join(", ")} m/s\u00b2`
+      : `IMU: NOT WORKING${i && i.error ? " (" + i.error + ")" : ""}`;
     if (d.camera_ok && !cameraWas) video();
     cameraWas = d.camera_ok;
     if (d.mcu_ok && Date.now() > ignoreUntil) {
