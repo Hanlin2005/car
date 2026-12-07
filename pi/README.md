@@ -12,7 +12,7 @@ On this branch (`pi-steering`) the car app **turns with the front servo**, not b
   difference sets the servo.
 - Heading align and Turn test spin in place, which this car cannot do, so they do not run.
 
-The servo signal is GPIO18 (header pin 12). The range (1090 to 1660 us for now), the centre and
+The servo signal is GPIO18 (header pin 12). The range (700 to 1700 us, centre 1200), the centre and
 which way is left are at the top of `steering.py`.
 
 Servo safety: it gets no signal, and its pin is not claimed, until the first driving command

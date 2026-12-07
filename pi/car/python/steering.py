@@ -17,13 +17,12 @@ import pins
 
 STEERING_SERVO = True       # False: turn with the wheel speeds, as on the Uno Q
 
-# Servo positions in microseconds. The linkage's free range is 1090 to 1660 for now (set by hand
-# on the bench): do not widen it until the linkage is free.
-SERVO_MIN_US = 1090
-SERVO_MAX_US = 1660
-SERVO_CENTER_US = 1375      # wheels straight
-SERVO_LEFT_US = 1660        # full left lock. Swap LEFT and RIGHT if the car turns the wrong way.
-SERVO_RIGHT_US = 1090       # full right lock
+# Servo positions in microseconds: the linkage's range, set by hand on the bench.
+SERVO_MIN_US = 700
+SERVO_MAX_US = 1700
+SERVO_CENTER_US = 1200      # wheels straight: the middle of the range until measured on the car
+SERVO_LEFT_US = 1700        # full left lock. Swap LEFT and RIGHT if the car turns the wrong way.
+SERVO_RIGHT_US = 700        # full right lock
 
 # Lane following, corners and obstacle passing: the turn-rate PID (controller.py, gyro feedback)
 # drives the servo directly. This is the PID output that means full lock. With TURN_KP = 50 a
