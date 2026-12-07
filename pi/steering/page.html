@@ -1,0 +1,203 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Servo Car Test</title>
+<style>
+body{font:16px system-ui;margin:0 auto;max-width:680px;padding:16px;background:#14161a;color:#e8e8e8}
+h2{margin:0 0 8px}h3{margin:0 0 10px}
+section{background:#1d2027;border-radius:10px;padding:14px;margin:12px 0}
+img{width:100%;aspect-ratio:4/3;background:#0c0d10;border-radius:10px;display:block}
+button{font:inherit;padding:10px 14px;border-radius:8px;border:1px solid #555;background:#252a33;color:#fff;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+#hold{width:100%;padding:26px;font-size:22px;background:#1f6f43;user-select:none;-webkit-user-select:none;touch-action:none}
+#hold.on{background:#2fbf6e;color:#000}
+input[type=range]{width:100%;height:32px}
+input[type=number]{font:inherit;width:80px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.big{font-size:22px;font-variant-numeric:tabular-nums}
+.note{color:#f0c060;font-size:14px}
+#state{font-size:14px;color:#9aa}
+</style>
+<h2>Servo Car Test</h2>
+<div id="state">connecting...</div>
+<img id="video" alt="camera">
+
+<section>
+  <h3>Back wheels</h3>
+  <button id="hold">HOLD to drive forward</button>
+  <div class="row">Keys: hold <b>W</b> / <b>&uarr;</b> / <b>Space</b> for forward, <b>S</b> / <b>&darr;</b> for backward</div>
+  <div class="row">Duty cycle <span class="big"><span id="dutyText">50</span>%</span></div>
+  <input id="duty" type="range" min="0" max="100" value="50">
+  <div class="row"><label><input id="reverse" type="checkbox"> Motor direction is backwards (swap forward and backward)</label></div>
+</section>
+
+<section>
+  <h3>Steering servo</h3>
+  <div class="row"><span class="big"><span id="usText">1500</span> &micro;s</span><span id="servoState"></span></div>
+  <input id="servo" type="range" min="1090" max="1660" step="5" value="1500">
+  <div class="row">
+    <button data-nudge="-25">&minus;25</button><button data-nudge="-5">&minus;5</button>
+    <button data-nudge="5">+5</button><button data-nudge="25">+25</button>
+  </div>
+  <div class="row">Keys: hold <b>A</b> / <b>&larr;</b> or <b>D</b> / <b>&rarr;</b> to turn (after Enable). It stays where you let go.</div>
+  <div class="row">Key steering speed <span class="big"><span id="speedText">2500</span></span> &micro;s per second</div>
+  <input id="speed" type="range" min="200" max="6000" step="100" value="2500">
+  <div class="row"><label><input id="swap" type="checkbox"> Swap left and right</label></div>
+  <div class="row">
+    <button id="enable">Enable servo</button>
+    <button id="release" disabled>Release servo (no signal)</button>
+  </div>
+  <div class="row">Slider range <input id="lo" type="number" min="500" max="2500" step="5" value="1090">
+    to <input id="hi" type="number" min="500" max="2500" step="5" value="1660"> &micro;s</div>
+  <p class="note">Type any range from 500 to 2500 above. While the servo is enabled the range always
+  includes where it is now; disable (Release) first to move the range somewhere else.</p>
+  <p class="note">The servo cannot report where it is. When you press Enable it goes straight to the
+  value shown. Every change after that also moves at full speed. Widen the range a little at a time, and
+  press Release if it strains or buzzes against something.</p>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+const page = Math.random().toString(36).slice(2);
+let seq = 0;
+function post(path, body) {
+  return fetch(path, {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({...body, page, seq: ++seq}), keepalive: true}).catch(() => {});
+}
+
+// ---------- keys and back wheels: run only while held ----------
+const FORWARD = ["Space", "KeyW", "ArrowUp"], BACKWARD = ["KeyS", "ArrowDown"];
+const LEFT = ["KeyA", "ArrowLeft"], RIGHT = ["KeyD", "ArrowRight"];
+const keys = new Set();
+const any = codes => codes.some(c => keys.has(c));
+let buttonHeld = false, timer = null, steerTimer = null;
+const driveDir = () => (buttonHeld || any(FORWARD) ? 1 : 0) - (any(BACKWARD) ? 1 : 0);
+const wanted = () => driveDir() * +$("duty").value * ($("reverse").checked ? -1 : 1);
+let lastSent = 0;
+function update() {
+  const duty = wanted();
+  $("hold").classList.toggle("on", driveDir() !== 0);
+  if (duty !== 0 || lastSent !== 0) post("/drive", {duty});
+  lastSent = duty;
+  if (duty !== 0 && !timer) timer = setInterval(() => post("/drive", {duty: wanted()}), 100);
+  if (duty === 0) { clearInterval(timer); timer = null; }
+}
+const steerDir = () => ((any(RIGHT) ? 1 : 0) - (any(LEFT) ? 1 : 0)) * ($("swap").checked ? -1 : 1);
+const STEER_TICK_MS = 30;
+function steerStep() {
+  if (!enabled || !steerDir()) return;
+  const before = slider.value;
+  const step = Math.max(5, Math.round(+$("speed").value * STEER_TICK_MS / 1000 / 5) * 5);   // slider moves in 5s
+  slider.value = +before + step * steerDir();
+  if (slider.value !== before) userMoved();
+}
+function steer() {
+  if (steerDir() && !steerTimer) { steerStep(); steerTimer = setInterval(steerStep, STEER_TICK_MS); }
+  if (!steerDir()) { clearInterval(steerTimer); steerTimer = null; }
+}
+function letGo() { keys.clear(); buttonHeld = false; update(); steer(); }
+addEventListener("keydown", e => {
+  // Shortcuts such as Cmd+W are not driving, and a Mac may then never report the key coming up.
+  if (e.metaKey || e.ctrlKey || e.altKey) return letGo();
+  if (![...FORWARD, ...BACKWARD, ...LEFT, ...RIGHT].includes(e.code)) return;
+  if (e.target.type === "number" && e.code !== "Space") return;     // editing the range boxes
+  e.preventDefault();                       // never "clicks" a button or nudges a focused slider
+  if (!e.repeat) { keys.add(e.code); update(); steer(); }
+});
+addEventListener("keyup", e => {
+  if (e.code === "Space") e.preventDefault();
+  if (keys.delete(e.code)) { update(); steer(); }
+});
+$("hold").addEventListener("pointerdown", e => { $("hold").setPointerCapture(e.pointerId); buttonHeld = true; update(); });
+for (const name of ["pointerup", "pointercancel", "lostpointercapture"])
+  $("hold").addEventListener(name, () => { if (buttonHeld) { buttonHeld = false; update(); } });
+$("hold").addEventListener("contextmenu", e => e.preventDefault());
+addEventListener("blur", letGo);
+addEventListener("pagehide", letGo);
+document.addEventListener("visibilitychange", () => { if (document.hidden) letGo(); });
+$("speed").value = localStorage.getItem("steerSpeed") || 2500;
+$("speedText").textContent = $("speed").value;
+$("speed").oninput = () => { $("speedText").textContent = $("speed").value; localStorage.setItem("steerSpeed", $("speed").value); };
+$("duty").oninput = () => { $("dutyText").textContent = $("duty").value; };
+
+// ---------- servo: only your own input ever sends anything ----------
+let enabled = false, synced = false, pendingUs = null, sending = false;
+const slider = $("servo");
+const showUs = () => { $("usText").textContent = slider.value; $("enable").textContent = `Enable servo at ${slider.value} µs`; };
+async function sendMove() {
+  if (sending) return;
+  sending = true;
+  while (pendingUs !== null) {
+    const us = pendingUs; pendingUs = null;
+    await post("/servo", {action: "move", us});
+  }
+  sending = false;
+}
+function userMoved() { showUs(); if (enabled) { pendingUs = +slider.value; sendMove(); } }
+slider.addEventListener("input", userMoved);
+document.querySelectorAll("[data-nudge]").forEach(b => b.onclick = () => {
+  b.blur(); slider.value = +slider.value + +b.dataset.nudge; userMoved();
+});
+function setEnabled(on) {
+  enabled = on;
+  $("enable").disabled = on;
+  $("release").disabled = !on;
+}
+$("enable").onclick = () => { $("enable").blur(); pendingUs = null; setEnabled(true); holdOff(); post("/servo", {action: "enable", us: +slider.value}); };
+$("release").onclick = () => { $("release").blur(); pendingUs = null; setEnabled(false); holdOff(); post("/servo", {action: "release"}); };
+// Right after a click, status may still show the old state.
+let ignoreUntil = 0;
+function holdOff() { ignoreUntil = Date.now() + 700; }
+
+// Changing the range never moves the servo. While it is enabled the range keeps its current
+// position inside; otherwise the slider (which sends nothing yet) is brought inside the range.
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+function applyRange(edited) {
+  let lo = clamp(Math.round(+$("lo").value) || 1090, 500, 2500);
+  let hi = clamp(Math.round(+$("hi").value) || 1660, 500, 2500);
+  if (lo > hi) { if (edited === "hi") lo = hi; else hi = lo; }   // the box you did not touch follows
+  let at = +slider.value;
+  if (enabled) { lo = Math.min(lo, at); hi = Math.max(hi, at); }
+  $("lo").value = lo; $("hi").value = hi;
+  slider.min = lo; slider.max = hi;
+  slider.value = clamp(at, lo, hi);
+  showUs();
+  localStorage.setItem("servoRange4", JSON.stringify([lo, hi]));
+}
+$("lo").onchange = () => applyRange("lo");
+$("hi").onchange = () => applyRange("hi");
+
+// Show a value from the car on the slider without sending anything.
+function showFromCar(us) {
+  $("lo").value = Math.min(+$("lo").value, us);
+  $("hi").value = Math.max(+$("hi").value, us);
+  slider.min = $("lo").value; slider.max = $("hi").value; slider.value = us;
+  showUs();
+}
+try { const r = JSON.parse(localStorage.getItem("servoRange4")); if (r) { $("lo").value = r[0]; $("hi").value = r[1]; } } catch (e) {}
+applyRange(); showUs();
+
+// ---------- status and video ----------
+let cameraWas = false;
+const video = () => { $("video").src = "/stream.mjpg?" + Date.now(); };
+video();
+async function poll() {
+  try {
+    const d = await (await fetch("/status", {cache: "no-store", signal: AbortSignal.timeout(2000)})).json();
+    $("state").textContent = `Microcontroller ${d.mcu_ok ? "ok" : "NOT REPORTING"} | camera ${d.camera_ok ? "ok" : "NO PICTURE"} | motor ${d.drive}%`;
+    if (d.camera_ok && !cameraWas) video();
+    cameraWas = d.camera_ok;
+    if (d.mcu_ok && Date.now() > ignoreUntil) {
+      if ((!synced || d.servo_enabled !== enabled) && d.servo_us) showFromCar(d.servo_enabled ? d.servo_target_us : d.servo_us);
+      synced = true;
+      setEnabled(d.servo_enabled);
+    }
+    $("servoState").textContent = d.servo_enabled ? `signal ON, now at ${d.servo_us}` : "no signal";
+  } catch (e) {
+    $("state").textContent = "Lost the car.";
+    cameraWas = false;
+  }
+  setTimeout(poll, 250);
+}
+poll();
+</script>
