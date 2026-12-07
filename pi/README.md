@@ -44,10 +44,17 @@ Only one can run at a time (both use port 8080 and the same motor pins).
   counting, emergency stop, lamps, lidar, gyro. `bridge.py` hands commands and telemetry between it
   and `hardware.py` with the same names the Bridge used, so the driving code is untouched.
 - Pins are BCM GPIO numbers in `pins.py`. They are suggestions: wire to them or change them.
-- Camera: your USB webcam (`CAMERA_SOURCE = "usb"`, white balance off, no image flip). Change these in `config.py`.
+- Camera: your USB webcam (`CAMERA_SOURCE = "usb"`, white balance off, image turned 180). Change these in `config.py`.
 - Motor PWM is 2 kHz, timed in software by lgpio. The Uno Q used 20 kHz in hardware, and the
   speed-to-PWM line in `mcu.py` was measured at 20 kHz, so wheel speeds may be a little off until
   re-measured with the benchmark tests.
+
+## Lane vision
+
+The webcam is upside down on the car (`CAMERA_FLIP = "180"`) and runs at saturation 80. Lane lines
+are found as pink and yellow-green tape, steadied over frames, and the number of lanes is counted
+from the lines in view while the car is parked. Obstacles are orange only. All settings are in
+`car/python/config.py`. `../yolo/capture.py` saves photos from the car's camera.
 
 ## Suggested wiring (BCM GPIO number, header pin)
 
