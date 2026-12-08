@@ -143,8 +143,18 @@ TURN_TEST_ARC_OMEGA = 0.20   # rad/s commanded turn rate during the arcs
 STOP_DISTANCE_CM = 30         # something this close ahead -> STOP
 SLOW_DISTANCE_CM = 80         # something this close ahead -> drive slower
 SIDE_CLEAR_DISTANCE_CM = 100   # side must be clear this far to change lanes
-LANE_COUNT = 3               # marked lanes on the course (RED|YEL|YEL|RED)
-START_LANE = 0               # 0 = leftmost (red|yellow). The car starts here.
+# The course, left to right, one letter per tape: R = the first tape colour (LEFT_LINE_HSV_RANGES,
+# "red" inside the code), Y = the second (RIGHT_LINE_HSV_RANGES, "yellow"). The original course was
+# "RYYR" (red | yellow | yellow | red, three lanes). 2026-12-06: a two-lane course on the tile floor,
+# GREEN | PINK | PINK: pink is the first colour (its hue sits where red was), green the second.
+COURSE_TAPES = "YRRR"        # 2026-12-08 hallway course: NEON | PINK | PINK | PINK = three lanes
+# How each tape channel is shown: display name, page colour (CSS), overlay colour (BGR).
+# "red" is the first colour channel (LEFT_LINE_HSV_RANGES), "yellow" the second.
+TAPE_DISPLAY = {"red": ("pink", "#ff8fd0", (210, 150, 255)),
+                "yellow": ("neon", "#c6ff3a", (60, 255, 200))}
+LANE_COUNT = len(COURSE_TAPES) - 1   # marked lanes on the course
+LANE_TAPE_COLORS = tuple("red" if c == "R" else "yellow" for c in COURSE_TAPES)   # code names per tape, left to right (controller, lanepath)
+START_LANE = 2               # the car starts here (0 = leftmost). 2026-12-08: the right pink|pink lane.
 LANE_CHANGE_TIMEOUT_S = 8.0  # stop if a lane change has not finished by then (was 4; too short at these speeds)
 LANE_CHANGE_RAMP_S = 0.6     # the target slides over to the next lane over this long. 1.0 crossed at ~20 deg in
                              # 4 s / 100 cm of track; 0.6 aims for ~25-30 deg, the most the camera reads cleanly.
@@ -165,9 +175,22 @@ ESTOP_DISTANCE_CM = 15
 # CMD_TIMEOUT_MS, WEB_TIMEOUT_MS). Bench tests leave the lidar staring at a
 # wall, so the stop is off for those; "web" blocks forward itself instead.
 
-# --- Camera (MIPI-CSI camera on the UNO Media Carrier) ---
-CAMERA_SOURCE = "csi"        # "csi" = Media Carrier camera via libcamera, "usb" = USB webcam
-CAMERA_INDEX = 0             # /dev/video0, only used when CAMERA_SOURCE = "usb"
+# --- Microcontroller link ---
+LINK = "serial"              # "serial" = Raspberry Pi + Uno R3 over USB (sketch_r3), "bridge" = Uno Q (sketch)
+SERIAL_PORT = None           # None = first /dev/ttyACM* or /dev/ttyUSB*; or e.g. "/dev/ttyACM0"
+SERIAL_BAUD = 115200         # must match SERIAL_BAUD in sketch_r3/sketch_r3.ino
+
+# --- IMU (BNO085) ---
+IMU_SOURCE = "pi"            # "pi" = on the Pi's I2C (python/imu.py), "mcu" = read by the sketch, "off"
+IMU_I2C_BUS = 3              # /dev/i2c-3 = software I2C from dtoverlay=i2c-gpio (pi/README.md)
+IMU_ADDRESS = 0x4A
+IMU_RATE_HZ = 50             # how often the Pi polls the sensor
+IMU_MAX_FAILURES = 50        # consecutive read errors before the sensor is reopened
+
+# --- Camera ---
+CAMERA_SOURCE = "usb"        # "usb" = USB webcam (HBV-W202012HD on the Pi), "csi" = UNO Media Carrier camera via libcamera
+CAMERA_INDEX = 0             # /dev/video0, only used when CAMERA_SOURCE = "usb" (ls /dev/video* on the Pi)
+CAMERA_USB_MJPG = True       # ask the webcam for MJPEG: USB 2 bandwidth limits raw YUYV to a few fps at 640x480
 # "none" | "180" | "horizontal" | "vertical". Use "180" if the ribbon cable
 # forces the camera to be mounted upside down. Lanes must look right on the page.
 CAMERA_FLIP = "180"
@@ -186,7 +209,7 @@ FRAME_WIDTH = 320
 FRAME_HEIGHT = 240
 # Automatic white balance on every frame. Removes the CSI camera's purple
 # cast so the HSV ranges below see the tape's real colors.
-CAMERA_WHITE_BALANCE = True
+CAMERA_WHITE_BALANCE = True  # the USB webcam has its own AWB; turn this off if the tape colors drift
 
 # --- Lane detection (lane_detector.py) ---
 # Three lanes: RED | YELLOW | YELLOW | RED
@@ -197,9 +220,19 @@ CAMERA_WHITE_BALANCE = True
 # OpenCV HSV: H 0-179, S 0-255, V 0-255. Red wraps around hue 0.
 # Measured on the CSI camera with white balance on: red tape H 6-17,
 # yellow tape H 35-40, both S 72-106. The gray floor is S ~13.
-LEFT_LINE_HSV_RANGES = [((0, 50, 80), (19, 255, 255)),
-                        ((165, 50, 80), (179, 255, 255))]        # red
-RIGHT_LINE_HSV_RANGES = [((26, 50, 100), (45, 255, 255))]        # yellow
+# 2026-12-06, tile floor, pale pink and teal-green tape (frame scratchpad/raw_pink.jpg): pink H 10-19,
+# S 25-35 (!), V 185-230; green H 80-95, S 27-40, V 110-130; the grey tile S 8-23, V 120-150 with
+# bright spots to V 220. Pink is told from the floor by saturation AND brightness together.
+LEFT_LINE_HSV_RANGES = [((138, 28, 165), (168, 255, 255))]   # first colour: pink tape as the HBV USB camera on the Pi
+                             # renders it (2026-12-08, hallway frame): H 138-162, S 32-57, V 194-255. The Uno Q camera put
+                             # the same pink at H 0-24. The grey floor sits at H ~112, S ~44, V ~206, so hue is the separator.
+RIGHT_LINE_HSV_RANGES = [((40, 40, 90), (95, 255, 255))]         # second colour: neon yellow (was yellow, then green). A
+                             # gate only: with LANE_SECOND_FROM_REL the pixel must also stand out from the
+                             # local floor in Lab (the tile floor itself is H ~88, S ~32 at times)
+LANE_SECOND_FROM_REL = True  # second colour = HSV gate AND local-contrast mask (not OR)
+# The red | yellow course, for reference:
+# LEFT_LINE_HSV_RANGES = [((0, 50, 80), (19, 255, 255)), ((165, 50, 80), (179, 255, 255))]   # red
+# RIGHT_LINE_HSV_RANGES = [((26, 50, 100), (45, 255, 255))]                                 # yellow
 # A solid patch of tape colour is not tape (2026-12-05: the orange box 25 cm away was read as a red
 # line on the right and the car steered into it; its hue 0-22 is inside the red range). A connected
 # blob at least this wide AND this tall in the lane ROI, filling at least this fraction of its box,
@@ -212,6 +245,8 @@ LANE_SOLID_MIN_FILL = 0.45
 # ranges above miss it: tape whose colour differs enough from the floor next to
 # it (Lab units, floor noise is about 2-3). Used together with the ranges above.
 LANE_RELATIVE_COLOR = True
+LANE_REL_SECOND = "green"    # what the second colour is in Lab: "yellow" (b up) or "green" (a down)
+LANE_REL_GREEN = 4.5         # how far a has to fall below the local floor for green (tile floor noise ~2.8 at p99)
 LANE_REL_YELLOW = 7.0        # how far the yellow (b) has to rise above the local floor
 LANE_REL_RED = 7.0           # how far the red (a) has to rise above the local floor. Not tuned yet:
                              # no frame with red tape in dim light has been measured
@@ -232,6 +267,8 @@ LANE_WIDTH_TRUE_CM = LANE_WIDTH_CM   # same thing now; kept as a name so older c
 # tape line is mapped to the floor and its sideways distance from the car is
 # matched against the RED|YEL|YEL|RED pattern. That works at any heading.
 LANE_LOCATE_TOL = 0.35       # lane widths; how far a line may miss its slot and still count
+LANE_PRIOR_TOL = 0.6         # lane widths: a floor-fit position farther than this from the drive loop's pose is
+                             # only believed when both tape colours support it (lane_detector._locate)
 LANE_SWITCH_HYST = 0.15      # lane widths past a line before the detector calls it the next lane (no flip-flop on the line)
 LANE_REF_BEHIND_CAMERA_CM = 0  # judge the lane at this point behind the camera (0 = camera; set to the camera-to-axle distance to judge at the wheels)
 OFFSET_HEADING_CORRECTION = True  # bring the bottom-row offset back from the floor ~26 cm ahead to the camera
@@ -240,8 +277,14 @@ OFFSET_HEADING_CORRECTION = True  # bring the bottom-row offset back from the fl
                                   # right of centre (replay of drive-20261206-193141: offset +0.6, floor fit
                                   # and tape measure +2.9). The floor fit was always corrected; this makes
                                   # the offset the follower steers on agree with it.
+LANE_USE_NET = False         # True: lane_net.py finds the tape with the trained network (lane_net.onnx, teammate's
+                             # session, 2026-12-08); False: the HSV ranges above. Default False until the net is tried on the car.
 LANE_ROI_TOP = 0.55          # ignore the top 55% of the image (above the road; the floor's horizon is ~52%)
 LANE_BANDS = 8               # row bands used to fit each line
+LANE_FIT_BREAK_FRAC = 0.10   # the straight fit of a tape stops at the first sample that leaves the line
+                             # through the nearer ones by more than this fraction of the lane width at
+                             # that row (a corner or kink ahead; the rest still feeds bend/corner/tape-end)
+LANE_FIT_BREAK_MIN_PX = 4.0  # ... and never less than this many pixels (band-median noise)
 LANE_MIN_PIXELS = 60         # fewer matching pixels than this = line not seen
 LANE_LINK_MAX_SLOPE_SWING = 0.5  # px of x per px of y (~27 deg). A band point that would bend a
                              # track's direction by more than this starts a new track instead.
@@ -303,7 +346,8 @@ AUTO_AVOID = True            # change lanes on our own around an obstacle in thi
 AVOID_DISTANCE_CM = 100      # start the lane change when the obstacle is this close ahead
                              # (a change takes ~40 cm of track at cruise; STOP is at 30 cm)
 AVOID_LANE_BLOCKED_CM = 120   # a lane with an obstacle closer than this ahead is not a destination
-AVOID_RETURN = True          # merge back into the lane the car left
+AVOID_RETURN = False         # merge back into the lane the car left. Off since 2026-12-07 (user): after a pass
+                             # the car stays in the lane it moved to
 AVOID_RETURN_MARGIN_CM = 32  # drive this far past where the obstacle was first (box depth + car length;
                              # 50 until 2026-12-06, the 12.6 cm box and a 17.8 cm car need 30)
 AVOID_WEAVE_GAP_CM = 90      # a box in the destination lane closer than this beyond mine leaves no room to
@@ -355,7 +399,8 @@ MERGE_SLOWDOWN = 0.0         # how much a sharper merge also slows down: speed d
 # --- 90 degree corners (corner.py) ---
 CORNER_TURN = 1              # see a corner ahead, then drive it from memory on the gyro and encoders
 CORNER_ANGLE_DEG = 90.0      # how far to rotate
-CORNER_RADIUS_CM = 18.0      # planned turn radius. Larger = starts the turn EARLIER
+# CORNER_RADIUS_CM (the turn point sits this far before the new lane's centreline) is derived below
+# from the wheel geometry: see after CORNER_MAX_REVERSE_PCT.
 CORNER_CAMERA_TO_AXLE_CM = 0.0   # camera to drive axle, along the car. 2026-12-05: the lens sits directly above the axle (was an 8 cm guess)
 CAMERA_LATERAL_OFFSET_CM = 0.0   # lens sideways from the car's centreline, + = lens to the RIGHT of it. The
                                  # detector measures everything from the lens; this shifts offsets and the
@@ -363,20 +408,36 @@ CAMERA_LATERAL_OFFSET_CM = 0.0   # lens sideways from the car's centreline, + = 
                                  # ruler (same distance from each tape to the same point on each side of the
                                  # car), read "car X cm right of centre" on the bird's-eye, and set this to X.
                                  # 2026-12-06: after merges the car sat ~2.5 cm right while the camera read ~1.
-CORNER_DUTY_PCT = 45.0       # duty during the whole corner (never above the page's Duty)
+CORNER_DUTY_PCT = 80.0       # duty during the whole corner (never above the page's Duty). 45 until 2026-12-06:
+                             # under the ~70 % torque floor the approach crawled, yawed 50 deg on the caster and
+                             # never reached the turn point
 CORNER_RATE = 0.9            # rad/s wanted while rotating
 CORNER_MIN_RATE = 0.4        # rad/s wanted just before the end
 CORNER_TAPER_GAIN = 2.0      # rad/s wanted per rad still to turn
 CORNER_YAW_ACCEL = 1.8       # rad/s² when building turn rate from the approach
 CORNER_FF = 80.0             # duty % of wheel difference per rad/s wanted, before feedback
+# Where the car's centre goes while it rotates. The rotation holds the outside wheel at the corner duty
+# and takes the inside wheel down, to reverse at most CORNER_MAX_REVERSE_PCT. With the inside wheel
+# stopped the car pivots about that wheel and its centre travels a quarter circle of half a wheelbase;
+# with the inside wheel fully reversed it spins about its centre (radius 0). The turn point has to
+# start that far before the new lane's centreline (corner._to_turn_from). 2026-12-07: this was a fixed
+# 18 cm meant for an arc the car never drives, which put the car ~11 cm toward the inside of every
+# corner (lane 0 -> lane 1 on a right turn).
+def _pivot_radius_cm():
+    outer = CORNER_DUTY_PCT
+    r = max(0.0, min(1.0, CORNER_MAX_REVERSE_PCT / outer)) if outer > 0 else 0.0
+    return 0.5 * WHEEL_BASE_CM * (1.0 - r) / (1.0 + r)
 CORNER_MAX_REVERSE_PCT = 0.0     # the inside wheel may reverse up to this. 0 since 2026-12-05: the PCB's
                                  # right motor cannot reverse (pin 9 -> BIN1 open) and the test corner turns
                                  # right, so the plan must not count on it. Was 45.
+CORNER_RADIUS_CM = _pivot_radius_cm()   # 7.0 cm with no reverse (WHEEL_BASE_CM 13.97)
 CORNER_AIM_AFTER_DEG = 20.0  # after rotating this far, both lines of the new lane may reset the target
 CORNER_AIM_MIN_DEG = 40.0    # a camera target below this is the old lane or noise ...
 CORNER_AIM_MAX_DEG = 135.0   # ... and so is one above this
 CORNER_AIM_FRAMES = 3        # consecutive frames that must agree ...
 CORNER_AIM_SPREAD_DEG = 8.0  # ... to within this
+CORNER_AIM_MAX_HEADING = 0.35  # rad: the pair has to be seen this nearly square-on, in the expected lane, placed
+                               # on the course (the detector's geometry is unreliable at larger angles)
 CORNER_NO_ROTATION_S = 2.5   # this long into the rotation ...
 CORNER_NO_ROTATION_DEG = 10.0  # ... with less than this measured: stop the run
 CORNER_COAST_S = 0.15        # stop rotating this early (times the current rate): the car keeps turning
@@ -398,7 +459,13 @@ CORNER_MIN_PIXELS = 60       # smallest piece of tape considered
 # is made at that distance in CORNER_TAPE_END_DIRECTION (+1 right, -1 left: the course's corner).
 # 0 turns this off.
 CORNER_TAPE_END_CM = 45.0
-CORNER_TAPE_END_DIRECTION = 1
+CORNER_TAPE_END_DIRECTION = 0    # 2026-12-06: 0 = take the direction from the tape (kink side, or which
+                                 # tape ends first) and make no sighting when neither says; was 1 (always right)
+CORNER_INSIDE_SHORTER_CM = 8.0   # the inside tape has to end this much nearer than the outside one to count
+LANE_EDGE_MARGIN_PX = 14         # a tape whose farthest sample is this close to the frame's side has left the
+                                 # picture, not ended: no reach for the corner cues
+CORNER_TAPE_END_MIN_CM = 18.0    # a corner sighting closer than this is not one (the view starts ~20 cm out)
+CORNER_SIGHT_HEADING_TOL = 0.3   # a sighting whose heading estimate differs from the lane's by more (rad) is dropped
 CORNER_CONFIRM_FRAMES = 4    # sightings that must agree ...
 CORNER_MISS_FRAMES = 3       # ... with no longer gap than this between them
 CORNER_MATCH_CM = 9.0        # how far a sighting may differ from the expected distance

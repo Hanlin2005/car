@@ -271,6 +271,19 @@ _PAGE = r"""<!DOCTYPE html>
       <p class="note">Manual driving uses this speed.</p>
     </div>
 
+    <div class="opt" data-modes="one_motor">
+      <h3>Single motor</h3>
+      <p class="note">Press Run to hold one wheel at this duty until Stop. Raw PWM: the sketch's speed control and duty floors are bypassed.</p>
+      <label class="check"><input type="radio" name="om-wheel" value="left"> Left wheel</label>
+      <label class="check"><input type="radio" name="om-wheel" value="right" checked> Right wheel</label>
+      <label class="check"><input type="radio" name="om-dir" value="forward" checked> Forward</label>
+      <label class="check"><input type="radio" name="om-dir" value="back"> Back</label>
+      <label class="speed">Duty
+        <input id="om-duty" type="range" min="0" max="100" step="1" value="60">
+        <span id="om-duty-label">60 %</span>
+      </label>
+    </div>
+
     <div class="opt" data-modes="drive merge_test web heading_align turn_test straight_test duty_test motor1_test motor2_test">
       <h3>Encoder correction</h3>
       <label class="check">
@@ -502,7 +515,7 @@ function drawScene(ctx, scene, perspective) {
     ctx.setLineDash([]);
   }
   for (const line of scene?.lines ?? []) {
-    const color = line.color === "red" ? "#ff6c69" : "#eaca6e";
+    const color = scene?.tape_css?.[line.color] ?? (line.color === "red" ? "#ff6c69" : "#eaca6e");
     const [near, next] = line.points;
     const depth = next[1] - near[1];
     if (depth > 0.01) {
@@ -571,7 +584,7 @@ function drawInertial(map, plan) {
     ctx.setLineDash([4,2]);
     for (let i=0; i<=map.count; i++) {
       const a=i*map.width-offset;
-      line([[a,-extent],[a,extent]],i===0 || i===map.count ? "#ff6c69" : "#eaca6e",2);
+      line([[a,-extent],[a,extent]],(map.tape_css && map.tape_css[i]) || (i===0 || i===map.count ? "#ff6c69" : "#eaca6e"),2);
     }
     ctx.restore();
   }
@@ -803,7 +816,7 @@ function speeds() {
 function show(data, ok) {
   link.classList.toggle("bad", !ok || data.blocked);
   if (!ok) {
-    link.textContent = "No connection to the Uno Q";
+    link.textContent = "No connection to the microcontroller";
     return;
   }
   const l = data.left.toFixed(1);
@@ -823,7 +836,7 @@ function breakDuties() {
 
 function showBreak(data, ok) {
   if (!ok || !data) {
-    breakLink.textContent = "No connection to the Uno Q";
+    breakLink.textContent = "No connection to the microcontroller";
     breakLink.classList.add("bad");
     return;
   }
@@ -1152,6 +1165,18 @@ document.querySelectorAll('input[name="merge-dir"]').forEach((el) => el.addEvent
 mergeBack.addEventListener("change", () => post("/merge-test", {out_and_back: mergeBack.checked}).catch(() => {}));
 const mergeStop = document.getElementById("merge-stop");
 mergeStop.addEventListener("change", () => post("/merge-test", {stop_at_done: mergeStop.checked}).catch(() => {}));
+const omDuty = document.getElementById("om-duty");
+const omDutyLabel = document.getElementById("om-duty-label");
+document.querySelectorAll('input[name="om-wheel"]').forEach((el) => el.addEventListener("change", () => {
+  if (el.checked) post("/one-motor", {wheel: el.value}).catch(() => {});
+}));
+document.querySelectorAll('input[name="om-dir"]').forEach((el) => el.addEventListener("change", () => {
+  if (el.checked) post("/one-motor", {direction: el.value}).catch(() => {});
+}));
+omDuty.addEventListener("input", () => {
+  omDutyLabel.textContent = omDuty.value + " %";
+  post("/one-motor", {duty: Number(omDuty.value)}).catch(() => {});
+});
 visionGain.addEventListener("input", postVision);
 
 function showMerge() {
@@ -1394,6 +1419,16 @@ async function refresh() {
       if (mergeBack.checked !== !!data.merge_test.out_and_back) mergeBack.checked = !!data.merge_test.out_and_back;
       if (mergeStop.checked !== !!data.merge_test.stop_at_done) mergeStop.checked = !!data.merge_test.stop_at_done;
     }
+    if (data.one_motor) {
+      const w = document.querySelector('input[name="om-wheel"][value="' + data.one_motor.wheel + '"]');
+      if (w && !w.checked) w.checked = true;
+      const d = document.querySelector('input[name="om-dir"][value="' + data.one_motor.direction + '"]');
+      if (d && !d.checked) d.checked = true;
+      if (document.activeElement !== omDuty && Number(omDuty.value) !== data.one_motor.duty) {
+        omDuty.value = data.one_motor.duty;
+        omDutyLabel.textContent = Math.round(data.one_motor.duty) + " %";
+      }
+    }
     // The server owns the merge sharpness, like the speed.
     if (typeof data.merge_sharpness === "number" && !mergeDragging &&
         Math.abs(data.merge_sharpness - Number(merge.value)) > 0.001) {
@@ -1425,7 +1460,7 @@ async function refresh() {
     }
     logNext = data.log_next;
   } catch (err) {
-    stateEl.textContent = "No connection to the Uno Q";
+    stateEl.textContent = "No connection to the microcontroller";
     stateEl.classList.add("bad");
     novideo.classList.remove("hidden");
   }
@@ -1630,7 +1665,7 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         path = self.path.split("?", 1)[0]
         if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/obstacles.mjpg", "/raw.jpg", "/mode", "/run",
-                    "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/base-duty", "/tune", "/merge", "/merge-test",
+                    "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/base-duty", "/tune", "/merge", "/merge-test", "/one-motor",
                     "/all-lights", "/lane-change", "/scene"):
             return
         super().log_message(fmt, *args)
@@ -1743,6 +1778,10 @@ class _Handler(BaseHTTPRequestHandler):
                 body = self._body()
                 self._json(200, {"merge_test": modes.set_merge_test_options(
                     body.get("direction"), body.get("out_and_back"), body.get("stop_at_done"))})
+            elif path == "/one-motor":
+                body = self._body()
+                self._json(200, {"one_motor": modes.set_one_motor_options(
+                    body.get("wheel"), body.get("duty"), body.get("direction"))})
             elif path == "/hue-calibration":
                 self._hue_calibration()
             elif path == "/speed":
@@ -1995,6 +2034,7 @@ class _Handler(BaseHTTPRequestHandler):
             "turn": dict(modes.turn_info),
             "merge_sharpness": float(config.MERGE_SHARPNESS),
             "merge_test": modes.merge_test_options(),
+            "one_motor": modes.one_motor_options(),
         })
         lane_left, lane_right = modes.lane_availability()
         out["lane_left"] = lane_left
@@ -2050,8 +2090,9 @@ def _current_lane():
     _frame_id, frame_time, lane, _jpeg = vision.latest()
     if lane is None or time.monotonic() - frame_time > 1.0:
         return None
-    colors = {0: ("red", "yellow"), 1: ("yellow", "yellow"), 2: ("yellow", "red")}
-    left_col, right_col = colors.get(lane.lane_index, ("?", "?"))
+    from lane_detector import lane_pair
+    disp = getattr(config, "TAPE_DISPLAY", {})
+    left_col, right_col = (disp.get(c, (c,))[0] for c in lane_pair(lane.lane_index))
     return {
         "index": lane.lane_index,
         "pos": None if lane.lane_pos is None else round(float(lane.lane_pos), 2),

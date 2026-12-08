@@ -19,6 +19,15 @@ import lanepath
 from motionmap import inertial
 
 _lock = threading.Lock()
+_lane_hint = {"pos": None, "t": 0.0}   # where the drive loop's pose says the car is, in lane widths
+
+
+def set_lane_hint(pos):
+    """Tell the detector where the car is across the course (lane widths from the left edge), or
+    None. Fresh for 0.5 s. Used to break the tie when only one tape colour is in view."""
+    with _lock:
+        _lane_hint["pos"] = None if pos is None else float(pos)
+        _lane_hint["t"] = time.monotonic()
 _state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
           "birdseye": None, "obstacles": [], "obstacle_mask": None,
           "obstacle_debug": {}, "brightness": None, "brightness_time": 0.0,
@@ -106,8 +115,9 @@ def _scene_geometry(detector, obstacles, frame, captured_at):
     pose = birdseye.camera_pose(w, h, horizon, lane_px)
     debug = detector.debug
     lane = debug.get("lane")
-    candidates = [(debug.get("left"), "red" if lane == 0 else "yellow"),
-                  (debug.get("right"), "red" if lane == 2 else "yellow")]
+    from lane_detector import lane_pair
+    lc, rc = lane_pair(lane if lane is not None else 0)
+    candidates = [(debug.get("left"), lc), (debug.get("right"), rc)]
     candidates.extend((line, "red") for line in debug.get("left_extra", ()))
     candidates.extend((line, "yellow") for line in debug.get("right_extra", ()))
     lines = []
@@ -139,6 +149,7 @@ def _scene_geometry(detector, obstacles, frame, captured_at):
                       if obj.lateral_cm is not None and obj.forward_cm is not None
                       and 0 < obj.forward_cm <= config.BIRDSEYE_RANGE_CM])
     return {"t": captured_at, "lines": lines, "lanes": lane_guides, "objects": objects,
+            "tape_css": {k: v[1] for k, v in getattr(config, "TAPE_DISPLAY", {}).items()},
             "range": config.BIRDSEYE_RANGE_CM,
             "car": [config.CAR_WIDTH_CM, config.CAR_LENGTH_CM]}
 
@@ -243,6 +254,9 @@ def _loop():
                 previous_offset = offset
             elif do_reset:
                 detector.reset_track()
+            with _lock:
+                hint = _lane_hint['pos'] if time.monotonic() - _lane_hint['t'] < 0.5 else None
+            detector.expected_pos = hint
             lane = detector.detect(frame, hue_offset=offset)
             t_detect = time.monotonic()
             found = obstacles.detect(frame, detector, lane=lane, hue_offset=offset)

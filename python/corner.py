@@ -158,6 +158,16 @@ class CornerTurn:
                 or not (lane.left_lane_exists and lane.right_lane_exists)):
             self._aims = []
             return
+        # Only a pair the detector can vouch for: the lane the car is meant to come out in,
+        # placed on the course, seen nearly square-on. 2026-12-07: a pink|pink pair labelled
+        # lane 1 at 25 deg off-axis and "position 2.1" (outside the course) re-aimed a corner
+        # from lane 0 to 71 deg; the rotation stopped 26 deg short and the car ran into lane 1.
+        if (not lane.lane_confirmed
+                or (self._lane_index is not None and lane.lane_index != self._lane_index)
+                or lane.lane_pos is None or not -0.2 <= lane.lane_pos <= config.LANE_COUNT + 0.2
+                or abs(lane.heading) > config.CORNER_AIM_MAX_HEADING):
+            self._aims = []
+            return
         # lane.heading + = nose right of the lane: past it in a right turn, short of it in a left one.
         aim = self.turned - self.direction * lane.heading
         if not math.radians(config.CORNER_AIM_MIN_DEG) <= aim <= math.radians(config.CORNER_AIM_MAX_DEG):
@@ -396,6 +406,14 @@ class CornerTurn:
         asked = max(0.0, feedback + self._integral)
         inner = duty - min(limit, asked)
         outer = duty + min(headroom, max(0.0, asked - limit))
+        # The drive loop raises a small duty on a wheel to that wheel's floor (the right wheel's is
+        # 55 %): an inside wheel asked for 5 % then creeps forward at 55 % and the "pivot" becomes a
+        # wide arc that lands the car a lane toward the inside (2026-12-07, right turns from lane 0).
+        # Below the floor the inside wheel stops instead.
+        inner_floor = max(config.DUTY_MIN_PCT,
+                          config.RIGHT_DUTY_FLOOR_PCT if self.direction > 0 else config.LEFT_DUTY_FLOOR_PCT)
+        if 0.0 < inner < inner_floor:
+            inner = 0.0
         return (outer, inner) if self.direction > 0 else (inner, outer)
 
     def _next(self, phase):

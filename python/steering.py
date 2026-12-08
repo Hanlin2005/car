@@ -1,0 +1,228 @@
+"""Servo steering for the car (hybrid build: the Pi drives the servo on GPIO18 hardware PWM, the Uno R3 drives the wheels): the front servo turns the car, both rear wheels drive at one speed.
+
+The driving code still asks for a left and a right wheel speed (a turn is "the right wheel
+faster than the left"). This module turns that difference into a servo position, so the same
+lane following, merging and corner code now steers the servo instead of slowing a wheel.
+
+SERVO SAFETY. The linkage can only travel a limited way, so:
+  - the servo gets no signal at all until the first driving command arrives (Run on the page, or
+    manual driving), and its pin is not even claimed before that;
+  - it never leaves SERVO_MIN_US .. SERVO_MAX_US, whatever the driving code asks;
+  - when a mode stops (back to idle) the signal stops and the servo goes slack where it is.
+"""
+
+import math
+from pathlib import Path
+
+STEERING_SERVO = True       # False: turn with the wheel speeds, as on the Uno Q
+
+# Servo positions in microseconds: the linkage's range, set by hand on the bench.
+SERVO_MIN_US = 700
+SERVO_MAX_US = 1700
+SERVO_CENTER_US = 1375      # wheels straight. Measured on the car 2026-12-07/08 (straight-line test passed)
+SERVO_LEFT_US = 720         # full left lock. A LOWER pulse turns left on this car; travel is free down to 700 (2026-12-08).
+SERVO_RIGHT_US = 1680       # full right lock; the linkage hits its stop at about 1700 (2026-12-08)
+
+# Lane following, corners and obstacle passing: the turn-rate PID (controller.py, gyro feedback)
+# drives the servo directly. This is the PID output that means full lock. With TURN_KP = 50 a
+# turn-rate error of 0.6 rad/s alone reaches it. Smaller = steers harder. Not tuned on the floor.
+PID_FULL_LOCK = 30.0
+
+# Everything else that still asks for two wheel values (manual driving and the tests): this much
+# difference between the wheels means full lock, as speed (cm/s) or duty (percent).
+STEER_FULL_DIFF_CMPS = 20.0
+STEER_FULL_DIFF_PCT = 30.0
+
+SERVO_PWM_CHIP = 0          # hardware PWM: /sys/class/pwm/pwmchip<N>, channel 0 = GPIO18 (needs the
+SERVO_PWM_CHANNEL = 0       # dtoverlay=pwm,pin=18,func=2 line in /boot/firmware/config.txt)
+SERVO_PIN = 18
+
+
+# ---------- Electronic differential ----------
+# In a turn the inside rear wheel rolls a smaller circle than the outside one. The wheel speeds
+# are split to match the servo angle, and the encoders correct the split until it is real.
+DIFFERENTIAL = True         # hybrid (Pi + Uno R3 over serial): applied in hardware._steer_on_pi() before the wheel
+                            # values go to the Uno. Speed commands get the geometric split (the Uno's own PI holds each
+                            # wheel); duty commands get Differential.split with the encoder PI on top.
+TRACK_CM = 13.97            # rear tyre centre to rear tyre centre. OLD chassis value: measure.
+WHEELBASE_CM = 18.0         # front axle to rear axle. PLACEHOLDER: measure.
+MAX_STEER_DEG = 25.0        # front wheel angle at full lock. PLACEHOLDER: measure.
+# Rough motor line (old car), used only for the first guess of the split: the encoders correct it.
+LINE_CMPS_PER_PCT = 0.95
+LINE_INTERCEPT_CMPS = -26.8
+DIFF_KP = 0.3               # percent duty per cm/s of wheel-difference error
+DIFF_KI = 0.8               # percent duty per cm/s per second
+DIFF_I_MAX = 15.0           # percent
+DIFF_CORRECTION_MAX = 20.0  # percent: the encoders can never move a wheel further than this
+MOVING_CMPS = 2.0           # both encoders must read at least this before they are believed
+MIN_WHEEL_PCT = 45.0        # the inner wheel is not taken below this (or below the base, if lower)
+
+
+def wheel_spread(servo_us):
+    """How much faster the right wheel, and slower the left, should be (fraction of the mean).
+    + for a left turn."""
+    toward_left = (servo_us - SERVO_CENTER_US) * (SERVO_LEFT_US - SERVO_CENTER_US) >= 0
+    end = SERVO_LEFT_US if toward_left else SERVO_RIGHT_US
+    fraction = abs(servo_us - SERVO_CENTER_US) / abs(end - SERVO_CENTER_US)
+    angle = math.radians(min(1.0, fraction) * MAX_STEER_DEG) * (1 if toward_left else -1)
+    return (TRACK_CM / 2.0) * math.tan(angle) / WHEELBASE_CM
+
+
+class Differential:
+    """Splits one drive command into left and right wheel power (-255..255).
+
+    The split starts from the geometry and the rough motor line. A PI on the DIFFERENCE between
+    the two encoder speeds then corrects it, so the overall speed is still set by the command and
+    the distance-per-tick number does not need to be right. Straight ahead it holds both wheels
+    at the same speed. Encoder sign does not matter (speeds are used as magnitudes). If either
+    encoder reads nothing, only the geometry's first guess is used.
+    """
+
+    def __init__(self):
+        self.reset()
+        self._silent = 0.0
+        self._warned = False
+
+    def reset(self):
+        self.integral = 0.0
+
+    def split(self, left_power, right_power, servo_us, speed_left, speed_right, dt):
+        if left_power * right_power <= 0:       # stopped, or not both driving the same way
+            self.reset()
+            return left_power, right_power
+        sign = 1 if left_power > 0 else -1
+        left = abs(left_power) / 2.55           # percent
+        right = abs(right_power) / 2.55
+        mean = (left + right) / 2.0
+        spread = wheel_spread(servo_us)
+        speed_guess = max(0.0, LINE_CMPS_PER_PCT * mean + LINE_INTERCEPT_CMPS)
+        shift = speed_guess * spread / LINE_CMPS_PER_PCT        # percent, + = right wheel faster
+
+        measured_left, measured_right = abs(speed_left), abs(speed_right)
+        if measured_left >= MOVING_CMPS and measured_right >= MOVING_CMPS:
+            self._silent = 0.0
+            wanted = 2.0 * spread * (measured_left + measured_right) / 2.0     # right - left, cm/s
+            error = wanted - (measured_right - measured_left)
+            self.integral = max(-DIFF_I_MAX, min(DIFF_I_MAX, self.integral + DIFF_KI * error * dt))
+            correction = DIFF_KP * error + self.integral
+            shift += max(-DIFF_CORRECTION_MAX, min(DIFF_CORRECTION_MAX, correction))
+        else:
+            self.reset()
+            self._silent += dt
+            if self._silent > 2.0 and not self._warned:
+                self._warned = True
+                print(f"Differential: an encoder reads nothing while driving (left {measured_left:.0f}, "
+                      f"right {measured_right:.0f} cm/s). Using the geometry only.")
+
+        left, right = left - shift, right + shift
+        floor = min(mean, MIN_WHEEL_PCT)
+        left, right = max(left, floor), max(right, floor)
+        over = max(left, right) - 100.0
+        if over > 0:                            # keep the difference when a wheel tops out
+            left, right = left - over, right - over
+        left, right = max(0.0, left), max(0.0, right)
+        return int(round(sign * left * 2.55)), int(round(sign * right * 2.55))
+
+
+def clamp_us(us):
+    return int(max(SERVO_MIN_US, min(SERVO_MAX_US, round(us))))
+
+
+def servo_us_for(turn_left):
+    """turn_left: -1 (full right) .. +1 (full left). Returns the servo pulse in microseconds."""
+    turn_left = max(-1.0, min(1.0, turn_left))
+    end = SERVO_LEFT_US if turn_left >= 0 else SERVO_RIGHT_US
+    return clamp_us(SERVO_CENTER_US + abs(turn_left) * (end - SERVO_CENTER_US))
+
+
+class HardwareServo:
+    """Hardware PWM through /sys/class/pwm: the chip times the pulse, no software jitter."""
+
+    PERIOD_NS = 20_000_000
+
+    def __init__(self):
+        self.root = Path(f"/sys/class/pwm/pwmchip{SERVO_PWM_CHIP}")
+        self.dir = self.root / f"pwm{SERVO_PWM_CHANNEL}"
+
+    @staticmethod
+    def available():
+        return Path(f"/sys/class/pwm/pwmchip{SERVO_PWM_CHIP}").exists()
+
+    def _write(self, name, value):
+        (self.dir / name).write_text(str(value))
+
+    def enable(self, us):
+        import time
+        if not self.dir.exists():
+            (self.root / "export").write_text(str(SERVO_PWM_CHANNEL))
+            for _ in range(50):             # udev gives the new files to the user a moment later
+                try:
+                    self._write("period", self.PERIOD_NS)
+                    break
+                except PermissionError:
+                    time.sleep(0.05)
+        self._write("period", self.PERIOD_NS)
+        self._write("duty_cycle", us * 1000)
+        self._write("enable", 1)
+
+    def move(self, us):
+        self._write("duty_cycle", us * 1000)
+
+    def release(self):
+        try:
+            self._write("enable", 0)
+        except OSError:
+            pass
+
+
+class SoftwareServo:
+    """lgpio times the pulse in software. Can jitter a little: hardware PWM is steadier."""
+
+    def __init__(self, handle):
+        self.h = handle
+        self.claimed = False
+
+    def enable(self, us):
+        import lgpio
+        if not self.claimed:
+            lgpio.gpio_claim_output(self.h, SERVO_PIN, 0)
+            self.claimed = True
+        lgpio.tx_servo(self.h, SERVO_PIN, us, 50)
+
+    def move(self, us):
+        import lgpio
+        lgpio.tx_servo(self.h, SERVO_PIN, us, 50)
+
+    def release(self):
+        if self.claimed:
+            import lgpio
+            lgpio.tx_servo(self.h, SERVO_PIN, 0)
+            lgpio.gpio_write(self.h, SERVO_PIN, 0)
+
+
+class Steering:
+    """The servo, started only by a driving command and stopped when the mode ends."""
+
+    def __init__(self, gpio_handle):
+        self.output = HardwareServo() if HardwareServo.available() else SoftwareServo(gpio_handle)
+        self.kind = "hardware PWM" if isinstance(self.output, HardwareServo) else "software timing"
+        self.on = False
+        self.us = 0
+
+    def set_turn_left(self, turn_left):
+        """-1 (right) .. +1 (left). The first call starts the signal."""
+        us = servo_us_for(turn_left)
+        if not self.on:
+            self.output.enable(us)
+            self.on = True
+            self.us = us
+            print(f"Steering servo on GPIO{SERVO_PIN} started ({self.kind}) at {us} us.")
+        elif us != self.us:
+            self.output.move(us)
+            self.us = us
+
+    def release(self):
+        if self.on:
+            self.output.release()
+            self.on = False
+            print("Steering servo released: no signal.")

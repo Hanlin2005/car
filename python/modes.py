@@ -15,6 +15,7 @@ import time
 import traceback
 
 import car_link
+import steering
 import config
 import hardware
 import tuning
@@ -66,6 +67,11 @@ MODES = collections.OrderedDict([
                      "PROP THE CAR UP. Runs Motor2 (left command) forward and back. "
                      "Prints both encoder readings.",
                      True)),
+    ("one_motor", ("Single motor",
+                   "Holds one wheel at the duty you choose, forward or back, until Stop; the other "
+                   "wheel stays still. Raw PWM, no speed control. Prints both encoders. The wheel, "
+                   "duty and direction can be changed while it runs.",
+                   True)),
 ])
 
 _lock = threading.RLock()
@@ -81,6 +87,7 @@ _lane_left = False        # a lane change that way is available right now
 _lane_right = False
 _lane_request = None      # "left" or "right" from the page, not yet taken
 _merge_test = {"direction": "right", "out_and_back": True, "stop_at_done": False}   # Merge test options from the page
+_one_motor = {"wheel": "right", "duty": 60.0, "direction": "forward"}   # Single motor options from the page
 
 
 # ---------------------------------------------------------------- log
@@ -171,6 +178,22 @@ def set_merge_test_options(direction=None, out_and_back=None, stop_at_done=None)
         return dict(_merge_test)
 
 
+def set_one_motor_options(wheel=None, duty=None, direction=None):
+    with _lock:
+        if wheel in ("left", "right"):
+            _one_motor["wheel"] = wheel
+        if duty is not None:
+            _one_motor["duty"] = max(0.0, min(100.0, float(duty)))
+        if direction in ("forward", "back"):
+            _one_motor["direction"] = direction
+        return dict(_one_motor)
+
+
+def one_motor_options():
+    with _lock:
+        return dict(_one_motor)
+
+
 def merge_test_options():
     with _lock:
         return dict(_merge_test)
@@ -256,7 +279,12 @@ def _run_mode(name, stop_event):
     global _running, _result
     result = "finished"
     try:
-        _RUNNERS[name](stop_event)
+        if steering.STEERING_SERVO and name in ("heading_align", "turn_test"):
+            print("This mode spins the car in place, which a servo-steered car cannot do. "
+                  "Set STEERING_SERVO = False in steering.py to use it.")
+            result = "not possible with servo steering"
+        else:
+            _RUNNERS[name](stop_event)
         if stop_event.is_set():
             result = "stopped"
     except Exception:
@@ -429,6 +457,17 @@ def _run_drive(stop_event, script=None):
             best = ahead.get(o.lane_index)
             if best is None or o.forward_cm < best[0]:
                 ahead[o.lane_index] = (o.forward_cm, o.lane_pos)
+        # Tell the detector where the pose says the car is across the course, so a lone tape line is
+        # read as the edge of the lane the car is actually in (see lane_detector._locate).
+        if cornering.active:
+            hint = None
+        elif mapped is not None:
+            hint = mapped.x / config.LANE_WIDTH_TRUE_CM
+        elif planner.state in (FOLLOW_LANE, SLOW):
+            hint = planner.lane_index + 0.5
+        else:
+            hint = None
+        vision.set_lane_hint(hint)
         request = take_lane_request()
         if script is not None:
             request = script.request(now, planner, lane) or request
@@ -522,6 +561,15 @@ def _run_drive(stop_event, script=None):
             if launcher.holding:
                 follower.hold_turn()
                 cornering.hold_turn()
+        if steering.STEERING_SERVO:
+            # The two places that turned by driving one wheel become full-lock arcs: both wheels
+            # take the outer wheel's duty (with its stall boost) and the servo does the turning.
+            if sharp is not None and planner.turn_command and planner.phase != "straight":
+                follower.servo = 1.0 if planner.turn_command > 0 else -1.0
+                left = right = max(left, right)
+            elif sharp is None and turn is not None and cornering.rotating:
+                follower.servo = -1.0 if cornering.direction > 0 else 1.0
+                left = right = max(left, right)
         if planner.stop_reason:
             left = right = level = 0.0
         # While ramping up from rest the car is not travelling yet.
@@ -532,11 +580,15 @@ def _run_drive(stop_event, script=None):
             # The right motor gives nothing below ~55-60 % (PCB pin 9 path, 2026-12-05): a small
             # positive ask is raised to a duty it can act on, so the turn-rate loop sees a response
             # instead of a dead zone followed by a lurch. 0 stays 0 (one-wheel turns).
-            if 0.0 < right < config.RIGHT_DUTY_FLOOR_PCT:
-                right = config.RIGHT_DUTY_FLOOR_PCT
-            if 0.0 < left < config.LEFT_DUTY_FLOOR_PCT:
-                left = config.LEFT_DUTY_FLOOR_PCT
-            car_link.set_duty(left, right)
+            if steering.STEERING_SERVO:
+                # No per-wheel floors: they existed to keep a wheel difference honest.
+                car_link.set_steered_duty(left, right, follower.servo)
+            else:
+                if 0.0 < right < config.RIGHT_DUTY_FLOOR_PCT:
+                    right = config.RIGHT_DUTY_FLOOR_PCT
+                if 0.0 < left < config.LEFT_DUTY_FLOOR_PCT:
+                    left = config.LEFT_DUTY_FLOOR_PCT
+                car_link.set_duty(left, right)
         turn_info.update(wanted=follower.turn_target, measured=turn_rate.rate, source=turn_rate.source)
         if (config.PLAN_SHOW and planner.state != IDLE and turn is None
                 and (not follower.lane_lost or follower.aim is not None)):
@@ -874,6 +926,32 @@ def _run_motor2(stop_event):
     benchtest.motor_loop(stop_event, "motor2")
 
 
+def _run_one_motor(stop_event):
+    """One wheel at a raw duty until Stop. The sketch stops the wheels if no command
+    arrives for CMD_TIMEOUT_MS, so the duty is resent every 0.1 s and follows the page."""
+    global detail
+    last_print = 0.0
+    last = None
+    while not stop_event.is_set():
+        opts = one_motor_options()
+        duty = opts["duty"] * (1.0 if opts["direction"] == "forward" else -1.0)
+        left, right = (duty, 0.0) if opts["wheel"] == "left" else (0.0, duty)
+        car_link.set_duty(left, right)
+        now = time.monotonic()
+        if (opts["wheel"], duty) != last:
+            last = (opts["wheel"], duty)
+            print(f"Single motor: {opts['wheel']} wheel at {duty:+.0f} % duty")
+        if now - last_print >= 0.5:
+            last_print = now
+            t = car_link.telemetry
+            detail = (f"{opts['wheel']} wheel {duty:+.0f} % | "
+                      f"left {t.get('left_dist', 0.0):.1f} cm {t.get('left_speed', 0.0):+.1f} cm/s | "
+                      f"right {t.get('right_dist', 0.0):.1f} cm {t.get('right_speed', 0.0):+.1f} cm/s")
+            print(detail)
+        stop_event.wait(0.1)
+    car_link.stop()
+
+
 _RUNNERS = {
     "web": _run_web,
     "drive": _run_drive,
@@ -886,4 +964,5 @@ _RUNNERS = {
     "sensor_test": _run_sensors,
     "motor1_test": _run_motor1,
     "motor2_test": _run_motor2,
+    "one_motor": _run_one_motor,
 }

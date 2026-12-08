@@ -1,4 +1,11 @@
-# Autonomous Car (Arduino Uno Q)
+# Autonomous Car
+
+**Raspberry Pi 4 + Arduino Uno R3 (current, 2026-12-07):** see `pi/README.md`.
+The Pi runs `python/main.py`, the Uno R3 runs `sketch_r3/`, linked over USB
+serial (`config.LINK = "serial"`). The rest of this file describes the original
+Arduino Uno Q build (`config.LINK = "bridge"`, `sketch/`).
+
+## Arduino Uno Q
 
 The microcontroller in `sketch/sketch.ino` drives the motors, reads the
 encoders, the lidar, the VL53L1X, and the BH1750. The Linux side runs the
