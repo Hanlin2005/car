@@ -118,6 +118,12 @@ DRIVE_RAMP_S = 1.5           # reach cruise speed over this long after GO, so th
 DRIVE_RAMP_START = 0.4       # fraction of cruise speed at the first instant of the ramp
 RECORD_DRIVE = True          # save camera frames + a CSV of each lane-following run in runs/
 RECORD_MAX_FRAMES = 3000     # about 100 s at 30 fps, roughly 30 MB
+# --- Training photos (training_photos.py): raw pictures from every run, kept for training a lane network ---
+TRAIN_PHOTOS = True          # lane finding itself still uses colour segmentation
+TRAIN_PHOTO_PERIOD_S = 0.5   # at most one photo this often
+TRAIN_PHOTO_MIN_CHANGE = 6.0 # skip a picture closer than this to the last saved one (mean 0..255 difference)
+TRAIN_PHOTO_QUALITY = 92     # JPEG quality
+TRAIN_PHOTO_MAX_MB = 500     # stop saving at this folder size; nothing is deleted
 # --- Heading align (modes.py: spin until the nose matches the lane) ---
 # heading > 0 means the car points right of the lane; spin left until ~0.
 HEADING_ALIGN_KP = 120       # cm/s of wheel spin per rad of heading error

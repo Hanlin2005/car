@@ -1,6 +1,7 @@
 # ignore app cache folder
 .cache/
 runs/
+training_photos/
 hue-calibration.json
 drive-settings.json
 .drive-settings-*
