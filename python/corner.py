@@ -342,7 +342,7 @@ class CornerTurn:
             self.to_turn -= forward_step
             if sight is not None and sight.direction == self.direction \
                     and sight.distance_cm >= config.CORNER_REFINE_MIN_CM:
-                fresh = self._to_turn_from(sight, self._sight_angle)
+                fresh = self._to_turn_from(sight)
                 if abs(fresh - self.to_turn) < config.CORNER_MATCH_CM:
                     self.to_turn += 0.3 * (fresh - self.to_turn)
                     self._correct(sight.offset, sight.heading, 0.2)
@@ -361,7 +361,7 @@ class CornerTurn:
             self.turn_deg = turn_deg
             self.target = math.radians(turn_deg) - self.direction * self.theta
             self._exit_angle = self.direction * math.radians(turn_deg)
-            self._z = -(self.to_turn + self._tangent(self.direction, self._sight_angle))
+            self._z = -(self.to_turn + self._radius(self.direction))
 
         if self.phase == TURN:
             self._aim_by_camera(lane)
@@ -430,7 +430,7 @@ class CornerTurn:
         self.direction = sight.direction
         self.x = sorted(s.offset for s, _ in self._seen)[len(self._seen) // 2]
         self.theta = sorted(s.heading for s, _ in self._seen)[len(self._seen) // 2]
-        self.to_turn = self._to_turn_from(CornerSight(middle, self.direction), getattr(sight, "angle_rad", None))
+        self.to_turn = self._to_turn_from(CornerSight(middle, self.direction))
         self._seen = []
         self._clear()
         self.phase = APPROACH
@@ -440,22 +440,14 @@ class CornerTurn:
         return True
 
     @staticmethod
-    def radius(direction):
-        """The arc this corner is driven on (direction +1 = right)."""
-        return max(config.CORNER_RADIUS_CM, ackermann.min_radius(left=direction < 0))
+    def _radius(direction):
+        return config.CORNER_RADIUS_RIGHT_CM if direction > 0 else config.CORNER_RADIUS_LEFT_CM
 
-    def _tangent(self, direction, angle=None):
-        """How far before the new lane's centreline an arc of that radius has to start."""
-        degrees = config.CORNER_ANGLE_DEG
-        if angle and getattr(config, "CORNER_ANGLE_FROM_SIGHT", True):
-            degrees = max(config.CORNER_ANGLE_MIN_DEG, min(config.CORNER_ANGLE_MAX_DEG, math.degrees(angle)))
-        return self.radius(direction) * math.tan(math.radians(degrees) / 2)
-
-    def _to_turn_from(self, sight, angle=None):
-        # The new lane's center is half a lane past the inside corner, and the
-        # arc has to start its tangent length before that, measured at the axle.
-        return (sight.distance_cm + config.CORNER_CAMERA_TO_AXLE_CM
-                + 0.5 * config.LANE_WIDTH_CM - self._tangent(sight.direction, angle))
+    def _to_turn_from(self, sight):
+        # The new lane's center is half a lane past the inside corner. A turn of
+        # radius R has to start R before that, measured at the rear axle.
+        return (sight.distance_cm + config.CAMERA_TO_REAR_AXLE_CM + 0.5 * config.LANE_WIDTH_CM
+                - self._radius(sight.direction) + config.CORNER_START_LATER_CM)
 
     def _correct(self, offset, heading, blend):
         if offset is None or heading is None or abs(heading - self.theta) > config.CORNER_EXIT_HEADING:
@@ -472,9 +464,9 @@ class CornerTurn:
         return steer(wanted / max(config.NOMINAL_SPEED_CMPS, 1.0), duty)
 
     def _rotate(self, duty, steer):
-        """Drive the arc. The gyro says when to stop; its trim keeps the radius."""
-        curve = 1.0 / self.radius(self.direction)
-        return steer(-curve if self.direction > 0 else curve, duty)
+        """Full lock: the circle is then the car's own (CORNER_RADIUS_*), whatever the speed, and
+        the turn point is planned for it. The gyro says when to straighten."""
+        return steer(-ackermann.max_kappa(False) if self.direction > 0 else ackermann.max_kappa(True), duty)
 
     def _next(self, phase):
         self.phase = phase

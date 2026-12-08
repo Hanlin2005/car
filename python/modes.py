@@ -15,7 +15,6 @@ import time
 import traceback
 
 import car_link
-import steering
 import config
 import hardware
 import training_photos
@@ -471,6 +470,10 @@ def _run_drive(stop_event, script=None):
         # below is zeroed. `speed` from the planner is a drive level (1 = base duty).
         observe = config.BASE_DUTY_PCT <= 0.0
         level = speed if speed > 0 else 0.0
+        # The least duty that still moves the car. Slowing down (not stopping) stays above it.
+        move_duty = min(config.BASE_DUTY_PCT, config.MOVE_DUTY_MIN_PCT)
+        if level > 0 and config.BASE_DUTY_PCT > 0:
+            level = max(level, move_duty / config.BASE_DUTY_PCT)
         if (planner.state != IDLE and level > 0 and config.DRIVE_RAMP_S > 0
                 and not config.LAUNCH_ENABLED):     # the launch ramp replaces this one
             # Ease into the drive: the caster swings the nose hardest when the
@@ -499,7 +502,7 @@ def _run_drive(stop_event, script=None):
         elif lane is not None:
             bend_frames = 0
         # Slow without dropping below the configured motor breakaway threshold.
-        bend_duty = max(min(base_duty, config.DUTY_MIN_PCT), base_duty * bend_fraction)
+        bend_duty = max(min(base_duty, move_duty), base_duty * bend_fraction)
         applied_bend_fraction = bend_duty / base_duty if base_duty > 0 else 1.0
         base_duty = bend_duty
         # The nominal speed only turns path curvature into a wanted turn rate.
@@ -555,7 +558,9 @@ def _run_drive(stop_event, script=None):
             car_link.set_duty(0.0, 0.0)             # left/right stay as "what it would send"
         else:
             # Curvature -> front wheel angle, plus the gyro's small correction once rolling.
-            correction = trim.update(0.0 if launcher.holding else forward_speed, follower.kappa_cmd,
+            # Not in a corner: that is full lock on purpose, and the trim must not ease it off.
+            rolling = not launcher.holding and not (turn is not None and cornering.rotating)
+            correction = trim.update(forward_speed if rolling else 0.0, follower.kappa_cmd,
                                      measured if turn_rate.source == "imu" else None, elapsed)
             car_link.drive(max(left, right), clamp_angle(angle_for_kappa(follower.kappa_cmd) + correction))
         turn_info.update(wanted=follower.turn_target, measured=turn_rate.rate, source=turn_rate.source)
