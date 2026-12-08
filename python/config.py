@@ -440,11 +440,11 @@ CORNER_RANGE_CM = 70.0       # ignore tape farther than this
 CORNER_ARM_CM = 45.0         # remember a corner once it is this close
 CORNER_REFINE_MIN_CM = 26.0  # closer sightings than this no longer move the turn point
 CORNER_FIT_CM = 9.0          # length of straight tape used as the reference line
-CORNER_NEAR_GAP_CM = 8.0     # tape must start within this of the nearest visible floor
+CORNER_NEAR_GAP_CM = 16.0    # a tape must begin within this of the nearest visible floor (it may enter from the side)
 CORNER_ONSET_CM = 2.5        # sideways departure that marks the start of the bend
 CORNER_MIN_DEV_CM = 7.0      # the tape must depart at least this far ...
 CORNER_MIN_ANGLE_DEG = 33.0  # ... and run off at least this steeply
-CORNER_MIN_PIXELS = 60       # smallest piece of tape considered
+CORNER_MIN_POINTS = 20       # fewer square cm of one colour of tape than this: nothing to follow
 # Second way to sight a corner (2026-12-05): the fitted tape simply ends ahead. The corner finder
 # above missed the test corner (the mask splits at the kink) while the tape extent fell 80 -> 55 ->
 # 44 -> 36 cm. When no proper sighting exists and the tape ends within CORNER_TAPE_END_CM, a sighting

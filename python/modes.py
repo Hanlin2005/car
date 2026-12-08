@@ -680,7 +680,14 @@ def _run_drive(stop_event, script=None):
             merge_t0 = None
         merge_prev_phase = phase
         if cornering.active:
-            stage_name = "CORNER"
+            side = "RIGHT" if cornering.direction > 0 else "LEFT"
+            if cornering.phase == "approach":
+                stage_name = f"CORNER AHEAD {side}: turning in {max(0.0, cornering.to_turn):.0f} cm"
+            elif cornering.phase == "turn":
+                stage_name = (f"TURNING {side}: {math.degrees(cornering.turned):.0f} of "
+                              f"{math.degrees(cornering.target):.0f} deg")
+            else:
+                stage_name = f"AFTER THE {side} TURN: finding the lane"
         elif phase:
             stage_name = f"MERGE {str(planner.change_direction).upper()}: {phase}"
         elif planner.state == IDLE:
@@ -689,7 +696,7 @@ def _run_drive(stop_event, script=None):
             stage_name = "LANE LOST"
         else:
             stage_name = f"FOLLOWING lane {planner.lane_index}"
-        stage.update(name=stage_name, lane=planner.lane_index,
+        stage.update(name=stage_name, turning=cornering.phase if cornering.active else None, lane=planner.lane_index,
                      camera_cm=None if lane is None else round(lane.offset, 1),
                      camera_lane=None if lane is None else lane.lane_index,
                      pose_cm=round(pose.x, 1) if pose.locked else None)

@@ -34,69 +34,41 @@ class CornerSight:
 
 # ----- seeing it -----
 
-def find(cv2, np, mask, roi_top, width, height, pose):
-    """CornerSight for the nearest corner in a tape mask (the lane ROI), or None.
+def find(cv2, np, masks, roi_top, width, height, pose):
+    """CornerSight for the nearest corner in the tape masks (the lane ROI, one per tape colour), or None.
 
-    Each connected piece of tape that reaches the bottom of the view is mapped to
-    the floor. A straight line is fitted to its nearest part; a corner is where
-    the rest of it leaves that line sideways, far enough and at a steep enough angle.
+    The tape pixels are laid out on the floor, in cm. Each tape that starts close to the car is
+    then followed outward a short step at a time, so only tape that really continues belongs to
+    it: another tape one lane over is never picked up, even if the two meet far ahead. A corner
+    is where a followed tape stops being straight and runs off to one side.
     """
     focal, tilt, cam_h = pose
-    grown = cv2.dilate(mask, np.ones((3, 3), np.uint8))
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(grown)
-    rows, cols = np.nonzero(mask)
-    if len(rows) == 0:
-        return None
-    owner = labels[rows, cols]
-    a = (cols - width / 2) / focal
-    b = (rows + roi_top - height / 2) / focal
     s, c = math.sin(tilt), math.cos(tilt)
-    down = b * c + s
-    ground = down > 0.03
-    owner, a, b, down = owner[ground], a[ground], b[ground], down[ground]
-    k = cam_h / down
-    xs, zs = a * k, (c - b * s) * k
-    nearest = cam_h * (c - s * ((height - 1 - height / 2) / focal)) / (((height - 1 - height / 2) / focal) * c + s)
+    low = (height - 1 - height / 2) / focal
+    nearest = cam_h * (c - s * low) / (low * c + s)
 
     found = []
-    for label in range(1, count):
-        if stats[label, cv2.CC_STAT_AREA] < config.CORNER_MIN_PIXELS:
+    for mask in masks:
+        points = _floor_points(np, mask, roi_top, width, height, pose)
+        if len(points) < config.CORNER_MIN_POINTS:
             continue
-        pick = (owner == label) & (zs > 0) & (zs <= config.CORNER_RANGE_CM) & (np.abs(xs) <= 50)
-        if np.count_nonzero(pick) < 30:
-            continue
-        x, z = xs[pick], zs[pick]
-        z0 = float(z.min())
-        if z0 > nearest + config.CORNER_NEAR_GAP_CM:
-            continue                       # does not reach the near edge of the view
-        near = z <= z0 + config.CORNER_FIT_CM
-        if np.count_nonzero(near) < 15 or float(np.ptp(z[near])) < 0.6 * config.CORNER_FIT_CM:
-            continue
-        slope, start = np.polyfit(z[near], x[near], 1)
-        if abs(slope) > 0.8 or abs(start + slope * z0) > 1.3 * config.LANE_WIDTH_CM:
-            continue                       # not a boundary running along the car
-        dev = x - (start + slope * z)      # sideways departure from the straight part
-        far = np.abs(dev) >= config.CORNER_ONSET_CM
-        if np.count_nonzero(far) < 15:
-            continue
-        direction = 1 if float(np.median(dev[far])) > 0 else -1
-        far &= dev * direction > 0
-        if np.count_nonzero(far) < 15:
-            continue
-        if float(np.percentile(dev[far] * direction, 95)) < config.CORNER_MIN_DEV_CM:
-            continue
-        # Direction the departing part runs, against the straight part.
-        points = np.stack([x[far], z[far]], axis=1)
-        points = points - points.mean(axis=0)
-        _, vectors = np.linalg.eigh(points.T @ points)
-        vx, vz = vectors[:, -1]
-        if vx * direction < 0:
-            vx, vz = -vx, -vz
-        angle = (math.atan2(vx, vz) - math.atan(slope)) * direction
-        if angle < math.radians(config.CORNER_MIN_ANGLE_DEG):
-            continue
-        onset = float(np.percentile(z[far], 5))
-        found.append((direction, onset, float(slope), float(start), float(angle)))
+        # Follow every tape that begins near the car. The view is narrow, so a tape often enters
+        # from the side a little way out rather than at the bottom edge.
+        loose = points.copy()
+        for _ in range(4):
+            begin = loose[(loose[:, 1] <= nearest + config.CORNER_NEAR_GAP_CM)
+                          & (np.abs(loose[:, 0]) <= 1.3 * config.LANE_WIDTH_CM)]
+            if len(begin) < 4:
+                break
+            low_point = begin[np.argmin(begin[:, 1])]
+            start = begin[(begin[:, 1] <= low_point[1] + 3.0) & (np.abs(begin[:, 0] - low_point[0]) <= 4.0)].mean(axis=0)
+            path = _trace(np, points, start)
+            corner_here = _corner_of(np, path)
+            if corner_here is not None:
+                found.append(corner_here)
+            # Tape already followed does not start another trace.
+            gap = np.hypot(loose[:, None, 0] - path[None, :, 0], loose[:, None, 1] - path[None, :, 1]).min(axis=1)
+            loose = loose[(gap > 4.0) & (np.hypot(loose[:, 0] - low_point[0], loose[:, 1] - low_point[1]) > 4.0)]
 
     if not found or len({f[0] for f in found}) != 1:
         return None
@@ -112,6 +84,76 @@ def find(cv2, np, mask, roi_top, width, height, pose):
     onset = min(f[1] for f in (inner or found))
     angles = sorted(f[4] for f in found)
     return CornerSight(onset, direction, offset, heading, angles[len(angles) // 2])
+
+
+def _floor_points(np, mask, roi_top, width, height, pose):
+    """The tape pixels as (x right, z ahead) cm, one point per square cm, out to CORNER_RANGE_CM."""
+    focal, tilt, cam_h = pose
+    rows, cols = np.nonzero(mask)
+    a = (cols - width / 2) / focal
+    b = (rows + roi_top - height / 2) / focal
+    s, c = math.sin(tilt), math.cos(tilt)
+    down = b * c + s
+    ground = down > 0.03
+    k = cam_h / down[ground]
+    x, z = a[ground] * k, (c - b[ground] * s) * k
+    keep = (z > 0) & (z <= config.CORNER_RANGE_CM) & (np.abs(x) <= 60)
+    cells = np.unique(np.round(np.stack([x[keep], z[keep]], axis=1)).astype(np.int32), axis=0)
+    return cells.astype(np.float64)
+
+
+def _trace(np, points, start):
+    """Follow one tape from start, a few cm at a time. Returns its path as an (n, 2) array."""
+    path = [np.asarray(start, dtype=np.float64)]
+    heading = np.array([0.0, 1.0])
+    for _ in range(40):
+        here = path[-1]
+        away = points - here
+        dist = np.hypot(away[:, 0], away[:, 1])
+        cos = (away @ heading) / np.maximum(dist, 1e-6)
+        step = None
+        # Straight on first; then across a small gap; only then round a bend.
+        for near, far, min_cos in ((3.0, 6.0, 0.82), (6.0, 11.0, 0.93), (3.0, 6.0, -0.1)):
+            pick = (dist >= near) & (dist < far) & (cos >= min_cos)
+            if np.count_nonzero(pick) >= 3:
+                step = points[pick].mean(axis=0)
+                break
+        if step is None:
+            break
+        ahead = step - here
+        length = math.hypot(ahead[0], ahead[1])
+        if length < 1.5:
+            break
+        heading = ahead / length
+        path.append(step)
+    return np.asarray(path)
+
+
+def _corner_of(np, path):
+    """(direction, onset cm, slope, x at z=0, angle rad) where a traced tape leaves straight, or None."""
+    x, z = path[:, 0], path[:, 1]
+    reach = np.nonzero(z - z[0] >= config.CORNER_FIT_CM)[0]
+    first = int(reach[0]) + 1 if len(reach) else 0
+    if first < 3 or first >= len(path):
+        return None
+    end = first
+    slope, start = np.polyfit(z[:end], x[:end], 1)
+    # Take in more of the tape for as long as it stays on the line, so a small error in the
+    # first few cm does not read as a bend farther out.
+    while end < len(path) and abs(x[end] - (start + slope * z[end])) / math.hypot(1.0, slope) < config.CORNER_ONSET_CM:
+        end += 1
+        slope, start = np.polyfit(z[:end], x[:end], 1)
+    if abs(slope) > 0.8 or len(path) - end < 2:
+        return None                        # not a boundary running along the car, or it just ends
+    dev = x[end:] - (start + slope * z[end:])
+    if float(np.max(np.abs(dev))) < config.CORNER_MIN_DEV_CM:
+        return None
+    direction = 1 if dev[int(np.argmax(np.abs(dev)))] > 0 else -1
+    run = path[-1] - path[max(end - 1, len(path) - 4)]
+    angle = (math.atan2(run[0], run[1]) - math.atan(slope)) * direction
+    if angle < math.radians(config.CORNER_MIN_ANGLE_DEG):
+        return None
+    return direction, float(z[end - 1]), float(slope), float(start), float(angle)
 
 
 # ----- driving it -----
@@ -264,9 +306,13 @@ class CornerTurn:
         if not self.active:
             if self.failed:
                 return 0.0, 0.0
-            if not (allowed and gyro and config.CORNER_TURN) or self._odom < self._cooldown_until:
+            if not (allowed and gyro and config.CORNER_TURN):
                 self._seen = []
                 return None
+            # Just after a turn the bend already driven can still be in view, so another one the
+            # same way waits out the cooldown. A bend the other way is a new one (an S-bend).
+            if self._odom < self._cooldown_until and sight is not None and sight.direction == self.direction:
+                sight = None
             if not self._confirm(sight):
                 return None
             self._lane_index = lane_index

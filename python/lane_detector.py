@@ -429,8 +429,7 @@ class LaneDetector:
         pose = birdseye.camera_pose(w, h, self._horizon, self._lane_px)
         if pose is None:
             return None
-        mask = self._cv2.bitwise_or(red_mask, yellow_mask)
-        sight = corner.find(self._cv2, self._np, mask, roi_top, w, h, pose)
+        sight = corner.find(self._cv2, self._np, (red_mask, yellow_mask), roi_top, w, h, pose)
         if sight is not None and (sight.distance_cm < config.CORNER_TAPE_END_MIN_CM
                                   or (heading is not None and sight.heading is not None
                                       and abs(sight.heading - heading) > config.CORNER_SIGHT_HEADING_TOL)):

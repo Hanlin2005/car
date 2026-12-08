@@ -139,6 +139,8 @@ _PAGE = r"""<!DOCTYPE html>
   #halt { background: #6a1f17; border-color: #b04a3a; }
   #state { margin: 10px 0; color: #c8c2b2; }
   #stage { font: 600 17px/1.3 system-ui, sans-serif; color: #ffd166; margin: 6px 0; }
+  #stage.turning { background: #ffd166; color: #14160f; font-size: 22px; padding: 10px 12px; border-radius: 10px; }
+  #stage.turning small { color: #14160f; }
   #stage small { display: block; font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; color: #9fd77a; }
   #detail, #sensors { font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; color: #9fd77a;
             min-height: 1.4em; margin: 0 0 8px; }
@@ -771,6 +773,7 @@ function apply(data) {
   detailEl.textContent = running ? (data.detail || "") : "";
   const stageEl = document.getElementById("stage");
   const st = data.stage || {};
+  stageEl.classList.toggle("turning", Boolean(running && st.turning));
   if (!st.name) {
     stageEl.textContent = "";
   } else {
