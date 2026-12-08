@@ -67,7 +67,7 @@ TUNE_GROUPS = [
         ('CORNER_RADIUS_CM', 'Turn radius, bigger starts earlier (cm)', 5, 35, 1),
         ('CORNER_ANGLE_DEG', 'Angle to rotate (deg)', 60, 120, 1),
         ('CORNER_CAMERA_TO_AXLE_CM', 'Camera to drive axle (cm)', 0, 25, 0.5),
-        ('CORNER_DUTY_PCT', 'Duty %', 30, 75, 1),
+        ('CORNER_DUTY_PCT', 'Duty %', 30, 100, 1),
         ('CORNER_RATE', 'Turn rate (rad/s)', 0.4, 1.8, 0.05),
         ('CORNER_MIN_RATE', 'Turn rate near the end (rad/s)', 0.1, 1.2, 0.05),
         ('CORNER_TAPER_GAIN', 'Slow-down gain near the end', 0.5, 6, 0.1),
