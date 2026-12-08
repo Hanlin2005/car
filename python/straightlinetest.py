@@ -70,7 +70,7 @@ def loop():
         car_link.set_wheel_speeds(0.0, 0.0)
         _done = True
         print("Straight-line test STOPPED: no encoder ticks. Check A/B, 3.3V and GND "
-              "(pin numbers are in sketch/pins.h).")
+              "(pin numbers are in sketch_r3/pins.h).")
         return
 
     # A wheel counting backwards while driving forward would make the speed
@@ -81,7 +81,7 @@ def loop():
             _done = True
             flag = "INVERT_LEFT_ENCODER" if side == "left" else "INVERT_RIGHT_ENCODER"
             print(f"Straight-line test STOPPED: {side} encoder counts backwards - "
-                  f"set {flag} to true in sketch/pins.h")
+                  f"set {flag} to true in sketch_r3/pins.h")
             return
 
     timed_out = elapsed > MAX_TIME_S

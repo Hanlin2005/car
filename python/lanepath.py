@@ -172,11 +172,6 @@ def wheel_section(x, z, sin_h, cos_h):
     return x - arm*sin_h, z - arm*cos_h, half_width
 
 
-def vehicle_points(path, s_car, x_car, heading, lookahead, rng=None, step=5.0):
-    points, look, _ = vehicle_plan(path, s_car, x_car, heading, lookahead, rng, step)
-    return points, look
-
-
 def vehicle_plan(path, s_car, x_car, heading, lookahead, rng=None, step=5.0):
     """The path ahead of the car, in the vehicle frame (x right, z ahead,
     controller units), plus the lookahead point. path None = lane centre.

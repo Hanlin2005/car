@@ -30,16 +30,6 @@ def _cm(value):
     return "  ---  " if value == float("inf") else f"{value:5.0f} cm"
 
 
-def light_loop(stop_event):
-    print("Light test: use the switches. The wheels stay still.")
-    while not stop_event.is_set():
-        lamps = hardware.lamp_state()
-        print(f"{_lux()} | rear 1 {'on' if lamps['rear1'] else 'off'} | "
-              f"rear 2 {'on' if lamps['rear2'] else 'off'} | "
-              f"headlights {'on' if lamps['head'] else 'off'}")
-        stop_event.wait(0.5)
-
-
 def sensor_loop(stop_event):
     print("Sensor test: the wheels stay still.")
     while not stop_event.is_set():

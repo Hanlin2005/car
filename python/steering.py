@@ -14,7 +14,6 @@ SERVO SAFETY. The linkage can only travel a limited way, so:
 import math
 from pathlib import Path
 
-STEERING_SERVO = True       # False: turn with the wheel speeds, as on the Uno Q
 
 # Servo positions in microseconds: the linkage's range, set by hand on the bench.
 SERVO_MIN_US = 700

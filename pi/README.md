@@ -4,11 +4,11 @@ Same program, different boards. The Pi runs `python/main.py` (camera, lane
 logic, page on port 8080). The Uno R3 runs `sketch_r3/sketch_r3.ino` (motors,
 encoders, VL53L1X stop, BH1750 lamps, BNO085). They talk over the Uno's USB
 cable at 115200 baud; the protocol is described at the top of the sketch.
-`config.LINK = "serial"` selects this; `"bridge"` is the old Uno Q path.
+The older Arduino Uno Q build is on the `uno-q` branch.
 
 ## Wiring differences from the Uno Q
 
-Pin numbers are unchanged (`sketch_r3/pins.h` is a copy of `sketch/pins.h`),
+Pin numbers are unchanged (`sketch_r3/pins.h` kept the Uno Q map),
 so the shield plugs into the R3 the same way. Two things differ:
 
 * **The Uno R3 is 5 V logic; the Uno Q was 3.3 V.** The DRV8833 inputs and

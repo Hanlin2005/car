@@ -1,4 +1,4 @@
-// Arduino Uno R3 version of sketch/sketch.ino, for the Raspberry Pi + Uno R3 car.
+// Arduino Uno R3 version of the Uno Q sketch (uno-q branch), for the Raspberry Pi + Uno R3 car.
 // The Pi (python/main.py, LINK = "serial") talks to this over USB serial at 115200.
 // DRV8833 motors, encoders, VL53L1X stop, BH1750 lamps. No lidar. The BNO085 IMU is
 // normally on the Pi (IMU_ON_MCU below).
@@ -15,7 +15,7 @@
 // Serial protocol (ASCII, one record per line):
 //   Pi -> Uno, sent ~20 times a second by hardware.pump():
 //     C,mode,speedCtl,straightHold,allLights,camBright,camThr,rear1,rear2,head,kind,left,right
-//       mode: 0 idle 1 web 2 drive 3 heading_align 4 straight_test 5 light_test 6 other
+//       mode: 0 idle 1 web 2 drive 3 (unused) 4 straight_test 5 light_test 6 other
 //       kind: 0 stop, 1 wheel speeds in cm/s, 2 duty in percent (-100..100)
 //   Uno -> Pi:
 //     T,speedL,speedR,distL,distR,frontCm,estop          20 Hz
@@ -242,7 +242,7 @@ void brakeMotors() {
 }
 
 // ========== Wheel speed -> PWM ==========
-// Same numbers as sketch/sketch.ino (measured at 20 kHz fast decay). See the note at the top.
+// Same numbers as the Uno Q sketch (measured at 20 kHz fast decay). See the note at the top.
 const float FF_CMPS_PER_PCT = 0.95;
 const float FF_INTERCEPT_CMPS = -26.8;
 const float LEFT_EXTRA_PCT = 8.0;

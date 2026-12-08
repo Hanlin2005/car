@@ -1,12 +1,12 @@
 # All tunable numbers in one place.
-# The microcontroller pins are in sketch/pins.h.
+# The microcontroller pins are in sketch_r3/pins.h.
 
 # --- What to run ---
 # Modes are picked and started on the web page (http://10.194.91.71:8080).
 # This only chooses which one is selected when the program starts.
 # "web" (manual driving) also starts running right away; the others wait
 # for the Run button.
-# "drive" | "web" | "heading_align" | "straight_test" | "duty_test" | "lidar_test"
+# "drive" | "web" | "straight_test" | "duty_test" | "lidar_test"
 MODE = "drive"
 
 # --- Units ---
@@ -31,9 +31,8 @@ CM_PER_TICK = 0.0935          # wheel circumference / encoder ticks per revoluti
 CRUISE_SPEED = 30             # cm/s
 SLOW_SPEED = 15
 # Speed slider at 0 = OBSERVE: lane following runs completely (camera, planner,
-# pose, pure pursuit, overlays) as if driving at this speed, but the wheels are
+# pose, pure pursuit, overlays) as if driving, but the wheels are
 # sent 0, so the car stays put. Push it by hand and watch where it aims.
-OBSERVE_SPEED = 30
 
 # --- Lane following (controller.py: encoder pose + path pure pursuit) ---
 # The web page can change these two while a run is going.
@@ -121,27 +120,6 @@ DRIVE_RAMP_S = 1.5           # reach cruise speed over this long after GO, so th
 DRIVE_RAMP_START = 0.4       # fraction of cruise speed at the first instant of the ramp
 RECORD_DRIVE = True          # save camera frames + a CSV of each lane-following run in runs/
 RECORD_MAX_FRAMES = 3000     # about 100 s at 30 fps, roughly 30 MB
-# --- Heading align (modes.py: spin until the nose matches the lane) ---
-# heading > 0 means the car points right of the lane; spin left until ~0.
-HEADING_ALIGN_KP = 120       # cm/s of wheel spin per rad of heading error
-HEADING_ALIGN_MAX_SPEED = 25  # cm/s each wheel, hardest spin
-HEADING_ALIGN_DONE = 0.06    # rad (~3.5 deg). Closer than this = facing the lines
-HEADING_ALIGN_SETTLE_S = 0.5 # must stay inside DONE this long before stopping
-HEADING_ALIGN_FILTER = 0.35  # 0-1, how much each new camera heading counts
-HEADING_ALIGN_LOST_S = 1.0   # no lane this long while spinning -> stop
-# --- Turn test (turntest.py: effective wheel base and turn response) ---
-# Spins are whole turns by encoder count; the camera's residual heading when
-# the lane comes back into view says how far off WHEEL_BASE_CM is. Breakaway
-# slip is a fixed few cm per wheel, so whole turns make it negligible.
-TURN_TEST_SPIN_TURNS = 1     # full rotations per spin sample (1 keeps the lane in view afterward)
-TURN_TEST_SPIN_REPEATS = 0   # right+left pairs of spins (0 = arcs only; wheel base is already measured)
-TURN_TEST_SPIN_SPEED = 10    # cm/s each wheel while spinning in place
-# Arcs run for a fixed time, gently, so the camera heading stays under its
-# clamp (~29 deg): 0.20 rad/s x 2 s = 23 deg.
-TURN_TEST_ARC_REPEATS = 2    # right+left pairs of arcs (4 arcs ~ 160 cm of track)
-TURN_TEST_ARC_S = 2.0        # seconds per arc
-TURN_TEST_ARC_SPEED = 20     # cm/s forward during the arcs
-TURN_TEST_ARC_OMEGA = 0.20   # rad/s commanded turn rate during the arcs
 # --- Obstacle distances (cm) ---
 STOP_DISTANCE_CM = 30         # something this close ahead -> STOP
 SLOW_DISTANCE_CM = 80         # something this close ahead -> drive slower
@@ -171,15 +149,14 @@ LANE_CHANGE_DONE_CM = 5.08 # centered: offset smaller than this
 LANE_CHANGE_DONE_CAMERA_CM = 6.35  # and, when the camera has a confirmed lane, it must see the destination lane with an offset under this
 LANE_CHANGE_DONE_HEADING = 0.20  # and heading smaller than this (radians, ~11 deg)
 # Last-resort stop inside the motor loop, closer than STOP_DISTANCE_CM.
-# Keep this equal to STOP_DISTANCE_CM in sketch/sketch.ino. The VL53L1X and the lidar both use it.
+# Keep this equal to STOP_DISTANCE_CM in sketch_r3/sketch_r3.ino. The VL53L1X and the lidar both use it.
 ESTOP_DISTANCE_CM = 15
 # Which modes the emergency stop applies to, and how long the wheels keep
-# running with no command, are decided in sketch/sketch.ino (wantEstop,
+# running with no command, are decided in sketch_r3/sketch_r3.ino (wantEstop,
 # CMD_TIMEOUT_MS, WEB_TIMEOUT_MS). Bench tests leave the lidar staring at a
 # wall, so the stop is off for those; "web" blocks forward itself instead.
 
 # --- Microcontroller link ---
-LINK = "serial"              # "serial" = Raspberry Pi + Uno R3 over USB (sketch_r3), "bridge" = Uno Q (sketch)
 SERIAL_PORT = None           # None = first /dev/ttyACM* or /dev/ttyUSB*; or e.g. "/dev/ttyACM0"
 SERIAL_BAUD = 115200         # must match SERIAL_BAUD in sketch_r3/sketch_r3.ino
 
@@ -297,30 +274,17 @@ LANE_NET_YELLOW_HUES = (40, 95)   # lane_net.py: tape pixels with this hue are t
 LANE_ROI_TOP = 0.48          # ignore the top 48% of the image (above the road)
 LANE_MAX_WIDTH_FRAC = 2.5    # widest first pair accepted (fraction of image width): the webcam sits low,
                              # so one lane is wider than the picture on the bottom row
-LANE_TRACKED_LINES = True    # find lines as straight runs of tape (for the low webcam); False = row bands
 LANE_TAPE_MIN_ROWS = 12      # a line needs this many image rows of tape
 LANE_TAPE_MAX_WIDTH_PX = 45  # a run wider than this in one row is not tape
 LANE_TAPE_TOL_PX = 3.0       # how far a run's middle may sit from a line and belong to it
 LANE_TAPE_MAX_GAP_ROWS = 8   # a bigger break than this ends a line
 LANE_TAPE_MAX_LINES = 3      # most lines looked for per colour
 LANE_TAPE_TRIES = 150        # random line guesses per search
-LANE_BANDS = 8               # row bands used to fit each line
-LANE_FIT_BREAK_FRAC = 0.10   # the straight fit of a tape stops at the first sample that leaves the line
-                             # through the nearer ones by more than this fraction of the lane width at
-                             # that row (a corner or kink ahead; the rest still feeds bend/corner/tape-end)
-LANE_FIT_BREAK_MIN_PX = 4.0  # ... and never less than this many pixels (band-median noise)
-LANE_MIN_PIXELS = 60         # fewer matching pixels than this = line not seen
-LANE_LINK_MAX_SLOPE_SWING = 0.5  # px of x per px of y (~27 deg). A band point that would bend a
-                             # track's direction by more than this starts a new track instead.
-                             # Stops a leaning near tape being stitched to the far tape (2026-11-22).
-LANE_LINK_MAX_BAND_SKIP = 2  # a track that has missed this many bands is finished; points above
-                             # it start a new track rather than extending it across the gap
 LANE_RELEARN_FRAMES = 12      # lines in view that the floor model cannot place for this many frames in a row: forget the
                              # learned lane width and horizon and learn them again (the car was lifted and put down).
                              # Was 30, which at the 12-14 fps the vision loop ran at meant over 2 s.
 LANE_FORGET_S = 1.0           # no lane lines at all for this long (the car was lifted): forget the learned lane
                              # width and horizon, so the first good frame after it is put down relearns them.
-LANE_MIN_BAND_PIXELS = 4
 LANE_DEFAULT_WIDTH_FRAC = 1.4   # lane width guess (fraction of image width) before both lines seen
 LANE_MIN_WIDTH_FRAC = 0.4       # narrower than this = bad detection, don't learn it (a real lane is ~0.7-0.9 here)
 LANE_HORIZON_FRAC = 0.43     # horizon row guess (fraction of image height); learned once both lines are seen
@@ -549,7 +513,7 @@ RIGHT_DUTY_FLOOR_PCT = 55.0
 LEFT_DUTY_FLOOR_PCT = 0.0
 CHANGE_GAIN = 7.0            # a lane change asks for this many times pure pursuit's turn rate ...
 CHANGE_MAX_OMEGA = 1.0       # ... up to this many rad/s
-# The gyro and orientation. They are read by the microcontroller (sketch/sketch.ino) over I2C at 0x4A and sent up.
+# The gyro and orientation. They are read by the microcontroller (sketch_r3/sketch_r3.ino) over I2C at 0x4A and sent up.
 IMU_YAW_AXIS = "up"          # "up" = work out which way is up from the sensor's own orientation, so any mounting
                              # works (upside down, tilted). "x", "y" or "z" take that gyro axis as it is.
 # Forward direction in sensor axes from this board’s IMU Drive nose-up calibration.
@@ -633,11 +597,11 @@ WEB_HEARTBEAT_S = 3.0        # self-driving modes stop if the page is gone this 
 
 # --- Lidar (STL19P / LD19) ---
 # Wired to the microcontroller: lidar TX -> D0, 5V -> Uno 5V, GND shared.
-# The angle offset and sector width are in sketch/sketch.ino.
+# The angle offset and sector width are in sketch_r3/sketch_r3.ino.
 LIDAR_BAUD = 230400
 
 # --- Wheel speed controller ---
-# Lives entirely in sketch/sketch.ino (KF_LEFT/KF_RIGHT feed-forward from the
+# Lives entirely in sketch_r3/sketch_r3.ino (KF_LEFT/KF_RIGHT feed-forward from the
 # duty-cycle benchmark, PWM_OFFSET_* breakaway, KP_SPEED/KI_SPEED/I_LIMIT, and
 # KP_STRAIGHT_HOLD). Python only sends target wheel speeds, so there is nothing
 # to set here. Re-run the duty-cycle test and edit the sketch if the battery,

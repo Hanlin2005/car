@@ -1,4 +1,4 @@
-// The only place pin numbers are set. sketch_r3/sketch_r3.ino includes this file (same map as sketch/pins.h).
+// The only place pin numbers are set. sketch_r3/sketch_r3.ino includes this file.
 // For now Motor1 is the right wheel and Motor2 is the left wheel.
 // To swap which physical motor is left, exchange the left and right values.
 

@@ -1,12 +1,5 @@
-"""Link to the microcontroller that drives the DRV8833 and reads the encoders.
-
-Two transports, picked by config.LINK:
-  "serial": Arduino Uno R3 running sketch_r3/sketch_r3.ino, over USB serial from a
-            Raspberry Pi. One text line per direction (protocol at the top of that sketch).
-  "bridge": Arduino Uno Q running sketch/sketch.ino, over the App Lab Bridge.
-This module keeps the same commands and telemetry the rest of the program
-already uses. Commands go out from pump(), which main.py calls on the main
-loop, so the web page and the mode threads can request speeds safely.
+"""The link to the microcontroller: an Arduino Uno R3 running sketch_r3/sketch_r3.ino over
+USB serial. The Pi drives the steering servo itself (steering.py).
 """
 
 import glob
@@ -68,14 +61,14 @@ _pending = {
     "head": False,
 }
 _started = False
-_Bridge = None
 _serial = None
-_steering = None          # steering.Steering on the Pi (GPIO18 hardware PWM); None when STEERING_SERVO is off
+_steering = None          # steering.Steering on the Pi (GPIO18 hardware PWM); None until the first command
+_servo_failed = False
 _differential = None      # steering.Differential: inner rear wheel slower, outer faster, to match the servo angle
 _last_steer_t = None
 
 # Serial protocol mode numbers (must match the enum in sketch_r3/sketch_r3.ino).
-MODE_CODES = {"idle": 0, "web": 1, "drive": 2, "heading_align": 3, "straight_test": 4,
+MODE_CODES = {"idle": 0, "web": 1, "drive": 2, "straight_test": 4,
               "light_test": 5}
 MODE_OTHER = 6
 
@@ -251,58 +244,32 @@ class _SerialLink:
             return self._ser is not None
 
 
-def link_status():
-    """For the page: how the microcontroller link is doing."""
-    if _serial is None:
-        return {"link": config.LINK, "connected": _Bridge is not None, "port": "", "error": ""}
-    return {"link": "serial", "connected": _serial.connected(), "port": _serial.port or "",
-            "lines": _serial.lines, "bad": _serial.bad, "error": _serial.error}
-
-
 def start():
     """Open the link to the microcontroller. Call before the main loop."""
-    global _started, _Bridge, _serial
+    global _started, _serial
     if _started:
         return
     with _lock:
         _pending["mode"] = config.MODE if config.MODE in (
-            "web", "drive", "heading_align", "turn_test", "straight_test", "duty_test",
+            "web", "drive", "straight_test", "duty_test",
             "motor_test", "lidar_test", "light_test", "sensor_test",
             "motor1_test", "motor2_test",
         ) else "idle"
-    if config.LINK == "serial":
-        try:
-            import serial  # noqa: F401  (pyserial)
-        except ImportError:
-            raise SystemExit("pyserial is missing: sudo apt install python3-serial")
-        _serial = _SerialLink(config.SERIAL_BAUD)
-        if config.IMU_SOURCE == "pi":
-            import imu as pi_imu
-            pi_imu.start(imu, inertial.sample)
-        _started = True
-        print("Uno R3: waiting for the microcontroller on USB serial (pin numbers are in sketch_r3/pins.h).")
-        return
     try:
-        from arduino.app_utils import Bridge
+        import serial  # noqa: F401  (pyserial)
     except ImportError:
-        raise SystemExit(
-            "config.LINK = \"bridge\" only runs on the Arduino Uno Q inside Arduino App Lab. "
-            "Set LINK = \"serial\" for the Raspberry Pi + Uno R3."
-        )
-    _Bridge = Bridge
-    Bridge.provide("telemetry", _on_telemetry)
-    Bridge.provide("encoder_timing", _on_timing)
-    Bridge.provide("lidar", _on_lidar)
-    Bridge.provide("sensors", _on_sensors)
-    Bridge.provide("imu", _on_imu)
-    Bridge.provide("inertial", inertial.sample)
+        raise SystemExit("pyserial is missing: sudo apt install python3-serial")
+    _serial = _SerialLink(config.SERIAL_BAUD)
+    if config.IMU_SOURCE == "pi":
+        import imu as pi_imu
+        pi_imu.start(imu, inertial.sample)
     _started = True
-    print("Uno Q: waiting for the microcontroller (pin numbers are in sketch/pins.h).")
+    print("Uno R3: waiting for the microcontroller on USB serial (pin numbers are in sketch_r3/pins.h).")
 
 
 def pump(camera_brightness=None):
     """Forward the latest command to the sketch. Call this from the main loop."""
-    if _Bridge is None and _serial is None:
+    if _serial is None:
         return
     with _lock:
         kind = _pending["kind"]
@@ -317,26 +284,12 @@ def pump(camera_brightness=None):
         rear2 = _pending["rear2"]
         head = _pending["head"]
     brightness = float(-1 if camera_brightness is None else camera_brightness)
-    if _serial is not None:
-        kind, left, right = _steer_on_pi(kind, left, right, steer, mode)
-        kind_code = {"speed": 1, "duty": 2}.get(kind, 0)
-        _serial.send("C,%d,%d,%d,%d,%.1f,%.1f,%d,%d,%d,%d,%.2f,%.2f" % (
-            MODE_CODES.get(mode, MODE_OTHER), speed_control, straight_hold, all_lights,
-            brightness, config.CAMERA_LIGHT_THRESHOLD, rear1, rear2, head,
-            kind_code, left, right))
-        return
-    _Bridge.notify("set_mode", mode)
-    _Bridge.notify("set_speed_control", bool(speed_control))
-    _Bridge.notify("set_straight_hold", bool(straight_hold))
-    _Bridge.notify("set_all_lights", all_lights)
-    _Bridge.notify("set_camera_light", brightness, float(config.CAMERA_LIGHT_THRESHOLD))
-    _Bridge.notify("set_lamps", bool(rear1), bool(rear2), bool(head))
-    if kind == "speed":
-        _Bridge.notify("set_wheel_speeds", float(left), float(right))
-    elif kind in ("duty", "steered"):
-        _Bridge.notify("set_duty", float(left), float(right))
-    else:
-        _Bridge.notify("stop")
+    kind, left, right = _steer_on_pi(kind, left, right, steer, mode)
+    kind_code = {"speed": 1, "duty": 2}.get(kind, 0)
+    _serial.send("C,%d,%d,%d,%d,%.1f,%.1f,%d,%d,%d,%d,%.2f,%.2f" % (
+        MODE_CODES.get(mode, MODE_OTHER), speed_control, straight_hold, all_lights,
+        brightness, config.CAMERA_LIGHT_THRESHOLD, rear1, rear2, head,
+        kind_code, left, right))
 
 
 def set_mode(name):
@@ -422,18 +375,18 @@ def _steer_on_pi(kind, left, right, steer, mode):
         the faster value, the difference becomes the servo angle (right faster than left = turn left);
       - idle mode, or stop: the servo signal is released so the servo goes slack.
     Returns the (kind, left, right) to send to the Uno."""
-    global _steering, _differential, _last_steer_t
+    global _steering, _differential, _last_steer_t, _servo_failed
     import steering
-    if not steering.STEERING_SERVO:
-        return ("duty" if kind == "steered" else kind), left, right
-    if _steering is None:
+    if _steering is None and not _servo_failed:
         try:
             _steering = steering.Steering(None)
             _differential = steering.Differential()
-        except Exception as error:          # no PWM on this machine: drive like the old car
-            print(f"Steering servo unavailable ({error}); turning with the wheels instead.")
-            steering.STEERING_SERVO = False
-            return ("duty" if kind == "steered" else kind), left, right
+        except Exception as error:          # no PWM on this machine
+            print(f"Steering servo unavailable ({error}); lane following will not drive.")
+            _servo_failed = True
+    if _steering is None:
+        # A car that cannot steer must not follow the lane. Manual commands go through as they are.
+        return ("duty", 0.0, 0.0) if kind == "steered" else (kind, left, right)
     now = time.monotonic()
     dt = min(0.2, now - _last_steer_t) if _last_steer_t is not None else 0.0
     _last_steer_t = now

@@ -1,6 +1,0 @@
----
-description: Deploy and restart the Arduino app after code changes
-alwaysApply: true
----
-
-After changing the Autonomous Car app, deploy the changed app files to the Arduino UNO Q over SSH, restart `user:car` with `arduino-app-cli`, and verify the dashboard responds. Preserve the board's saved tuning, calibration, and run recordings. Leave the driving mode idle for the user to start. If deployment or restart is blocked, report the blocker.

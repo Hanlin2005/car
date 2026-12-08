@@ -137,17 +137,12 @@ class LaneFollower:
         """The inner loop. wanted and measured are turn rates in rad/s (+ = left). Returns the left
         and right duty cycles in percent.
 
-        A PID on (wanted - measured) gives the duty DIFFERENCE D = right - left (+ = turn left). The
-        wheels sit either side of the base duty: left = base - D/2, right = base + D/2, so the more
-        the car is short of the wanted rate the wider the gap gets. A wheel cannot go below 0 or above
-        DUTY_MAX_PCT; what does not fit is moved onto the other wheel so the difference is kept, and a
-        wheel asked for less than DUTY_MIN_PCT (the motor would not turn) is sent as 0.
-        Without a measurement the last PID output is held."""
+        A PID on (wanted - measured) gives the steering command (+ = turn left), left in self.servo
+        as -1..1. Both wheels get the base duty. Without a measurement the last PID output is held."""
         self.turn_target = wanted
         self.turn_meas = measured
-        # With servo steering the PID's output is the steering angle, so its limit (and the
-        # anti-windup) is full lock rather than the largest duty.
-        top = steering.PID_FULL_LOCK if steering.STEERING_SERVO else config.DUTY_MAX_PCT
+        # The PID's output is the steering angle, so its limit (and the anti-windup) is full lock.
+        top = steering.PID_FULL_LOCK
         # The turn changed direction: what the integral built up for the old direction is wrong now.
         sign = 1 if wanted > config.TURN_SIGN_DEADBAND else -1 if wanted < -config.TURN_SIGN_DEADBAND else 0
         if sign != 0:
@@ -170,27 +165,9 @@ class LaneFollower:
             self._tr_prev = None
         diff = _clamp(self._tr_out, top)
         self.turn_diff = diff
-        if steering.STEERING_SERVO:
-            self.servo = diff / steering.PID_FULL_LOCK
-            duty = max(0.0, min(config.DUTY_MAX_PCT, base))
-            return duty, duty
-        left = base - 0.5 * diff
-        right = base + 0.5 * diff
-        # keep both inside 0..top without losing the difference
-        if left < 0.0:
-            right, left = min(top, right - left), 0.0
-        elif right < 0.0:
-            left, right = min(top, left - right), 0.0
-        if left > top:
-            right, left = max(0.0, right - (left - top)), top
-        elif right > top:
-            left, right = max(0.0, left - (right - top)), top
-        floor = config.DUTY_MIN_PCT
-        if 0.0 < left < floor:
-            left = 0.0
-        if 0.0 < right < floor:
-            right = 0.0
-        return left, right
+        self.servo = diff / steering.PID_FULL_LOCK
+        duty = max(0.0, min(config.DUTY_MAX_PCT, base))
+        return duty, duty
 
     def _match_merge_tape(self, lane, merge_lane):
         """Associate one visible tape with the predicted boundaries of this lane."""

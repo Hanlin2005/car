@@ -284,7 +284,7 @@ _PAGE = r"""<!DOCTYPE html>
       </label>
     </div>
 
-    <div class="opt" data-modes="drive merge_test web heading_align turn_test straight_test duty_test motor1_test motor2_test">
+    <div class="opt" data-modes="drive merge_test web straight_test duty_test motor1_test motor2_test">
       <h3>Encoder correction</h3>
       <label class="check">
         <input id="speed-control" type="checkbox">

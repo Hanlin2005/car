@@ -1,6 +1,0 @@
-name: Autonomous Car
-description: Lane following car. Microcontroller drives the DRV8833; Linux side serves the page.
-ports:
-  - 8080
-bricks: []
-icon: 😀
