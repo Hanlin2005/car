@@ -73,9 +73,3 @@ python3 python/main.py    # page at http://<pi-ip>:8080
 * The page's status shows the link (port, lines received, bad lines).
 * Motor test, light test and the duty-cycle test work as before (`MODE` in
   `config.py` or the page).
-
-## Hardware tests
-
-`python3 pi/hwtest/hwtest.py` tests the servo and motors (wheels off the ground, car app stopped; it
-replaces the Arduino program, so run `pi/flash.sh` afterwards). `python3 pi/record_track.py` saves
-track photos while you push the car by hand.

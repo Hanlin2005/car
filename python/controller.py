@@ -368,6 +368,11 @@ class LaneFollower:
         self.aim = _aim_point(self.pose.x, self.pose.theta, self.target)
         self.kappa = _curvature(self.aim)
         target_omega = -config.VISION_GAIN * config.PURSUIT_GAIN_SCALE * gain_scale * speed * self.kappa
+        # Bend feed-forward: steer into a curve the tape shows ahead before the car is off line.
+        # omega + is left; a tape bending right (direction +1) needs a right turn (2026-12-08).
+        ff = getattr(config, "BEND_FEEDFORWARD", 0.0)
+        if ff and lane is not None and merge_lane is None and getattr(lane, "bend_direction", 0):
+            target_omega += -ff * speed * min(lane.bend_curvature, 1.0 / 25.0) * lane.bend_direction
         # Damping: oppose the heading's rate of change. theta + is nose right;
         # omega + turns left (theta down). A swing to the right (rate > 0)
         # gets a left turn added, which also softens the controller's own turns.

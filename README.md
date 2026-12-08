@@ -74,10 +74,3 @@ In Arduino App Lab, open this folder and press Run. On a computer on the
 same network, open `http://10.194.91.71:8080` (`CAR_IP` in
 `python/config.py`). Manual driving is selected
 at startup and the wheels stay still until a direction is held.
-
-## Training photos
-
-Every time a mode runs, the car saves raw camera pictures to `training_photos/<date-time>-<mode>/`
-(about two a second, skipping ones that look unchanged). They are for training a lane network later;
-lane finding still uses colour segmentation. Copy the folder to your computer before training, then
-delete it on the car to free room (saving stops at 500 MB). Settings: `TRAIN_PHOTO*` in `config.py`.

@@ -29,6 +29,7 @@ class CornerSight:
     direction: int       # +1 right, -1 left
     offset: float = None   # car right of lane center, from the straight tape before the bend
     heading: float = None  # nose right of the lane, same source
+    angle_rad: float = None  # how far the tape turns at the bend (sighted, radians, >= 0)
 
 
 # ----- seeing it -----
@@ -95,21 +96,22 @@ def find(cv2, np, mask, roi_top, width, height, pose):
         if angle < math.radians(config.CORNER_MIN_ANGLE_DEG):
             continue
         onset = float(np.percentile(z[far], 5))
-        found.append((direction, onset, float(slope), float(start)))
+        found.append((direction, onset, float(slope), float(start), float(angle)))
 
     if not found or len({f[0] for f in found}) != 1:
         return None
     direction = found[0][0]
     heading = -math.atan(sum(f[2] for f in found) / len(found))
     centers = []
-    for _d, _onset, slope, start in found:
+    for _d, _onset, slope, start, _angle in found:
         side = 1 if start > 0 else -1      # which side of the car this tape is on
         centers.append((start - side * 0.5 * config.LANE_WIDTH_CM * math.hypot(1.0, slope)) * math.cos(heading))
     offset = -sum(centers) / len(centers)
     # The inside tape has the sharp corner, so its distance is the better one.
     inner = [f for f in found if f[3] * direction > 0]
     onset = min(f[1] for f in (inner or found))
-    return CornerSight(onset, direction, offset, heading)
+    angles = sorted(f[4] for f in found)
+    return CornerSight(onset, direction, offset, heading, angles[len(angles) // 2])
 
 
 # ----- driving it -----
@@ -129,6 +131,9 @@ class CornerTurn:
         self._z = 0.0            # forward position relative to the intersection of lane centers
         self._exit_angle = 0.0   # signed direction of the outgoing lane in the incoming frame
         self._lane_index = None
+        self._wheels = None
+        self._last_rate = 0.0
+        self._sight_angle = None   # bend angle measured when the corner was sighted (radians)
         self.message = ""        # why the last corner ended
         self.failed = False      # gave up: the car must stay stopped
         self._seen = []          # recent sightings while waiting to be sure
@@ -213,12 +218,24 @@ class CornerTurn:
         """cm driven this tick: the encoders, or an assumed speed if they stay frozen."""
         try:
             enc = car_link.wheel_cm(telemetry) if car_link.trusted_wheels() else None
+            wheels = (float(telemetry.get("left_dist", 0.0)), float(telemetry.get("right_dist", 0.0)))
         except (KeyError, TypeError, ValueError):
             enc = None
+            wheels = None
         step = 0.0
         if enc is not None and self._enc is not None and abs(enc - self._enc) < 30:
             step = enc - self._enc
+            # Slip guard (2026-12-08): a stalled or spinning wheel inflated the averaged distance (41 vs
+            # 66 cm over one approach) and the turn started early. If the two wheels disagree by more
+            # than the yaw the gyro saw can explain, believe the smaller step.
+            if wheels is not None and self._wheels is not None:
+                dl, dr = wheels[0] - self._wheels[0], wheels[1] - self._wheels[1]
+                track = getattr(config, "TRACK_CM", 14.0)
+                explained = abs(self._last_rate * dt) * track + 2.0
+                if abs(dl - dr) > explained and max(abs(dl), abs(dr)) < 30:
+                    step = min(dl, dr) if dl >= 0 and dr >= 0 else step
         self._enc = enc
+        self._wheels = wheels
         if not moving or abs(step) > 1e-3:
             self._enc_still = 0.0
         else:
@@ -239,6 +256,7 @@ class CornerTurn:
         rate, base, dt) -> (left, right) is the normal turn-rate loop.
         """
         dt = max(0.0, min(dt, 0.2))
+        self._last_rate = float(rate) if (source == "imu" and rate is not None) else 0.0
         step = self._distance(telemetry, moving, dt)
         gyro = source == "imu" and rate is not None
         sight = None if lane is None else lane.corner
@@ -252,6 +270,7 @@ class CornerTurn:
             if not self._confirm(sight):
                 return None
             self._lane_index = lane_index
+            self._sight_angle = getattr(sight, "angle_rad", None) if sight is not None else None
             # The sighting is already expressed at the current frame time.
             step = dt = 0.0
 
@@ -290,8 +309,15 @@ class CornerTurn:
             self._next(TURN)
             self.turned = 0.0
             self._integral = 0.0
-            self.target = math.radians(config.CORNER_ANGLE_DEG) - self.direction * self.theta
-            self._exit_angle = self.direction * math.radians(config.CORNER_ANGLE_DEG)
+            turn_deg = config.CORNER_ANGLE_DEG
+            if getattr(config, "CORNER_ANGLE_FROM_SIGHT", True) and self._sight_angle:
+                # Rotate by the angle the tape was seen to turn, not a fixed 90: a 45 deg kink
+                # and a 90 deg corner then use the same code (2026-12-08).
+                turn_deg = max(config.CORNER_ANGLE_MIN_DEG,
+                               min(config.CORNER_ANGLE_MAX_DEG, math.degrees(self._sight_angle)))
+            self.turn_deg = turn_deg
+            self.target = math.radians(turn_deg) - self.direction * self.theta
+            self._exit_angle = self.direction * math.radians(turn_deg)
             self._z = -(self.to_turn + config.CORNER_RADIUS_CM)
 
         if self.phase == TURN:
@@ -323,7 +349,11 @@ class CornerTurn:
             plausible = abs(lane.heading - self.theta) < config.CORNER_EXIT_HEADING
             if plausible:
                 self._correct(lane.offset, lane.heading, 0.4 if both else 0.15)
-            if both and lane.lane_confirmed and plausible and abs(lane.offset) < config.CORNER_EXIT_OFFSET_CM:
+            # 2026-12-08: with the low webcam one boundary is often all that is in view right after a
+            # turn; a plausible single-line fix near the lane centre is enough to hand back.
+            one = lane.left_lane_exists or lane.right_lane_exists
+            solid = both and lane.lane_confirmed or (one and getattr(config, "CORNER_EXIT_ONE_LINE", True))
+            if solid and plausible and abs(lane.offset) < config.CORNER_EXIT_OFFSET_CM:
                 self._good += 1
             else:
                 self._good = 0

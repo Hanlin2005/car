@@ -26,7 +26,8 @@ SERVO_RIGHT_US = 1680       # full right lock; the linkage hits its stop at abou
 # Lane following, corners and obstacle passing: the turn-rate PID (controller.py, gyro feedback)
 # drives the servo directly. This is the PID output that means full lock. With TURN_KP = 50 a
 # turn-rate error of 0.6 rad/s alone reaches it. Smaller = steers harder. Not tuned on the floor.
-PID_FULL_LOCK = 30.0
+PID_FULL_LOCK = 20.0        # 2026-12-08: 30 left the car driving straight into a right bend (servo at 8 % of lock with a
+                            # 10 deg heading error); 20 gives 1.5x the wheel angle per unit of turn-rate error
 
 # Everything else that still asks for two wheel values (manual driving and the tests): this much
 # difference between the wheels means full lock, as speed (cm/s) or duty (percent).
@@ -45,8 +46,11 @@ DIFFERENTIAL = True         # hybrid (Pi + Uno R3 over serial): applied in hardw
                             # values go to the Uno. Speed commands get the geometric split (the Uno's own PI holds each
                             # wheel); duty commands get Differential.split with the encoder PI on top.
 TRACK_CM = 13.97            # rear tyre centre to rear tyre centre. OLD chassis value: measure.
-WHEELBASE_CM = 18.0         # front axle to rear axle. PLACEHOLDER: measure.
+WHEELBASE_CM = 16.5         # front axle to rear axle, measured 2026-12-08 (6.5 in)
 MAX_STEER_DEG = 25.0        # front wheel angle at full lock. PLACEHOLDER: measure.
+MAX_STEER_LEFT_DEG = 30.0   # wheel angle at SERVO_LEFT_US (720): 655 us of travel. ESTIMATE: measure.
+MAX_STEER_RIGHT_DEG = 15.0  # wheel angle at SERVO_RIGHT_US (1680): only 305 us of travel. ESTIMATE: measure.
+CORNER_SERVO_KFB = 0.4      # corners: extra servo fraction per rad/s the gyro is short of the wanted rate
 # Rough motor line (old car), used only for the first guess of the split: the encoders correct it.
 LINE_CMPS_PER_PCT = 0.95
 LINE_INTERCEPT_CMPS = -26.8
@@ -128,11 +132,22 @@ def clamp_us(us):
     return int(max(SERVO_MIN_US, min(SERVO_MAX_US, round(us))))
 
 
+SERVO_DEADBAND_US = 85      # linkage play: pulses closer than this to centre do not move the wheels on the floor
+                            # (2026-12-08 sweep: nothing at 100 us either side, slight movement at 125). Commands
+                            # start from here so small corrections reach the wheels.
+SERVO_DEADBAND_MIN = 0.05   # requests below this fraction of lock are treated as straight (no dither at centre)
+
+
 def servo_us_for(turn_left):
     """turn_left: -1 (full right) .. +1 (full left). Returns the servo pulse in microseconds."""
     turn_left = max(-1.0, min(1.0, turn_left))
+    if abs(turn_left) < SERVO_DEADBAND_MIN:
+        return clamp_us(SERVO_CENTER_US)
     end = SERVO_LEFT_US if turn_left >= 0 else SERVO_RIGHT_US
-    return clamp_us(SERVO_CENTER_US + abs(turn_left) * (end - SERVO_CENTER_US))
+    span = abs(end - SERVO_CENTER_US)
+    dead = min(SERVO_DEADBAND_US, 0.5 * span)
+    sign = 1 if end > SERVO_CENTER_US else -1
+    return clamp_us(SERVO_CENTER_US + sign * (dead + abs(turn_left) * (span - dead)))
 
 
 class HardwareServo:

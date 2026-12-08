@@ -20,7 +20,8 @@ WHEEL_BASE_CM = 13.97        # wheel centre to wheel centre, tape-measured: 5.5 
                              # turns ~15% less than before for a given command, and the encoder
                              # heading reads ~17% larger. If turns come out short, re-run the turn
                              # test and set the value it prints.
-CM_PER_TICK = 0.098          # wheel circumference / encoder ticks per revolution.
+TRACK_CM = 13.97             # rear wheel centre to centre (old chassis value; measure on the new one)
+CM_PER_TICK = 0.0935          # wheel circumference / encoder ticks per revolution.
                              # Calibrated 2026-11-19 from two tape-measured straight runs.
                              # Speeds before that date were really 1.9x what the numbers said.
 
@@ -76,10 +77,12 @@ POSE_FROM_ENCODERS = False
 ODOM_WHEELS = "both"   # 2026-12-06: right encoder reads fine forward (duty, straight-line, Motor1 tests); the car never reverses
 # How hard each good camera frame pulls the pose (1 = snap, 0 = encoders only). With
 # POSE_FROM_ENCODERS = False it is the weight of each new camera reading (1 = use it raw).
-ODOM_CAMERA_BLEND = 0.5      # camera-only pose: weight of each new camera frame (0.3-1.0 all stable in simulation). Was 0.6 with encoders, 0.25 before that. The caster yaws the car without the encoders seeing it,
+ODOM_CAMERA_BLEND = 0.8      # camera-only pose: weight of each new camera frame (0.3-1.0 all stable in simulation). Was 0.6 with encoders, 0.25 before that. The caster yaws the car without the encoders seeing it,
                              # so the camera has to carry more of the heading estimate.
 LANE_MAX_HEADING = 0.5       # rad (~30 deg). Larger headings are clamped, not discarded
-SINGLE_LINE_HEADING_BAND_CM = 5.08  # one boundary seen and the car within this of sitting on it
+SINGLE_LINE_HEADING_BAND_CM = 2.0   # one boundary seen and the car within this of sitting on it. 2026-12-08: was 5.08; with the
+                                    # low camera one-tape frames are normal in a bend, and dropping their heading left the car
+                                    # driving straight into the left tape (drive-20261208-030827).
                              # (|offset| ~ half a lane): the line runs under the camera and its
                              # slope is not a usable heading. Keep the offset, hold heading from
                              # odometry. Merge-left used to stall on the yellow line for ~3 s with a
@@ -118,12 +121,6 @@ DRIVE_RAMP_S = 1.5           # reach cruise speed over this long after GO, so th
 DRIVE_RAMP_START = 0.4       # fraction of cruise speed at the first instant of the ramp
 RECORD_DRIVE = True          # save camera frames + a CSV of each lane-following run in runs/
 RECORD_MAX_FRAMES = 3000     # about 100 s at 30 fps, roughly 30 MB
-# --- Training photos (training_photos.py): raw pictures from every run, kept for training a lane network ---
-TRAIN_PHOTOS = True          # lane finding itself still uses colour segmentation
-TRAIN_PHOTO_PERIOD_S = 0.5   # at most one photo this often
-TRAIN_PHOTO_MIN_CHANGE = 6.0 # skip a picture closer than this to the last saved one (mean 0..255 difference)
-TRAIN_PHOTO_QUALITY = 92     # JPEG quality
-TRAIN_PHOTO_MAX_MB = 500     # stop saving at this folder size; nothing is deleted
 # --- Heading align (modes.py: spin until the nose matches the lane) ---
 # heading > 0 means the car points right of the lane; spin left until ~0.
 HEADING_ALIGN_KP = 120       # cm/s of wheel spin per rad of heading error
@@ -153,14 +150,14 @@ SIDE_CLEAR_DISTANCE_CM = 100   # side must be clear this far to change lanes
 # "red" inside the code), Y = the second (RIGHT_LINE_HSV_RANGES, "yellow"). The original course was
 # "RYYR" (red | yellow | yellow | red, three lanes). 2026-12-06: a two-lane course on the tile floor,
 # GREEN | PINK | PINK: pink is the first colour (its hue sits where red was), green the second.
-COURSE_TAPES = "YRRR"        # 2026-12-08 hallway course: NEON | PINK | PINK | PINK = three lanes
+COURSE_TAPES = "YRR"         # 2026-12-08 hallway course: NEON | PINK | PINK = two lanes (user confirmed)
 # How each tape channel is shown: display name, page colour (CSS), overlay colour (BGR).
 # "red" is the first colour channel (LEFT_LINE_HSV_RANGES), "yellow" the second.
 TAPE_DISPLAY = {"red": ("pink", "#ff8fd0", (210, 150, 255)),
                 "yellow": ("neon", "#c6ff3a", (60, 255, 200))}
 LANE_COUNT = len(COURSE_TAPES) - 1   # marked lanes on the course
 LANE_TAPE_COLORS = tuple("red" if c == "R" else "yellow" for c in COURSE_TAPES)   # code names per tape, left to right (controller, lanepath)
-START_LANE = 2               # the car starts here (0 = leftmost). 2026-12-08: the right pink|pink lane.
+START_LANE = 1               # the car starts here (0 = leftmost). 2026-12-08: the pink|pink lane.
 LANE_CHANGE_TIMEOUT_S = 8.0  # stop if a lane change has not finished by then (was 4; too short at these speeds)
 LANE_CHANGE_RAMP_S = 0.6     # the target slides over to the next lane over this long. 1.0 crossed at ~20 deg in
                              # 4 s / 100 cm of track; 0.6 aims for ~25-30 deg, the most the camera reads cleanly.
@@ -195,7 +192,8 @@ IMU_MAX_FAILURES = 50        # consecutive read errors before the sensor is reop
 
 # --- Camera ---
 CAMERA_SOURCE = "usb"        # "usb" = USB webcam (HBV-W202012HD on the Pi), "csi" = UNO Media Carrier camera via libcamera
-CAMERA_INDEX = 0             # /dev/video0, only used when CAMERA_SOURCE = "usb" (ls /dev/video* on the Pi)
+CAMERA_INDEX = "/dev/v4l/by-id/usb-Suyin_HD_Camera_200910120001-video-index0"   # the webcam by its stable id: after a USB hub reset it came back as /dev/video1
+                             # (2026-12-08). An int (0 = /dev/video0) still works here.
 CAMERA_USB_MJPG = True       # ask the webcam for MJPEG: USB 2 bandwidth limits raw YUYV to a few fps at 640x480
 # "none" | "180" | "horizontal" | "vertical". Use "180" if the ribbon cable
 # forces the camera to be mounted upside down. Lanes must look right on the page.
@@ -283,6 +281,19 @@ OFFSET_HEADING_CORRECTION = True  # bring the bottom-row offset back from the fl
                                   # right of centre (replay of drive-20261206-193141: offset +0.6, floor fit
                                   # and tape measure +2.9). The floor fit was always corrected; this makes
                                   # the offset the follower steers on agree with it.
+# --- Training photos (teammate's training_photos.py, 2026-12-08): raw frames saved a few times a second while a
+# mode runs, into training_photos/<time>-<mode>/ next to python/. Values below are defaults I chose when the
+# module arrived on the Pi without its config; adjust as needed.
+TRAIN_PHOTOS = True          # collect photos during runs
+TRAIN_PHOTO_PERIOD_S = 0.5   # at most one photo this often
+TRAIN_PHOTO_MIN_CHANGE = 3.0 # mean pixel change (32x24 thumbnail) below which a frame is a repeat and skipped
+TRAIN_PHOTO_QUALITY = 85     # JPEG quality
+TRAIN_PHOTO_MAX_MB = 500     # stop saving when the folder reaches this
+LANE_USE_NET = True          # True: lane_net.py finds the tape with the trained network (lane_net.onnx, teammate's
+                             # session, 2026-12-08); False: the HSV ranges above. On the car 2026-12-08 04:30: the net's masks are solid
+                             # where the HSV masks fragment, same lines found, 53 ms/frame on the Pi 4 (vision ~13-14 fps).
+LANE_NET_YELLOW_HUES = (40, 95)   # lane_net.py: tape pixels with this hue are the second (neon yellow-green) colour;
+                                  # everything else the network marks as tape is the first (pink). Same hues as RIGHT_LINE_HSV_RANGES.
 LANE_ROI_TOP = 0.48          # ignore the top 48% of the image (above the road)
 LANE_MAX_WIDTH_FRAC = 2.5    # widest first pair accepted (fraction of image width): the webcam sits low,
                              # so one lane is wider than the picture on the bottom row
@@ -316,7 +327,7 @@ LANE_HORIZON_FRAC = 0.43     # horizon row guess (fraction of image height); lea
 LANE_HORIZON_MIN_FRAC = 0.28 # only learn a horizon inside this band of the image height. A wrong
 LANE_HORIZON_MAX_FRAC = 0.52 # pair mid lane-change once taught row 52 of 240 (true ~105) and the
                              # floor fit then rejected the real pair until the next Run (2026-11-22).
-CAMERA_HFOV_DEG = 62         # camera horizontal field of view (TODO: set from the CSI camera's spec; 62 was the C920)
+CAMERA_HFOV_DEG = 31         # HBV-W202012HD USB camera on the Pi: 2026-12-08 distance fit gave focal 586.7 px for 320 px -> 31 deg (the old CSI/C920 setups were ~62)
 SHOW_LANES = True            # draw the detected lines on the camera video
 
 # --- Orange obstacles (obstacle_detector.py) ---
@@ -346,6 +357,7 @@ OBSTACLE_ROI_TOP = 0.30      # ignore the top 30% of the image (tall objects sti
 OBSTACLE_MIN_AREA_FRAC = 0.002   # blobs smaller than 0.2% of the frame are noise
 OBSTACLE_MAX_ASPECT = 2.5    # wider than 2.5x its height = a streak on the floor, not an object
 OBSTACLE_MIN_FILL = 0.30     # blob must fill this much of its bounding box (a diagonal tape line fills ~0.1)
+OBSTACLE_BOTTOM_WIDTH_FRAC = 0.6   # floor-contact row = lowest row still this wide (cuts the reflection tail under a box)
 OBSTACLE_MAX_RANGE_CM = 250   # blobs that map farther than this on the floor are dropped
 SHOW_OBSTACLES = True        # draw obstacle boxes on the camera video
 
@@ -412,6 +424,9 @@ MERGE_SLOWDOWN = 0.0         # how much a sharper merge also slows down: speed d
 # --- 90 degree corners (corner.py) ---
 CORNER_TURN = 1              # see a corner ahead, then drive it from memory on the gyro and encoders
 CORNER_ANGLE_DEG = 90.0      # how far to rotate
+CORNER_ANGLE_FROM_SIGHT = True   # rotate by the bend angle measured when the corner was sighted (2026-12-08)
+CORNER_ANGLE_MIN_DEG = 30.0      # ... clamped to this range; CORNER_ANGLE_DEG is used when no angle was measured
+CORNER_ANGLE_MAX_DEG = 120.0
 # CORNER_RADIUS_CM (the turn point sits this far before the new lane's centreline) is derived below
 # from the wheel geometry: see after CORNER_MAX_REVERSE_PCT.
 CORNER_CAMERA_TO_AXLE_CM = 0.0   # camera to drive axle, along the car. 2026-12-05: the lens sits directly above the axle (was an 8 cm guess)
@@ -487,14 +502,16 @@ CORNER_APPROACH_TIMEOUT_S = 5.0
 CORNER_TURN_TIMEOUT_S = 6.0
 CORNER_GYRO_TIMEOUT_S = 0.3
 CORNER_EXIT_MAX_CM = 45.0    # this far after the turn with no lane
-CORNER_EXIT_FRAMES = 4       # good frames in a row that hand back to the camera
+CORNER_EXIT_FRAMES = 2       # good frames in a row that hand back to the camera
 CORNER_EXIT_HEADING = 0.35   # rad: a camera heading farther than this from memory is ignored
-CORNER_EXIT_OFFSET_CM = 8.0  # ... and the car must be this near the new lane's center to hand back
+CORNER_EXIT_OFFSET_CM = 10.0  # ... and the car must be this near the new lane's center to hand back
+CORNER_EXIT_ONE_LINE = True  # hand back on a plausible single-line fix too (low webcam, 2026-12-08)
 CORNER_COOLDOWN_CM = 30.0    # no new corner until this far past the last one
 CORNER_ASSUMED_SPEED_CMPS = 20.0   # used only if the encoders read nothing (Dec 2 runs: about 20)
 CORNER_ENCODER_TIMEOUT_S = 0.4     # encoders frozen this long while driving -> use the assumed speed
 CAMERA_LIGHT_THRESHOLD = 45  # average camera luminance (0–255) that turns on the lamps
 BASE_DUTY_PCT = 60.0         # duty % both wheels share in lane following (page slider). 0 = observe: wheels off
+BEND_FEEDFORWARD = 0.6       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off)
 BEND_LOOKAHEAD_CM = 65.0     # only use visible tape samples within this distance
 BEND_SLOW_RADIUS_CM = 85.0   # start reducing duty at this radius
 BEND_TIGHT_RADIUS_CM = 30.0  # give the full reduction at or below this radius
@@ -576,11 +593,14 @@ CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as no
 # rms 4.3%, worst 7% at 100 cm (one image row there is ~5 cm). The old pose read 11-40% short.
 # A box one lane to the right at 20 in sat 8 rows higher (175 vs 183): lens distortion or roll at
 # the image edge, so edge readings run ~10% long. Not corrected.
-OBSTACLE_POSE = (272.9, 123.91, 10.4)
+OBSTACLE_POSE = (586.7, 107.8, 5.7)   # 2026-12-08 HBV USB camera on the new chassis, lens 5.7 cm up: fitted to the orange box at
+                                      # 33/50.8/76.2/101.6 cm (rows 209/174/151/141), rms 0.9 %. Implied HFOV ~31 deg.
 # Obstacle horizon = the lane detector's learned horizon row + this. None = use the fixed row above.
 # 2026-12-06: fitted from the box at 80 cm reading 83 with the lane horizon at 122 (fixed row 123.9).
 # The lane horizon moved to 117.4 after a reboot and the fixed row then read 140 cm as 235.
-OBSTACLE_HORIZON_OFFSET = 0.6
+OBSTACLE_HORIZON_OFFSET = None   # None = range from the fitted row in OBSTACLE_POSE. 2026-12-08: the tracked-line detector's learned
+                                 # horizon wandered 99-110 with the car parked (fit noise, not pitch), so following it moved a 98 cm
+                                 # box between 77 and 98. A slow median of the learned horizon would be the way to track real pitch drift.
 # Previous: OBSTACLE_POSE = (308.0, 98.65, 10.16)
 # Previous fit, kept for reference:
 # OBSTACLE_POSE = (321.3, 110.6, 10.16)  # 2026-11-22 evening: height back to the real 4 in. The 5.3
@@ -600,7 +620,7 @@ BIRDSEYE_PX_PER_CM = 2.5
 # diameter, along the car) and 1 in wide. The wheel centres are WHEEL_BASE_CM apart (tape-measured).
 CAR_LENGTH_CM = 17.78          # 7 in
 CAR_WIDTH_CM = 10.16           # 4 in
-CAR_WHEEL_DIAMETER_CM = 6.35   # 2.5 in
+CAR_WHEEL_DIAMETER_CM = 6.06   # implied by the 2026-12-08 tape check (was 6.35, 2.5 in)
 CAR_WHEEL_WIDTH_CM = 2.54      # 1 in
 
 # --- Web remote (MODE = "web") ---

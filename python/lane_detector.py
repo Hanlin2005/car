@@ -44,6 +44,7 @@ class LaneInfo:
     lane_pos: float = None    # car's sideways position in lane widths from
                               # the left red line (0..3), from the floor fit
     bend_curvature: float = 0.0  # peak visible tape curvature, in 1/cm
+    bend_direction: int = 0      # +1 the tape bends to the right ahead, -1 left, 0 straight/unknown
     lane_map: dict = field(default_factory=dict)
     tape_observations: tuple = ()  # (color, signed distance in cm, lane angle) for each robust fit
     corner: object = None     # corner.CornerSight for a corner coming up, or None
@@ -98,9 +99,19 @@ class LaneDetector:
         except ImportError:
             print("OpenCV/numpy missing, so lane detection is off. "
                   "Install python3-opencv on the Uno Q.")
+        # The trained tape finder (lane_net.py). None: use the colour ranges.
+        self._net = None
+        if self._cv2 is not None and config.LANE_USE_NET:
+            try:
+                import lane_net
+                self._net = lane_net.LaneNet()
+                print("Lane tape is found by the network (lane_net.onnx).")
+            except Exception as error:      # missing or unreadable model: still drive on colour
+                print(f"Lane network not loaded ({error}). Using the colour ranges instead.")
         # Lane width in pixels at the bottom row, learned when both lines are
         # visible. Used to place the missing line when only one is seen.
         self._lane_px = None
+        self._bend_direction = 0
         # Horizon row (where the lane lines meet), learned the same way.
         self._horizon = None
         # The pair followed last frame, so a second line of the same color
@@ -162,31 +173,34 @@ class LaneDetector:
         roi_top = int(h * config.LANE_ROI_TOP)
         roi = frame[roi_top:, :]
 
-        # Blur before converting: red's hue wraps from 179 to 0, so blurring
-        # in HSV would average red pixels into a nonsense hue.
-        hsv = cv2.cvtColor(cv2.GaussianBlur(roi, (5, 5), 0), cv2.COLOR_BGR2HSV)
-        if hue_offset:
-            hsv[:, :, 0] = (hsv[:, :, 0].astype(np.int16) + hue_offset) % 180
-        red_mask = self._mask(hsv, config.LEFT_LINE_HSV_RANGES)      # red
-        yellow_mask = self._mask(hsv, config.RIGHT_LINE_HSV_RANGES)  # yellow
-        if config.LANE_RELATIVE_COLOR and (cv2.countNonZero(red_mask) + cv2.countNonZero(yellow_mask)
-                                           < config.LANE_REL_FALLBACK_PX):
-            # The fixed ranges above found (almost) nothing: dim or washed-out
-            # light. Fall back to tape that is only a little more colourful
-            # than the floor around it. A mask that lights a large part of the
-            # image is a colour edge in the scene (a bright sheet against a
-            # dark wall), not tape: ignore it.
-            rel_red, rel_yellow = self._relative_masks(roi)
-            limit = config.LANE_REL_MAX_FRAC * roi.shape[0] * roi.shape[1]
-            if cv2.countNonZero(rel_red) < limit:
-                red_mask = cv2.bitwise_or(red_mask, rel_red)
-            if getattr(config, "LANE_SECOND_FROM_REL", False):
-                # The second colour is only tape where it also differs from the floor around it:
-                # 2026-12-06 the tile floor itself read inside the green range (H 88, S 32) under
-                # the camera's white balance, so a fixed range alone lit the whole floor.
-                yellow_mask = cv2.bitwise_and(yellow_mask, rel_yellow)
-            elif cv2.countNonZero(rel_yellow) < limit:
-                yellow_mask = cv2.bitwise_or(yellow_mask, rel_yellow)
+        if self._net is not None:
+            red_mask, yellow_mask = self._net.masks(roi)    # first and second tape colour
+        else:
+            # Blur before converting: red's hue wraps from 179 to 0, so blurring
+            # in HSV would average red pixels into a nonsense hue.
+            hsv = cv2.cvtColor(cv2.GaussianBlur(roi, (5, 5), 0), cv2.COLOR_BGR2HSV)
+            if hue_offset:
+                hsv[:, :, 0] = (hsv[:, :, 0].astype(np.int16) + hue_offset) % 180
+            red_mask = self._mask(hsv, config.LEFT_LINE_HSV_RANGES)      # red
+            yellow_mask = self._mask(hsv, config.RIGHT_LINE_HSV_RANGES)  # yellow
+            if config.LANE_RELATIVE_COLOR and (cv2.countNonZero(red_mask) + cv2.countNonZero(yellow_mask)
+                                               < config.LANE_REL_FALLBACK_PX):
+                # The fixed ranges above found (almost) nothing: dim or washed-out
+                # light. Fall back to tape that is only a little more colourful
+                # than the floor around it. A mask that lights a large part of the
+                # image is a colour edge in the scene (a bright sheet against a
+                # dark wall), not tape: ignore it.
+                rel_red, rel_yellow = self._relative_masks(roi)
+                limit = config.LANE_REL_MAX_FRAC * roi.shape[0] * roi.shape[1]
+                if cv2.countNonZero(rel_red) < limit:
+                    red_mask = cv2.bitwise_or(red_mask, rel_red)
+                if getattr(config, "LANE_SECOND_FROM_REL", False):
+                    # The second colour is only tape where it also differs from the floor around it:
+                    # 2026-12-06 the tile floor itself read inside the green range (H 88, S 32) under
+                    # the camera's white balance, so a fixed range alone lit the whole floor.
+                    yellow_mask = cv2.bitwise_and(yellow_mask, rel_yellow)
+                elif cv2.countNonZero(rel_yellow) < limit:
+                    yellow_mask = cv2.bitwise_or(yellow_mask, rel_yellow)
 
         red_mask = self._drop_solid(red_mask)
         yellow_mask = self._drop_solid(yellow_mask)
@@ -342,6 +356,7 @@ class LaneDetector:
                         lane_confirmed=confirmed,
                         lane_pos=pos,
                         bend_curvature=self._bend_curvature(left, right, w, h),
+                        bend_direction=self._bend_direction,
                         ahead_cm=ahead_cm,
                         lane_map=lane_map,
                         corner=self._corner(red_mask, yellow_mask, roi_top, w, h,
@@ -471,6 +486,7 @@ class LaneDetector:
         if pose is None:
             return 0.0
         peak = 0.0
+        self._bend_direction = 0
         for line in (left, right):
             if line is None or len(line.points) < 4:
                 continue
@@ -484,7 +500,10 @@ class LaneDetector:
             a, b, _ = self._np.polyfit(zs, xs, 2)
             near_slope, far_slope = b, 2 * a * zs[-1] + b
             min_slope = 0.0 if near_slope * far_slope <= 0 else min(abs(near_slope), abs(far_slope))
-            peak = max(peak, abs(2 * a) / (1 + min_slope**2)**1.5)
+            k = abs(2 * a) / (1 + min_slope**2)**1.5
+            if k > peak:
+                peak = k
+                self._bend_direction = 1 if a > 0 else -1      # x grows to the right: a > 0 bends right
         return peak
 
     def _floor_lines(self, reds, yellows, w, h, roi_top):

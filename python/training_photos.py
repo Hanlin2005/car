@@ -9,7 +9,7 @@ next to python/. Pictures that look the same as the last one saved are
 skipped, so a car standing still does not fill the folder. Nothing is ever
 deleted: at TRAIN_PHOTO_MAX_MB saving stops until photos are copied off.
 
-This only collects pictures. Lane finding still uses colour segmentation.
+This only collects pictures; it does not change how lanes are found.
 """
 
 import os

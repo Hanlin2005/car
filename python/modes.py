@@ -573,7 +573,18 @@ def _run_drive(stop_event, script=None):
                 follower.servo = 1.0 if planner.turn_command > 0 else -1.0
                 left = right = max(left, right)
             elif sharp is None and turn is not None and cornering.rotating:
-                follower.servo = -1.0 if cornering.direction > 0 else 1.0
+                # Steer the corner at the wanted rotation rate, not full lock: the arc radius is then
+                # speed / rate (Ackermann: tan(delta) = omega * wheelbase / v), so a slower corner duty or a
+                # higher CORNER_RATE tightens it. The gyro shortfall adds a little more lock (2026-12-08).
+                v = max(15.0, forward_speed)
+                wanted = max(0.0, getattr(cornering, "_rotation_rate", config.CORNER_RATE))
+                delta = math.atan(wanted * steering.WHEELBASE_CM / v)
+                lock = math.radians(steering.MAX_STEER_RIGHT_DEG if cornering.direction > 0 else steering.MAX_STEER_LEFT_DEG)
+                frac = delta / max(lock, 1e-3)
+                if measured is not None:
+                    frac += steering.CORNER_SERVO_KFB * (wanted - abs(measured))
+                frac = max(0.0, min(1.0, frac))
+                follower.servo = -frac if cornering.direction > 0 else frac
                 left = right = max(left, right)
         if planner.stop_reason:
             left = right = level = 0.0
