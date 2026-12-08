@@ -315,7 +315,7 @@ LANE_HORIZON_FRAC = 0.43     # horizon row guess (fraction of image height); lea
 LANE_HORIZON_MIN_FRAC = 0.28 # only learn a horizon inside this band of the image height. A wrong
 LANE_HORIZON_MAX_FRAC = 0.52 # pair mid lane-change once taught row 52 of 240 (true ~105) and the
                              # floor fit then rejected the real pair until the next Run (2026-11-22).
-CAMERA_HFOV_DEG = 62         # camera horizontal field of view (TODO: set from the CSI camera's spec; 62 was the C920)
+CAMERA_HFOV_DEG = 31         # HBV-W202012HD USB camera on the Pi: 2026-12-08 distance fit gave focal 586.7 px for 320 px -> 31 deg (the old CSI/C920 setups were ~62)
 SHOW_LANES = True            # draw the detected lines on the camera video
 
 # --- Orange obstacles (obstacle_detector.py) ---
@@ -575,11 +575,12 @@ CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as no
 # rms 4.3%, worst 7% at 100 cm (one image row there is ~5 cm). The old pose read 11-40% short.
 # A box one lane to the right at 20 in sat 8 rows higher (175 vs 183): lens distortion or roll at
 # the image edge, so edge readings run ~10% long. Not corrected.
-OBSTACLE_POSE = (272.9, 123.91, 10.4)
+OBSTACLE_POSE = (586.7, 107.8, 5.7)   # 2026-12-08 HBV USB camera on the new chassis, lens 5.7 cm up: fitted to the orange box at
+                                      # 33/50.8/76.2/101.6 cm (rows 209/174/151/141), rms 0.9 %. Implied HFOV ~31 deg.
 # Obstacle horizon = the lane detector's learned horizon row + this. None = use the fixed row above.
 # 2026-12-06: fitted from the box at 80 cm reading 83 with the lane horizon at 122 (fixed row 123.9).
 # The lane horizon moved to 117.4 after a reboot and the fixed row then read 140 cm as 235.
-OBSTACLE_HORIZON_OFFSET = 0.6
+OBSTACLE_HORIZON_OFFSET = None   # 2026-12-08: use the fitted row above; the tracked-line detector does not learn a horizon yet
 # Previous: OBSTACLE_POSE = (308.0, 98.65, 10.16)
 # Previous fit, kept for reference:
 # OBSTACLE_POSE = (321.3, 110.6, 10.16)  # 2026-11-22 evening: height back to the real 4 in. The 5.3
