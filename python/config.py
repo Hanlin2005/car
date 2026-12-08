@@ -147,14 +147,14 @@ SIDE_CLEAR_DISTANCE_CM = 100   # side must be clear this far to change lanes
 # "red" inside the code), Y = the second (RIGHT_LINE_HSV_RANGES, "yellow"). The original course was
 # "RYYR" (red | yellow | yellow | red, three lanes). 2026-12-06: a two-lane course on the tile floor,
 # GREEN | PINK | PINK: pink is the first colour (its hue sits where red was), green the second.
-COURSE_TAPES = "YRRR"        # 2026-12-08 hallway course: NEON | PINK | PINK | PINK = three lanes
+COURSE_TAPES = "YRR"         # 2026-12-08 hallway course: NEON | PINK | PINK = two lanes (user confirmed)
 # How each tape channel is shown: display name, page colour (CSS), overlay colour (BGR).
 # "red" is the first colour channel (LEFT_LINE_HSV_RANGES), "yellow" the second.
 TAPE_DISPLAY = {"red": ("pink", "#ff8fd0", (210, 150, 255)),
                 "yellow": ("neon", "#c6ff3a", (60, 255, 200))}
 LANE_COUNT = len(COURSE_TAPES) - 1   # marked lanes on the course
 LANE_TAPE_COLORS = tuple("red" if c == "R" else "yellow" for c in COURSE_TAPES)   # code names per tape, left to right (controller, lanepath)
-START_LANE = 2               # the car starts here (0 = leftmost). 2026-12-08: the right pink|pink lane.
+START_LANE = 1               # the car starts here (0 = leftmost). 2026-12-08: the pink|pink lane.
 LANE_CHANGE_TIMEOUT_S = 8.0  # stop if a lane change has not finished by then (was 4; too short at these speeds)
 LANE_CHANGE_RAMP_S = 0.6     # the target slides over to the next lane over this long. 1.0 crossed at ~20 deg in
                              # 4 s / 100 cm of track; 0.6 aims for ~25-30 deg, the most the camera reads cleanly.
