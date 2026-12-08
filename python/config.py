@@ -121,7 +121,6 @@ DRIVE_RAMP_START = 0.4       # fraction of cruise speed at the first instant of 
 RECORD_DRIVE = True          # save camera frames + a CSV of each lane-following run in runs/
 RECORD_MAX_FRAMES = 3000     # about 100 s at 30 fps, roughly 30 MB
 # --- Obstacle distances (cm) ---
-STOP_DISTANCE_CM = 30         # something this close ahead -> STOP
 SLOW_DISTANCE_CM = 80         # something this close ahead -> drive slower
 SIDE_CLEAR_DISTANCE_CM = 100   # side must be clear this far to change lanes
 # The course, left to right, one letter per tape: R = the first tape colour (LEFT_LINE_HSV_RANGES,
@@ -148,8 +147,7 @@ LANE_JUMP_FRAMES = 2         # frames in a row the centre must read as the new p
 LANE_CHANGE_DONE_CM = 5.08 # centered: offset smaller than this
 LANE_CHANGE_DONE_CAMERA_CM = 6.35  # and, when the camera has a confirmed lane, it must see the destination lane with an offset under this
 LANE_CHANGE_DONE_HEADING = 0.20  # and heading smaller than this (radians, ~11 deg)
-# Last-resort stop inside the motor loop, closer than STOP_DISTANCE_CM.
-# Keep this equal to STOP_DISTANCE_CM in sketch_r3/sketch_r3.ino. The VL53L1X and the lidar both use it.
+# Close-range obstacle stop. Keep in sync with STOP_DISTANCE_CM in sketch_r3/sketch_r3.ino.
 ESTOP_DISTANCE_CM = 15
 # Which modes the emergency stop applies to, and how long the wheels keep
 # running with no command, are decided in sketch_r3/sketch_r3.ino (wantEstop,
@@ -188,9 +186,9 @@ CAMERA_FPS = 30              # asked of libcamera. The camera made 60 fps, but t
                              # (debayer), which the lane detector then had to share the board with.
 FRAME_WIDTH = 320
 FRAME_HEIGHT = 240
-# Automatic white balance on every frame. Removes the CSI camera's purple
-# cast so the HSV ranges below see the tape's real colors.
-CAMERA_WHITE_BALANCE = True  # the USB webcam has its own AWB; turn this off if the tape colors drift
+# The USB camera handles white balance. Applying gray-world correction again
+# shifts pink tape toward cyan when the scene includes a large orange object.
+CAMERA_WHITE_BALANCE = False
 
 # --- Lane detection (lane_detector.py) ---
 # Three lanes: RED | YELLOW | YELLOW | RED
@@ -332,6 +330,7 @@ SHOW_OBSTACLES = True        # draw obstacle boxes on the camera video
 # remembers the lane it left and merges back once the odometer says the
 # car is past where the obstacle was.
 AUTO_AVOID = True            # change lanes on our own around an obstacle in this lane
+AVOID_FORWARD_CLEARANCE_CM = 30  # forward clearance used to plan a pass around an obstacle
 AVOID_DISTANCE_CM = 100      # start the lane change when the obstacle is this close ahead
                              # (a change takes ~40 cm of track at cruise; STOP is at 30 cm)
 AVOID_LANE_BLOCKED_CM = 120   # a lane with an obstacle closer than this ahead is not a destination
@@ -381,7 +380,7 @@ MERGE_SLOWDOWN = 0.0         # how much a sharper merge also slows down: speed d
 # trim the angle a little: see GYRO_TRIM at the end of this file. The turn-rate caps (MAX_OMEGA and
 # friends) still limit what the lane follower asks for.
 # --- 90 degree corners (corner.py) ---
-CORNER_TURN = 1              # see a corner ahead, then drive it from memory on the gyro and encoders
+CORNER_TURN = 0              # follow the visible lane instead of using the scripted corner turn
 CORNER_ANGLE_DEG = 90.0      # how far to rotate
 CORNER_ANGLE_FROM_SIGHT = True   # rotate by the bend angle measured when the corner was sighted (2026-12-08)
 CORNER_ANGLE_MIN_DEG = 30.0      # ... clamped to this range; CORNER_ANGLE_DEG is used when no angle was measured
@@ -456,7 +455,7 @@ CORNER_ASSUMED_SPEED_CMPS = 20.0   # used only if the encoders read nothing (Dec
 CORNER_ENCODER_TIMEOUT_S = 0.4     # encoders frozen this long while driving -> use the assumed speed
 CAMERA_LIGHT_THRESHOLD = 45  # average camera luminance (0–255) that turns on the lamps
 BASE_DUTY_PCT = 60.0         # duty % both wheels share in lane following (page slider). 0 = observe: wheels off
-BEND_FEEDFORWARD = 0.6       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off)
+BEND_FEEDFORWARD = 0.0       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off)
 BEND_LOOKAHEAD_CM = 65.0     # only use visible tape samples within this distance
 BEND_SLOW_RADIUS_CM = 85.0   # start reducing duty at this radius
 BEND_TIGHT_RADIUS_CM = 30.0  # give the full reduction at or below this radius

@@ -128,7 +128,7 @@ class PassObstacle:
             car_x = lane.lane_pos * config.LANE_WIDTH_TRUE_CM
             sin_h = math.sin(heading)
             rear_x = car_x - config.CAR_LENGTH_CM * sin_h
-            ahead_x = car_x + config.STOP_DISTANCE_CM * sin_h
+            ahead_x = car_x + config.AVOID_FORWARD_CLEARANCE_CM * sin_h
             margin = _half_car_width() * abs(math.cos(heading)) + config.AVOID_CLEARANCE_CM
             separated = (max(rear_x, car_x, ahead_x) + margin < self.center - self.half_width
                          or min(rear_x, car_x, ahead_x) - margin > self.center + self.half_width)
@@ -136,7 +136,7 @@ class PassObstacle:
         clear = self.side_clear_frames >= config.LANE_JUMP_FRAMES
         if clear and self.remaining <= -max(config.CAR_LENGTH_CM, config.AVOID_RETURN_MARGIN_CM):
             self.passed = True
-        if self.passed or (clear and self.remaining <= config.STOP_DISTANCE_CM
+        if self.passed or (clear and self.remaining <= config.ESTOP_DISTANCE_CM
                                      + _half_car_width() * abs(math.sin(heading))):
             return INF
         return max(0.0, self.remaining - _half_car_width() * abs(math.sin(heading)))
@@ -178,11 +178,11 @@ class PassObstacle:
         return not self.clear_of_pose(axle_x, axle_z, mapped.heading, config.AVOID_TOUCH_CM)
 
     def _corridor_clear(self, car_x, heading, car_z=0.0):
-        """Separating axes of the car swept one stop distance along its current heading,
+        """Separating axes of the car swept through the passing clearance along its current heading,
         and the remembered obstacle in the lane frame. Include the entire rear and wheels."""
         s, c = math.sin(heading), math.cos(heading)
         rear = config.CAR_LENGTH_CM
-        front = config.STOP_DISTANCE_CM
+        front = config.AVOID_FORWARD_CLEARANCE_CM
         mid = (front - rear) / 2
         half_length = (front + rear) / 2
         return self._rectangle_clear(car_x + mid*s, car_z + mid*c, s, c,
@@ -299,7 +299,7 @@ class Planner:
             pass_front = self.pass_obstacle.update(lane, objects, wheel_cm, mapped, (yaw_rate, turn_command))
             if self.tight:
                 # The path past this box was checked to clear it, and the car is still crossing
-                # when it comes inside STOP_DISTANCE. Only a car really about to touch it stops.
+                # when it comes within the close-range stop distance. Only a car really about to touch it stops.
                 touching = mapped is not None and self.pass_obstacle.touching(mapped)
                 pass_front = 0.0 if touching else INF
                 # The remembered box is ignored while the path clears it; others are in
@@ -320,25 +320,14 @@ class Planner:
         if self.state == IDLE:
             return self.state, 0.0, 0.0
 
-        # A box first seen inside the stop distance: turn around it rather than sit in front of it.
-        if (self.state in (FOLLOW_LANE, SLOW, STOP) and not self.cornering and not self.avoiding
-                and self.front <= config.STOP_DISTANCE_CM and obstacles.front > config.STOP_DISTANCE_CM
-                and mapped is not None and not telemetry.get("estop")):
-            self._consider_avoid(objects, wheel_cm)
-            self._consider_request(now, objects)
-            if self.state == CHANGE_LANE:
-                return self._changing(lane, obstacles, now, yaw_rate)
-            if self._hold:
-                return self.state, 0.0, 0.0
-
         if (self.pass_obstacle is not None and not self.pass_obstacle.passed
-                and self.front <= config.STOP_DISTANCE_CM):
+                and self.front <= config.ESTOP_DISTANCE_CM):
             self._fail("insufficient obstacle clearance")
             return self.state, 0.0, 0.0
 
         # Safety first. A missing lane is handled by LaneFollower: it drives
         # straight through short gaps and stops after LANE_LOST_TIMEOUT_S.
-        if telemetry.get("estop") or self.front <= (0.0 if self.turn else config.STOP_DISTANCE_CM):
+        if telemetry.get("estop") or self.front <= (0.0 if self.turn else config.ESTOP_DISTANCE_CM):
             if self.state == CHANGE_LANE and self.avoiding:
                 self._fail("obstacle stop during avoidance")
                 return self.state, 0.0, 0.0
@@ -401,7 +390,7 @@ class Planner:
             return
         hit = self.ahead.get(self.lane_index)
         requested = config.LANE_CHANGE_LENGTH_CM / max(config.MERGE_SHARPNESS, 0.1)
-        horizon = max(config.AVOID_DISTANCE_CM, requested + config.STOP_DISTANCE_CM)
+        horizon = max(config.AVOID_DISTANCE_CM, requested + config.AVOID_FORWARD_CLEARANCE_CM)
         if hit is None or hit[0] >= horizon:
             return
         forward, lane_pos = hit

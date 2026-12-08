@@ -324,13 +324,6 @@ def _run_web(stop_event):
     stop_event.wait()
 
 
-def _bend_duty_fraction(curvature):
-    start = 1.0 / config.BEND_SLOW_RADIUS_CM
-    tight = 1.0 / config.BEND_TIGHT_RADIUS_CM
-    severity = max(0.0, min(1.0, (curvature - start) / (tight - start)))
-    return 1.0 - severity * (1.0 - config.BEND_MIN_FRACTION)
-
-
 def _run_drive(stop_event, script=None):
     """Lane following. script (see mergetest.py) may press Left/Right itself
     through request(now, planner, lane), watch every tick through
@@ -373,9 +366,6 @@ def _run_drive(stop_event, script=None):
     odom_cm = 0.0
     previous_wheel_cm = None
     odom_t = time.monotonic()
-    bend_fraction = 1.0
-    applied_bend_fraction = 1.0
-    bend_frames = 0                 # consecutive frames showing a bend/corner ahead (STOP_AT_BEND)
     advance_path = False
     rec = _Recorder() if config.RECORD_DRIVE else None
     merge_prev_phase, merge_t0, merge_dir = None, None, None   # for the page stage banner
@@ -426,7 +416,7 @@ def _run_drive(stop_event, script=None):
                 if abs(ds) <= config.CAR_LENGTH_CM:
                     odom_cm += ds * math.cos(mapped.heading)
             elif advance_path:
-                odom_cm += config.NOMINAL_SPEED_CMPS * applied_bend_fraction * elapsed
+                odom_cm += config.NOMINAL_SPEED_CMPS * elapsed
             drive_tel = {"left_dist": odom_cm, "right_dist": odom_cm,
                          "estop": car_link.telemetry.get("estop")}
         previous_wheel_cm = wheel_cm if wheel_fresh else None
@@ -481,32 +471,7 @@ def _run_drive(stop_event, script=None):
             ramp = min(1.0, (now - go_at) / config.DRIVE_RAMP_S)
             level *= config.DRIVE_RAMP_START + (1.0 - config.DRIVE_RAMP_START) * max(0.0, ramp)
         base_duty = config.BASE_DUTY_PCT * level
-        if lane is not None:
-            wanted_fraction = _bend_duty_fraction(lane.bend_curvature)
-            bend_fraction = min(wanted_fraction, bend_fraction + config.BEND_RELEASE_PER_S * elapsed)
-        # Stop short of a bend or corner instead of driving it (short test straights).
-        if config.STOP_AT_BEND and lane is not None and planner.state in (FOLLOW_LANE, SLOW, CHANGE_LANE) \
-                and not planner.avoiding and not cornering.active:
-            short = lane.ahead_cm is not None and lane.ahead_cm < config.STOP_AT_BEND_AHEAD_CM
-            tight = lane.bend_curvature >= 1.0 / max(config.STOP_AT_BEND_RADIUS_CM, 1.0)
-            corner_near = lane.corner is not None and lane.corner.distance_cm < config.STOP_AT_BEND_AHEAD_CM
-            bend_frames = bend_frames + 1 if (short or tight or corner_near) else 0
-            if bend_frames >= config.STOP_AT_BEND_FRAMES:
-                car_link.set_wheel_speeds(0.0, 0.0)
-                why = (f"corner {lane.corner.distance_cm:.0f} cm ahead" if corner_near
-                       else f"tape ends {lane.ahead_cm:.0f} cm ahead" if short
-                       else f"bend of radius {1.0 / max(lane.bend_curvature, 1e-6):.0f} cm ahead")
-                detail = f"stopped: {why}"
-                print(f"Lane following: stopped, {why} (STOP_AT_BEND)")
-                break
-        elif lane is not None:
-            bend_frames = 0
-        # Slow without dropping below the configured motor breakaway threshold.
-        bend_duty = max(min(base_duty, move_duty), base_duty * bend_fraction)
-        applied_bend_fraction = bend_duty / base_duty if base_duty > 0 else 1.0
-        base_duty = bend_duty
-        # The nominal speed only turns path curvature into a wanted turn rate.
-        nominal = config.NOMINAL_SPEED_CMPS * applied_bend_fraction if level > 0 else 0.0
+        nominal = config.NOMINAL_SPEED_CMPS if level > 0 else 0.0
         # Which turn rate is the car making? Gyro first, camera as backup; the gyro's rest offset
         # is learned while the wheels are stopped (before GO, or observing).
         still = planner.state == IDLE or observe or base_duty <= 0.0
@@ -523,16 +488,13 @@ def _run_drive(stop_event, script=None):
         was_cornering = cornering.active
         turn = cornering.update(
             lane, car_link.telemetry, measured, turn_rate.source, elapsed,
-            # The corner has its own duty; the bend slowdown would take it below what turns.
             base_duty=0.0 if observe else config.BASE_DUTY_PCT * level,
             moving=advance_path and not observe,
-            allowed=planner.state in (FOLLOW_LANE, SLOW) and not follower.lane_lost
-                    and not config.STOP_AT_BEND,
+            allowed=planner.state in (FOLLOW_LANE, SLOW) and not follower.lane_lost,
             steer=follower.steer, lane_index=planner.lane_index)
         planner.cornering = cornering.active
         if was_cornering and not cornering.active and turn is None:
             follower.reset()                # back to the camera, with a fresh lock on the new lane
-            bend_fraction = 1.0
         left, right = turn if turn is not None else follower.update(
             lane, nominal, target, telemetry=drive_tel, now=now, relock=planner.relock,
             gain_scale=gain_scale, merge_blend=merge_blend,
@@ -649,8 +611,6 @@ def _run_drive(stop_event, script=None):
             changing += " [observe: wheels off]"
         if launcher.holding:
             changing += f" [starting: duty {launcher.duty:.0f}%]"
-        if applied_bend_fraction < 0.99:
-            changing += f" [bend duty {base_duty:.0f}%]"
         got = "none" if turn_rate.rate is None else f"{turn_rate.rate:+.2f} ({turn_rate.source})"
         rates = f"turn want {follower.turn_target:+.2f} got {got} rad/s"
         if planner.avoiding:
