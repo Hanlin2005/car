@@ -131,6 +131,8 @@ class CornerTurn:
         self._z = 0.0            # forward position relative to the intersection of lane centers
         self._exit_angle = 0.0   # signed direction of the outgoing lane in the incoming frame
         self._lane_index = None
+        self._wheels = None
+        self._last_rate = 0.0
         self._sight_angle = None   # bend angle measured when the corner was sighted (radians)
         self.message = ""        # why the last corner ended
         self.failed = False      # gave up: the car must stay stopped
@@ -216,12 +218,24 @@ class CornerTurn:
         """cm driven this tick: the encoders, or an assumed speed if they stay frozen."""
         try:
             enc = car_link.wheel_cm(telemetry) if car_link.trusted_wheels() else None
+            wheels = (float(telemetry.get("left_dist", 0.0)), float(telemetry.get("right_dist", 0.0)))
         except (KeyError, TypeError, ValueError):
             enc = None
+            wheels = None
         step = 0.0
         if enc is not None and self._enc is not None and abs(enc - self._enc) < 30:
             step = enc - self._enc
+            # Slip guard (2026-12-08): a stalled or spinning wheel inflated the averaged distance (41 vs
+            # 66 cm over one approach) and the turn started early. If the two wheels disagree by more
+            # than the yaw the gyro saw can explain, believe the smaller step.
+            if wheels is not None and self._wheels is not None:
+                dl, dr = wheels[0] - self._wheels[0], wheels[1] - self._wheels[1]
+                track = getattr(config, "TRACK_CM", 14.0)
+                explained = abs(self._last_rate * dt) * track + 2.0
+                if abs(dl - dr) > explained and max(abs(dl), abs(dr)) < 30:
+                    step = min(dl, dr) if dl >= 0 and dr >= 0 else step
         self._enc = enc
+        self._wheels = wheels
         if not moving or abs(step) > 1e-3:
             self._enc_still = 0.0
         else:
@@ -242,6 +256,7 @@ class CornerTurn:
         rate, base, dt) -> (left, right) is the normal turn-rate loop.
         """
         dt = max(0.0, min(dt, 0.2))
+        self._last_rate = float(rate) if (source == "imu" and rate is not None) else 0.0
         step = self._distance(telemetry, moving, dt)
         gyro = source == "imu" and rate is not None
         sight = None if lane is None else lane.corner
