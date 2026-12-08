@@ -52,7 +52,7 @@ const unsigned long WEB_TIMEOUT_MS = 750;
 const unsigned long CONTROL_PERIOD_MS = 20;
 const unsigned long TELEMETRY_PERIOD_MS = 50;
 const unsigned long TIMING_PERIOD_MS = 200;
-const float CM_PER_TICK = 0.098;
+const float CM_PER_TICK = 0.0935;   // 2026-12-08: tape 96.5 cm when the encoders said 101.1 (0.098 x 0.954)
 const float KP_STRAIGHT_HOLD = 4.0;
 
 // Modes (must match MODE_CODES in python/hardware.py)

@@ -20,7 +20,7 @@ WHEEL_BASE_CM = 13.97        # wheel centre to wheel centre, tape-measured: 5.5 
                              # turns ~15% less than before for a given command, and the encoder
                              # heading reads ~17% larger. If turns come out short, re-run the turn
                              # test and set the value it prints.
-CM_PER_TICK = 0.098          # wheel circumference / encoder ticks per revolution.
+CM_PER_TICK = 0.0935          # wheel circumference / encoder ticks per revolution.
                              # Calibrated 2026-11-19 from two tape-measured straight runs.
                              # Speeds before that date were really 1.9x what the numbers said.
 
@@ -619,7 +619,7 @@ BIRDSEYE_PX_PER_CM = 2.5
 # diameter, along the car) and 1 in wide. The wheel centres are WHEEL_BASE_CM apart (tape-measured).
 CAR_LENGTH_CM = 17.78          # 7 in
 CAR_WIDTH_CM = 10.16           # 4 in
-CAR_WHEEL_DIAMETER_CM = 6.35   # 2.5 in
+CAR_WHEEL_DIAMETER_CM = 6.06   # implied by the 2026-12-08 tape check (was 6.35, 2.5 in)
 CAR_WHEEL_WIDTH_CM = 2.54      # 1 in
 
 # --- Web remote (MODE = "web") ---
