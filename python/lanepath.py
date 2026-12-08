@@ -316,10 +316,12 @@ def draw_lane_lines(img, detector, view, w, h, lane=None):
     if pose is None:
         return img
     kind = d.get("lane", 1)
-    red, yellow = (0, 0, 255), (0, 255, 255)
+    disp = getattr(config, "TAPE_DISPLAY", {"red": ("red", "", (0, 0, 255)), "yellow": ("yellow", "", (0, 255, 255))})
+    red, yellow = disp["red"][2], disp["yellow"][2]
     fits = {}
-    for name, line, color in (("left", d.get("left"), red if kind == 0 else yellow),
-                              ("right", d.get("right"), red if kind == 2 else yellow)):
+    paint = {"red": red, "yellow": yellow}
+    for name, line, color in (("left", d.get("left"), paint[config.LANE_TAPE_COLORS[kind]]),
+                              ("right", d.get("right"), paint[config.LANE_TAPE_COLORS[kind + 1]])):
         if line is None:
             continue
         pts = []
@@ -547,6 +549,17 @@ def draw_hud(frame, plan, lane, detector):
                 cv2.putText(frame, label, (tx, y - 4), font, 0.38, col, 1, cv2.LINE_AA)
         rows.append(f"line L {left_cm:.1f}  R {right_cm:.1f} cm")
         rows.append(f"camera off {lane.offset / k:+.1f} cm  head {math.degrees(lane.heading):+.1f} deg")
+        # What the tape ahead does: bend radius from the sampled curvature, a sighted corner,
+        # how far the sampled tape reaches. The fit itself only uses the straight part.
+        parts = []
+        if lane.bend_curvature > 1.0 / 300.0:
+            parts.append(f"bend R {1.0 / lane.bend_curvature:.0f} cm")
+        if lane.corner is not None:
+            parts.append(f"corner {'R' if lane.corner.direction > 0 else 'L'} {lane.corner.distance_cm:.0f} cm")
+        if lane.ahead_cm is not None:
+            parts.append(f"tape to {lane.ahead_cm:.0f} cm")
+        if parts:
+            rows.append("  ".join(parts))
     else:
         rows.append("no lane")
 

@@ -1,4 +1,8 @@
-"""Grabs frames from the camera on the UNO Media Carrier's MIPI-CSI connector.
+"""Grabs frames from the camera.
+
+CAMERA_SOURCE = "usb" (Raspberry Pi + HBV-W202012HD): a plain V4L2 webcam on
+/dev/video<CAMERA_INDEX>, asked for MJPEG so USB 2 keeps up.
+CAMERA_SOURCE = "csi" (Uno Q Media Carrier): the notes below.
 
 A CSI camera does not show up as a plain /dev/video webcam; libcamera turns
 the raw sensor data into images. OpenCV reads it through a GStreamer
@@ -34,6 +38,7 @@ class Camera:
         self._new_frame = threading.Condition(self._lock)
         self._frame = None
         self._wb_gains = None
+        self._resize = False
         try:
             import cv2
         except ImportError:
@@ -56,14 +61,23 @@ class Camera:
     def _open_usb(self):
         cv2 = self._cv2
         cap = cv2.VideoCapture(config.CAMERA_INDEX, cv2.CAP_V4L2)
+        if getattr(config, "CAMERA_USB_MJPG", False):
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
+        cap.set(cv2.CAP_PROP_FPS, config.CAMERA_FPS)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if not cap.isOpened():
             print(f"No camera on /dev/video{config.CAMERA_INDEX}. "
-                  "Plug a USB webcam into the Uno Q.")
+                  "Plug the USB webcam in and check `ls /dev/video*`.")
             cap.release()
             return
+        got_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        got_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        if (got_w, got_h) != (config.FRAME_WIDTH, config.FRAME_HEIGHT):
+            print(f"USB camera gives {got_w}x{got_h}; frames are resized to "
+                  f"{config.FRAME_WIDTH}x{config.FRAME_HEIGHT}.")
+            self._resize = True
         self._cap = cap
         self.ok = True
 
@@ -151,6 +165,9 @@ class Camera:
         return self._cv2.transform(frame, np.diag(self._wb_gains).astype(np.float32))
 
     def _prepare(self, frame):
+        if self._resize:
+            frame = self._cv2.resize(frame, (config.FRAME_WIDTH, config.FRAME_HEIGHT),
+                                     interpolation=self._cv2.INTER_AREA)
         return self._white_balance(self._orient(frame))
 
     def read(self):
