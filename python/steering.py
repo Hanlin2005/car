@@ -132,10 +132,10 @@ def clamp_us(us):
     return int(max(SERVO_MIN_US, min(SERVO_MAX_US, round(us))))
 
 
-SERVO_DEADBAND_US = 110     # linkage play: pulses closer than this to centre do not move the wheels on the floor
+SERVO_DEADBAND_US = 85      # linkage play: pulses closer than this to centre do not move the wheels on the floor
                             # (2026-12-08 sweep: nothing at 100 us either side, slight movement at 125). Commands
                             # start from here so small corrections reach the wheels.
-SERVO_DEADBAND_MIN = 0.02   # requests below this fraction of lock are treated as straight (no dither at centre)
+SERVO_DEADBAND_MIN = 0.05   # requests below this fraction of lock are treated as straight (no dither at centre)
 
 
 def servo_us_for(turn_left):

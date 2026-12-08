@@ -334,7 +334,11 @@ class CornerTurn:
             plausible = abs(lane.heading - self.theta) < config.CORNER_EXIT_HEADING
             if plausible:
                 self._correct(lane.offset, lane.heading, 0.4 if both else 0.15)
-            if both and lane.lane_confirmed and plausible and abs(lane.offset) < config.CORNER_EXIT_OFFSET_CM:
+            # 2026-12-08: with the low webcam one boundary is often all that is in view right after a
+            # turn; a plausible single-line fix near the lane centre is enough to hand back.
+            one = lane.left_lane_exists or lane.right_lane_exists
+            solid = both and lane.lane_confirmed or (one and getattr(config, "CORNER_EXIT_ONE_LINE", True))
+            if solid and plausible and abs(lane.offset) < config.CORNER_EXIT_OFFSET_CM:
                 self._good += 1
             else:
                 self._good = 0
