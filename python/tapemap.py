@@ -11,9 +11,11 @@ slip, so old tape is dropped once it is far behind.
 
 import math
 
+import birdseye
 import car_link
 import config
 import corner
+import steering
 from motionmap import world_point
 
 CELL = 2.0            # cm
@@ -63,12 +65,16 @@ class TapeMap:
         if math.dist(self.trail[-1], (self.x, self.z)) >= 3:
             self.trail = (self.trail + [(self.x, self.z)])[-60:]
 
-    def see(self, np, masks, roi_top, width, height):
-        """Add one frame's tape. masks: the lane region's two colour masks."""
+    def see(self, np, masks, roi_top, width, height, scale=None):
+        """Add one frame's tape. masks: the lane region's two colour masks. scale: the detector's learned
+        (horizon row, lane width in px), which puts the tapes LANE_WIDTH_CM apart; None uses OBSTACLE_POSE."""
         focal, horizon, cam_h = config.OBSTACLE_POSE
         focal *= width / config.FRAME_WIDTH
         horizon *= height / config.FRAME_HEIGHT
         pose = (focal, math.atan2(height / 2 - horizon, focal), cam_h)
+        if scale is not None and None not in scale:
+            pose = birdseye.camera_pose(width, height, *scale) or pose
+            focal = pose[0]
         cx, cz, h = self.camera()
         s, c = math.sin(h), math.cos(h)
 
@@ -137,9 +143,14 @@ class TapeMap:
 
         for a, b in zip(self.trail, self.trail[1:]):
             cv2.line(img, px(*local(*a)), px(*local(*b)), (150, 110, 60), 2, cv2.LINE_AA)
-        half = config.TRACK_CM / 2 + 1.3
-        back = -config.CAMERA_TO_REAR_AXLE_CM - 3
-        cv2.rectangle(img, px(-half, 2), px(half, back), (235, 150, 60), 2, cv2.LINE_AA)
+        rear = -config.CAMERA_TO_REAR_AXLE_CM
+        half = config.CAR_CHASSIS_WIDTH_CM / 2
+        cv2.rectangle(img, px(-half, rear + steering.WHEELBASE_CM + 1), px(half, rear - 1), (235, 150, 60), 2, cv2.LINE_AA)
+        radius, width = config.CAR_WHEEL_DIAMETER_CM / 2, config.CAR_WHEEL_WIDTH_CM / 2
+        for axle, track in ((rear + steering.WHEELBASE_CM, config.CAR_FRONT_TRACK_CM), (rear, config.CAR_REAR_TRACK_CM)):
+            for side in (-1, 1):
+                cv2.rectangle(img, px(side * track / 2 - width, axle + radius),
+                              px(side * track / 2 + width, axle - radius), (235, 150, 60), -1)
         cv2.circle(img, px(0, 0), 4, (255, 255, 0), -1, cv2.LINE_AA)
 
         text = f"Tape map  driven {self.driven:.0f} cm"

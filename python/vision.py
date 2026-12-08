@@ -319,7 +319,7 @@ def _loop():
                 debug = detector.debug
                 if debug is not None:
                     tapes.see(np, (debug["left_mask"], debug["right_mask"]), debug["roi_top"],
-                              frame.shape[1], frame.shape[0])
+                              frame.shape[1], frame.shape[0], (detector.horizon_row, detector.lane_width_px))
                 if map_watched and now - last_map >= 0.2:
                     last_map = now
                     m_ok, m_buf = cv2.imencode(".jpg", tapes.render(cv2, np), [int(cv2.IMWRITE_JPEG_QUALITY), 70])

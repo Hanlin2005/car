@@ -557,14 +557,17 @@ OBSTACLE_HORIZON_OFFSET = None   # None = range from the fitted row in OBSTACLE_
 BIRDSEYE_RANGE_CM = 120       # how far ahead of the camera it shows
 BIRDSEYE_HALF_WIDTH_CM = 45 # how far to each side
 BIRDSEYE_PX_PER_CM = 2.5
-# The car as drawn on the 2D view, seen from above, front at the top (z = 0 is the camera). Only a drawing.
-# Body 7 in long x 4 in wide with two big wheels on its sides at the front, each 2.5 in across (the
-# diameter, along the car) and 1 in wide. The wheel centres are WHEEL_BASE_CM apart (tape-measured).
+# The car as drawn on the top-down view and tape map, seen from above (z = 0 is the camera). Sizes from the
+# 3D model (full_car.py, 2026-12-08); its wheels are placeholders, so tape-measure the width across the tyres.
 CAMERA_TO_REAR_AXLE_CM = 16.5   # corner turn point and tape map: camera ahead of the rear axle. Estimate (= wheelbase): measure.
-CAR_LENGTH_CM = 17.78          # 7 in
-CAR_WIDTH_CM = 10.16           # 4 in
+CAR_LENGTH_CM = 17.78          # obstacle passing and the maps (unchanged)
+CAR_WIDTH_CM = 10.16           # obstacle passing and the maps (unchanged)
 CAR_WHEEL_DIAMETER_CM = 6.06   # implied by the 2026-12-08 tape check (was 6.35, 2.5 in)
 CAR_WHEEL_WIDTH_CM = 2.54      # 1 in
+CAR_BOX_WIDTH_CM = 14.1        # the rest are only for the drawing: the electronics box,
+CAR_CHASSIS_WIDTH_CM = 8.9     # the plates between the wheels,
+CAR_FRONT_TRACK_CM = 13.7      # front tyre centre to centre,
+CAR_REAR_TRACK_CM = 12.7       # rear tyre centre to centre (the differential uses TRACK_CM)
 
 # --- Web remote (MODE = "web") ---
 # Open http://10.194.91.71:8080 on a computer on the same network.

@@ -582,6 +582,16 @@ def _run_drive(stop_event, script=None):
                                       "target": follower.target, "trim": follower.trim,
                                       "omega": follower.omega, "kappa": follower.kappa,
                                       "left": left, "right": right}})
+        elif config.PLAN_SHOW and turn is not None and cornering.phase is not None:
+            pose = follower.pose
+            lanepath.publish({"t": time.monotonic(), "look": None, "edges": [], "observe": observe,
+                              "pts": lanepath.corner_path(cornering.phase, cornering.to_turn, cornering.direction,
+                                                          cornering.turned, cornering.target,
+                                                          cornering._radius(cornering.direction)),
+                              "state": "CORNER", "phase": cornering.phase, "length_cm": 0.0,
+                              "hud": {"pose_x": pose.x, "pose_theta": pose.theta, "target": follower.target,
+                                      "trim": follower.trim, "omega": follower.turn_target,
+                                      "kappa": follower.kappa_cmd, "left": left, "right": right}})
         elif follower.lane_lost or turn is not None:
             lanepath.publish(None)
         if rec is not None and planner.state != IDLE:

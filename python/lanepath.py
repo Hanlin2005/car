@@ -437,6 +437,24 @@ def draw_lane_lines(img, detector, view, w, h, lane=None):
     return img
 
 
+def corner_path(phase, to_turn, direction, turned, target, radius, step=0.12):
+    """What a corner will drive, as (cm right, cm ahead of the camera) points: on to the turn point,
+    round an arc of that radius for the angle still to turn, then straight. direction +1 = right."""
+    z = -config.CAMERA_TO_REAR_AXLE_CM
+    if phase == "approach":
+        remaining, straight = target or math.radians(config.CORNER_ANGLE_DEG), max(0.0, to_turn)
+    else:
+        remaining, straight = (max(0.0, target - turned) if phase == "turn" else 0.0), 0.0
+    points = [(0.0, z), (0.0, z + straight)]
+    count = max(1, int(math.ceil(remaining / step)))
+    for i in range(1, count + 1):
+        angle = remaining * i / count
+        points.append((direction * radius * (1.0 - math.cos(angle)), z + straight + radius * math.sin(angle)))
+    x, ahead = points[-1]
+    points.append((x + direction * 30.0 * math.sin(remaining), ahead + 30.0 * math.cos(remaining)))
+    return points
+
+
 def draw_birdseye(img, plan, view):
     """Draw the plan on the top-down view (in place). view is the BirdsEye."""
     if plan is None or img is None:

@@ -17,7 +17,6 @@ import config
 import hardware
 import lanepath
 import modes
-from motionmap import inertial
 import rowcal
 import vision
 from tuning import TUNE_GROUPS, TUNE_SPEC, save as save_tuning
@@ -51,6 +50,11 @@ _PAGE = r"""<!DOCTYPE html>
                   object-fit: contain; border: 1px solid #35414b;
                   border-radius: 10px; background: #10171e; }
   #scene-status:empty { display: none; }
+  .tracking { position: relative; }
+  .tracking img { display: block; box-sizing: border-box; width: 100%; height: min(33vh, 320px);
+                  object-fit: contain; border: 1px solid #35414b; border-radius: 10px; background: #1c1c1c; }
+  .tracking button { position: absolute; right: 6px; bottom: 6px; width: auto; height: auto; min-height: 0;
+                     margin: 0; padding: 3px 8px; font-size: 12px; line-height: 1.4; }
   .runcol > * { flex-shrink: 0; }
   .opt { padding: 8px 10px 10px; background: #181b12; border: 1px solid #3a3d2e; border-radius: 8px; }
   .opt h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: #c8c2b2; }
@@ -68,7 +72,7 @@ _PAGE = r"""<!DOCTYPE html>
   #livebox .bad { color: #e07a4a; }
   @media (max-width: 760px) {
     .views { grid-template-columns: 1fr; }
-    .scene canvas { height: min(24vh, 200px); }
+    .scene canvas, .tracking img { height: min(24vh, 200px); }
     .scene { grid-column: auto; }
     .runcol { order: -1; position: static; grid-column: auto; grid-row: auto; }
   }
@@ -199,8 +203,6 @@ _PAGE = r"""<!DOCTYPE html>
   </div>
   <div class="floor">
     <img id="birdseye" src="/birdseye.mjpg" alt="Top-down view of the floor ahead">
-    <img id="tapemap" src="/tapemap.mjpg" alt="Map of the tape around the car, including tape no longer in view">
-    <button type="button" id="map-clear">Clear map</button>
   </div>
   <div class="runcol">
     <div class="runbar">
@@ -398,8 +400,10 @@ _PAGE = r"""<!DOCTYPE html>
   </div>
   <section class="scene" aria-label="Live track views">
     <div class="scene-panes">
-      <canvas id="scene-top" width="500" height="340" role="img"
-              aria-label="IMU-only position and heading on the remembered lane and obstacle map"></canvas>
+      <div class="tracking">
+        <img id="tapemap" src="/tapemap.mjpg" alt="Line tracking: the tape around the car, including tape no longer in view">
+        <button type="button" id="map-clear">Clear map</button>
+      </div>
       <canvas id="scene-perspective" width="500" height="340" role="img"
               aria-label="Perspective view of detected tape, objects, and planned path"></canvas>
     </div>
@@ -430,7 +434,6 @@ _PAGE = r"""<!DOCTYPE html>
   <p class="hint">Space bar or Esc = Stop. Closing this page stops a self-driving mode within a few seconds.</p>
 </main>
 <script>
-const sceneTop = document.getElementById("scene-top").getContext("2d");
 const scenePerspective = document.getElementById("scene-perspective").getContext("2d");
 const sceneStatus = document.getElementById("scene-status");
 let sceneFrom = null;
@@ -553,79 +556,10 @@ function drawScene(ctx, scene, perspective) {
   path([[-2.4, -5, 4.1], [0, -1, 4.1], [2.4, -5, 4.1]], "#153d47", 2);
 }
 
-function drawInertial(map, plan) {
-  const ctx = sceneTop;
-  const {width, height} = ctx.canvas;
-  ctx.fillStyle = "#10171e";
-  ctx.fillRect(0, 0, width, height);
-  if (!map) return;
-  const [x, z, yaw] = map.pose;
-  const scale = height / 145;
-  // Fixed world axes. Pan with the vehicle once it moves beyond the initial view.
-  const centerX = Math.abs(x) > 40 ? x - Math.sign(x)*40 : 0;
-  const bottomZ = Math.max(-25, z-40) + Math.min(0,z+10);
-  ctx.save();
-  ctx.translate(width/2 - centerX*scale, height + bottomZ*scale);
-  ctx.scale(scale,-scale);
-  function line(points,color,weight) {
-    if (!points.length) return;
-    ctx.beginPath();
-    ctx.moveTo(...points[0]);
-    for (const point of points.slice(1)) ctx.lineTo(...point);
-    ctx.strokeStyle=color;
-    ctx.lineWidth=weight/scale;
-    ctx.stroke();
-  }
-  const left=centerX-width/(2*scale), right=centerX+width/(2*scale), top=bottomZ+145;
-  for (let a=Math.ceil(left/15)*15; a<right; a+=15) line([[a,bottomZ],[a,top]],"#20313e",1);
-  for (let a=Math.ceil(bottomZ/15)*15; a<top; a+=15) line([[left,a],[right,a]],"#20313e",1);
-  if (map.anchor) {
-    const [[cx,cz,h], offset, heading] = map.anchor;
-    ctx.save();
-    ctx.translate(cx,cz);
-    ctx.rotate(heading-h);
-    const extent=Math.hypot(x-cx,z-cz)+200;
-    ctx.setLineDash([4,2]);
-    for (let i=0; i<=map.count; i++) {
-      const a=i*map.width-offset;
-      line([[a,-extent],[a,extent]],(map.tape_css && map.tape_css[i]) || (i===0 || i===map.count ? "#ff6c69" : "#eaca6e"),2);
-    }
-    ctx.restore();
-  }
-  for (const [ox,oz] of map.objects) {
-    ctx.fillStyle="#ffae67";
-    ctx.fillRect(ox-3,oz-3,6,6);
-  }
-  line([...map.trail,[x,z]],"#77aabe",2);
-  ctx.save();
-  ctx.translate(x,z);
-  ctx.rotate(-yaw);
-  ctx.translate(0,map.axle);
-  if (plan) {
-    const color = plan.merge ? "#d39cff" : "#55e0f3";
-    for (const edge of plan.edges ?? []) line(edge, color, 1.25);
-    line(plan.points, color, 2);
-  }
-  const [bodyWidth,length]=map.body;
-  const [track,tire,diameter]=map.wheels;
-  ctx.fillStyle="#9be5dd";
-  ctx.fillRect(-bodyWidth/2,-length,bodyWidth,length);
-  ctx.fillStyle="#7c96a6";
-  for (const side of [-1,1]) ctx.fillRect(side*track/2-tire/2,-map.axle-diameter/2,tire,diameter);
-  line([[-2.4,-5],[0,-1],[2.4,-5]],"#153d47",2);
-  ctx.restore();
-  ctx.restore();
-  ctx.fillStyle="#dce6ea";
-  ctx.font="13px system-ui";
-  ctx.fillText(map.label + "   x " + x.toFixed(1) + "   z " + z.toFixed(1) + " cm   "
-               + (yaw*180/Math.PI).toFixed(0) + "°",10,18);
-}
-
 async function refreshScene() {
   try {
     const response = await fetch("/scene", {cache: "no-store"});
     const scene = await response.json();
-    drawInertial(scene?.inertial, scene?.plan);
     if (scene?.t === sceneTarget?.t && scene?.plan?.t === sceneTarget?.plan?.t
         && sceneTarget !== null) return;
     const now = performance.now();
@@ -643,7 +577,6 @@ async function refreshScene() {
   } catch (error) {
     sceneFrom = sceneTarget = null;
     cancelAnimationFrame(sceneAnimation);
-    drawInertial(null,null);
     drawScene(scenePerspective, null, true);
     sceneStatus.textContent = "Live track view disconnected.";
   } finally {
@@ -1713,7 +1646,7 @@ class _Handler(BaseHTTPRequestHandler):
                                 "merge": plan["state"] == "CHANGE_LANE", "edges": plan.get("edges", [])}
                     scene = {**scene, "plan": path}
                 scene = scene or {"t": None, "lines": [], "objects": []}
-                self._json(200, {**scene, "inertial": inertial.scene()})
+                self._json(200, scene)
             elif url.path == "/stream.mjpg":
                 self._stream(vision.latest_stream)
             elif url.path == "/calibration":
