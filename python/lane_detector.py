@@ -38,7 +38,7 @@ class LaneInfo:
     right_lane_exists: bool   # right boundary of this lane was seen this frame
     neighbor_left: bool       # a full lane is visible on the left
     neighbor_right: bool      # a full lane is visible on the right
-    lane_index: int           # 0 red|yellow, 1 yellow|yellow, 2 yellow|red
+    lane_index: int           # 0 = leftmost lane of config.COURSE_TAPES
     lane_confirmed: bool      # at least two lines agree on the lane (or both
                               # boundaries seen), not carried over
     lane_pos: float = None    # car's sideways position in lane widths from
@@ -762,35 +762,22 @@ class LaneDetector:
     def _choose_pair(self, reds, yellows, y_bot, width):
         """Pick the lane pair being followed.
 
-        Lane 0: red left + yellow right. Lane 1: yellow + yellow.
-        Lane 2: yellow left + red right. A pair has to be about one lane
-        wide with no other tape between.
+        Lanes are numbered from the left as config.COURSE_TAPES lays them out: lane i lies between
+        tape i and tape i + 1. A pair has to be about one lane wide with no other tape between.
         """
         lo, hi = self._width_bounds(width)
         all_lines = list(reds) + list(yellows)
+        by_name = {"red": reds, "yellow": yellows}
         pairs = []  # (left, right, lane_index)
 
-        for red in reds:
-            for yel in yellows:
-                gap = yel.x_at(y_bot) - red.x_at(y_bot)
-                if gap >= 0:
-                    kind = 0           # red on the left
-                else:
-                    gap = -gap
-                    kind = 2           # red on the right
-                left_line, right_line = (red, yel) if kind == 0 else (yel, red)
-                if lo <= gap <= hi and not self._pair_blocked(
-                        left_line, right_line, all_lines, y_bot):
-                    pairs.append((left_line, right_line, kind))
-
-        for i, a in enumerate(yellows):
-            for b in yellows[i + 1:]:
-                y_left, y_right = ((a, b) if a.x_at(y_bot) <= b.x_at(y_bot)
-                                   else (b, a))
-                gap = y_right.x_at(y_bot) - y_left.x_at(y_bot)
-                if lo <= gap <= hi and not self._pair_blocked(
-                        y_left, y_right, all_lines, y_bot):
-                    pairs.append((y_left, y_right, 1))
+        for lane in range(config.LANE_COUNT):
+            left_color, right_color = lane_pair(lane)
+            for left_line in by_name[left_color]:
+                for right_line in by_name[right_color]:
+                    gap = right_line.x_at(y_bot) - left_line.x_at(y_bot)
+                    if lo <= gap <= hi and not self._pair_blocked(
+                            left_line, right_line, all_lines, y_bot):
+                        pairs.append((left_line, right_line, lane))
 
         if not pairs:
             return None, None, self._lane

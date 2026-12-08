@@ -30,7 +30,7 @@ class Obstacle:
     forward_cm: float  # cm ahead of the camera along the floor (None if not mapped)
     lateral_cm: float  # cm to the right of the camera axis (None if not mapped)
     lane_pos: float = None   # sideways position in lane widths from the left red line (0..3)
-    lane_index: int = None   # 0 red|yellow, 1 yellow|yellow, 2 yellow|red; None if unknown
+    lane_index: int = None   # 0 = leftmost lane; None if unknown
     half_width_cm: float = 0.0  # half the blob width projected onto the floor
     clipped: bool = False      # a cropped box cannot give a reliable new range
 

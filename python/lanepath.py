@@ -301,7 +301,7 @@ def draw_lane_lines(img, detector, view, w, h, lane=None):
     import cv2
     import numpy as np
     import birdseye
-    from lane_detector import LaneDetector
+    from lane_detector import LaneDetector, lane_pair
     d = detector.debug
     horizon = detector.horizon_row
     if horizon is None:
@@ -315,8 +315,9 @@ def draw_lane_lines(img, detector, view, w, h, lane=None):
     red, yellow = disp["red"][2], disp["yellow"][2]
     fits = {}
     paint = {"red": red, "yellow": yellow}
-    for name, line, color in (("left", d.get("left"), paint[config.LANE_TAPE_COLORS[kind]]),
-                              ("right", d.get("right"), paint[config.LANE_TAPE_COLORS[kind + 1]])):
+    left_color, right_color = lane_pair(kind)      # keeps a lane number off the course in range
+    for name, line, color in (("left", d.get("left"), paint[left_color]),
+                              ("right", d.get("right"), paint[right_color])):
         if line is None:
             continue
         pts = []
