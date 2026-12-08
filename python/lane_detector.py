@@ -202,8 +202,10 @@ class LaneDetector:
 
         red_mask = self._drop_solid(red_mask)
         yellow_mask = self._drop_solid(yellow_mask)
-        reds = self._fit_lines(red_mask, roi_top, w)
-        yellows = self._fit_lines(yellow_mask, roi_top, w)
+        find = self._tape_lines if config.LANE_TRACKED_LINES else (
+            lambda mask, top: self._fit_lines(mask, top, w))
+        reds = find(red_mask, roi_top)
+        yellows = find(yellow_mask, roi_top)
 
         y_bot = h - 1
         left, right, lane_kind = self._choose_pair(reds, yellows, y_bot, w)
@@ -702,6 +704,51 @@ class LaneDetector:
         out[drop] = 0
         return out
 
+    def _tape_lines(self, mask, roi_top):
+        """Straight lines through the tape-narrow runs of colour (RANSAC).
+
+        Each image row gives the middle of every run no wider than tape. Straight
+        lines are then picked out of those points one at a time, so a reflection
+        or door touching the tape is outvoted instead of bending or hiding it.
+        """
+        np = self._np
+        # Where each run of colour starts and ends, row by row.
+        padded = np.pad(mask > 0, ((0, 0), (1, 1))).astype(np.int8)
+        step = np.diff(padded, axis=1)
+        rows, starts = np.nonzero(step == 1)
+        ends = np.nonzero(step == -1)[1]
+        width = ends - starts
+        thin = (width >= 2) & (width <= config.LANE_TAPE_MAX_WIDTH_PX)
+        ys = rows[thin].astype(float) + roi_top
+        xs = (starts[thin] + ends[thin] - 1) / 2.0
+        rng = np.random.default_rng(1)             # same picture, same answer
+        lines = []
+        while len(lines) < config.LANE_TAPE_MAX_LINES and len(ys) >= config.LANE_TAPE_MIN_ROWS:
+            a, b = rng.integers(0, len(ys), (2, config.LANE_TAPE_TRIES))
+            use = np.abs(ys[a] - ys[b]) >= 6
+            if not use.any():
+                break
+            a, b = a[use], b[use]
+            slope = (xs[a] - xs[b]) / (ys[a] - ys[b])
+            icept = xs[a] - slope * ys[a]
+            off = np.abs(xs[None, :] - slope[:, None] * ys[None, :] - icept[:, None])
+            close = off <= config.LANE_TAPE_TOL_PX * np.sqrt(1 + slope[:, None] ** 2)
+            best = int(close.sum(axis=1).argmax())
+            member = close[best]
+            # Tape is unbroken: keep the longest stretch of rows without a big gap.
+            on = np.unique(ys[member])
+            parts = np.split(on, np.nonzero(np.diff(on) > config.LANE_TAPE_MAX_GAP_ROWS)[0] + 1)
+            run = max(parts, key=len)
+            if len(run) >= config.LANE_TAPE_MIN_ROWS and len(run) >= 0.6 * (run[-1] - run[0] + 1):
+                kept = member & (ys >= run[0]) & (ys <= run[-1])
+                m, c = np.polyfit(ys[kept], xs[kept], 1)
+                order = np.argsort(-ys[kept])
+                lines.append(_Line(float(m), float(c), int(run[0]), int(run[-1]),
+                                   tuple(zip(ys[kept][order].tolist(), xs[kept][order].tolist())),
+                                   int(kept.sum())))
+            ys, xs = ys[~member], xs[~member]
+        return lines
+
     def _fit_lines(self, mask, roi_top, width):
         """Fit every separate line of this color.
 
@@ -834,7 +881,7 @@ class LaneDetector:
 
     def _width_bounds(self, width):
         if self._lane_px is None:
-            return config.LANE_MIN_WIDTH_FRAC * width, 0.95 * width
+            return config.LANE_MIN_WIDTH_FRAC * width, config.LANE_MAX_WIDTH_FRAC * width
         return 0.5 * self._lane_px, 1.6 * self._lane_px
 
     def _choose_pair(self, reds, yellows, y_bot, width):

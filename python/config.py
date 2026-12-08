@@ -279,7 +279,16 @@ OFFSET_HEADING_CORRECTION = True  # bring the bottom-row offset back from the fl
                                   # the offset the follower steers on agree with it.
 LANE_USE_NET = False         # True: lane_net.py finds the tape with the trained network (lane_net.onnx, teammate's
                              # session, 2026-12-08); False: the HSV ranges above. Default False until the net is tried on the car.
-LANE_ROI_TOP = 0.55          # ignore the top 55% of the image (above the road; the floor's horizon is ~52%)
+LANE_ROI_TOP = 0.48          # ignore the top 48% of the image (above the road)
+LANE_MAX_WIDTH_FRAC = 2.5    # widest first pair accepted (fraction of image width): the webcam sits low,
+                             # so one lane is wider than the picture on the bottom row
+LANE_TRACKED_LINES = True    # find lines as straight runs of tape (for the low webcam); False = row bands
+LANE_TAPE_MIN_ROWS = 12      # a line needs this many image rows of tape
+LANE_TAPE_MAX_WIDTH_PX = 45  # a run wider than this in one row is not tape
+LANE_TAPE_TOL_PX = 3.0       # how far a run's middle may sit from a line and belong to it
+LANE_TAPE_MAX_GAP_ROWS = 8   # a bigger break than this ends a line
+LANE_TAPE_MAX_LINES = 3      # most lines looked for per colour
+LANE_TAPE_TRIES = 150        # random line guesses per search
 LANE_BANDS = 8               # row bands used to fit each line
 LANE_FIT_BREAK_FRAC = 0.10   # the straight fit of a tape stops at the first sample that leaves the line
                              # through the nearer ones by more than this fraction of the lane width at
@@ -297,9 +306,9 @@ LANE_RELEARN_FRAMES = 12      # lines in view that the floor model cannot place 
 LANE_FORGET_S = 1.0           # no lane lines at all for this long (the car was lifted): forget the learned lane
                              # width and horizon, so the first good frame after it is put down relearns them.
 LANE_MIN_BAND_PIXELS = 4
-LANE_DEFAULT_WIDTH_FRAC = 0.8   # lane width guess (fraction of image width) before both lines seen
+LANE_DEFAULT_WIDTH_FRAC = 1.4   # lane width guess (fraction of image width) before both lines seen
 LANE_MIN_WIDTH_FRAC = 0.4       # narrower than this = bad detection, don't learn it (a real lane is ~0.7-0.9 here)
-LANE_HORIZON_FRAC = 0.4      # horizon row guess (fraction of image height); learned once both lines are seen
+LANE_HORIZON_FRAC = 0.43     # horizon row guess (fraction of image height); learned once both lines are seen
 LANE_HORIZON_MIN_FRAC = 0.28 # only learn a horizon inside this band of the image height. A wrong
 LANE_HORIZON_MAX_FRAC = 0.52 # pair mid lane-change once taught row 52 of 240 (true ~105) and the
                              # floor fit then rejected the real pair until the next Run (2026-11-22).
