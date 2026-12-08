@@ -26,7 +26,8 @@ SERVO_RIGHT_US = 1680       # full right lock; the linkage hits its stop at abou
 # Lane following, corners and obstacle passing: the turn-rate PID (controller.py, gyro feedback)
 # drives the servo directly. This is the PID output that means full lock. With TURN_KP = 50 a
 # turn-rate error of 0.6 rad/s alone reaches it. Smaller = steers harder. Not tuned on the floor.
-PID_FULL_LOCK = 30.0
+PID_FULL_LOCK = 20.0        # 2026-12-08: 30 left the car driving straight into a right bend (servo at 8 % of lock with a
+                            # 10 deg heading error); 20 gives 1.5x the wheel angle per unit of turn-rate error
 
 # Everything else that still asks for two wheel values (manual driving and the tests): this much
 # difference between the wheels means full lock, as speed (cm/s) or duty (percent).

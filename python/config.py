@@ -191,7 +191,8 @@ IMU_MAX_FAILURES = 50        # consecutive read errors before the sensor is reop
 
 # --- Camera ---
 CAMERA_SOURCE = "usb"        # "usb" = USB webcam (HBV-W202012HD on the Pi), "csi" = UNO Media Carrier camera via libcamera
-CAMERA_INDEX = 0             # /dev/video0, only used when CAMERA_SOURCE = "usb" (ls /dev/video* on the Pi)
+CAMERA_INDEX = "/dev/v4l/by-id/usb-Suyin_HD_Camera_200910120001-video-index0"   # the webcam by its stable id: after a USB hub reset it came back as /dev/video1
+                             # (2026-12-08). An int (0 = /dev/video0) still works here.
 CAMERA_USB_MJPG = True       # ask the webcam for MJPEG: USB 2 bandwidth limits raw YUYV to a few fps at 640x480
 # "none" | "180" | "horizontal" | "vertical". Use "180" if the ribbon cable
 # forces the camera to be mounted upside down. Lanes must look right on the page.
