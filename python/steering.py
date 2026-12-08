@@ -18,7 +18,7 @@ from pathlib import Path
 # Servo positions in microseconds: the linkage's range, set by hand on the bench.
 SERVO_MIN_US = 700
 SERVO_MAX_US = 1700
-SERVO_CENTER_US = 1375      # wheels straight. Measured on the car 2026-12-07/08 (straight-line test passed)
+SERVO_CENTER_US = 1310      # wheels straight. Driven on the floor 2026-12-08 (1375 pulled right 20 cm in 103 cm)
 SERVO_LEFT_US = 720         # full left lock. A LOWER pulse turns left on this car; travel is free down to 700 (2026-12-08).
 SERVO_RIGHT_US = 1680       # full right lock; the linkage hits its stop at about 1700 (2026-12-08)
 
@@ -46,7 +46,6 @@ DIFFERENTIAL = True         # hybrid (Pi + Uno R3 over serial): applied in hardw
                             # wheel); duty commands get Differential.split with the encoder PI on top.
 TRACK_CM = 13.97            # rear tyre centre to rear tyre centre. OLD chassis value: measure.
 WHEELBASE_CM = 16.5         # front axle to rear axle, measured 2026-12-08 (6.5 in)
-MAX_STEER_DEG = 25.0        # front wheel angle at full lock. PLACEHOLDER: measure.
 MAX_STEER_LEFT_DEG = 30.0   # wheel angle at SERVO_LEFT_US (720): 655 us of travel. ESTIMATE: measure.
 MAX_STEER_RIGHT_DEG = 15.0  # wheel angle at SERVO_RIGHT_US (1680): only 305 us of travel. ESTIMATE: measure.
 CORNER_SERVO_KFB = 0.4      # corners: extra servo fraction per rad/s the gyro is short of the wanted rate
@@ -61,14 +60,27 @@ MOVING_CMPS = 2.0           # both encoders must read at least this before they 
 MIN_WHEEL_PCT = 45.0        # the inner wheel is not taken below this (or below the base, if lower)
 
 
+# Front wheel angle (degrees, + = left) at a servo pulse, worked out from circles driven on
+# 2026-12-08 (outer rear tyre, TRACK_CM and WHEELBASE_CM above). 1600 and 1680 gave 21.2 and 19.6:
+# the same within measuring error, so both use the average.
+WHEEL_ANGLE_POINTS = ((720, 26.1), (1000, 14.4), (1310, 0.0), (1375, -3.5), (1600, -20.4), (1680, -20.4))
+
+
+def wheel_angle(servo_us):
+    """Straight lines between the measured points, held at the end values beyond them."""
+    points = WHEEL_ANGLE_POINTS
+    if servo_us <= points[0][0]:
+        return points[0][1]
+    for (u0, a0), (u1, a1) in zip(points, points[1:]):
+        if servo_us <= u1:
+            return a0 + (a1 - a0) * (servo_us - u0) / (u1 - u0)
+    return points[-1][1]
+
+
 def wheel_spread(servo_us):
     """How much faster the right wheel, and slower the left, should be (fraction of the mean).
     + for a left turn."""
-    toward_left = (servo_us - SERVO_CENTER_US) * (SERVO_LEFT_US - SERVO_CENTER_US) >= 0
-    end = SERVO_LEFT_US if toward_left else SERVO_RIGHT_US
-    fraction = abs(servo_us - SERVO_CENTER_US) / abs(end - SERVO_CENTER_US)
-    angle = math.radians(min(1.0, fraction) * MAX_STEER_DEG) * (1 if toward_left else -1)
-    return (TRACK_CM / 2.0) * math.tan(angle) / WHEELBASE_CM
+    return (TRACK_CM / 2.0) * math.tan(math.radians(wheel_angle(servo_us))) / WHEELBASE_CM
 
 
 class Differential:
