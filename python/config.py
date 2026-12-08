@@ -345,6 +345,7 @@ OBSTACLE_ROI_TOP = 0.30      # ignore the top 30% of the image (tall objects sti
 OBSTACLE_MIN_AREA_FRAC = 0.002   # blobs smaller than 0.2% of the frame are noise
 OBSTACLE_MAX_ASPECT = 2.5    # wider than 2.5x its height = a streak on the floor, not an object
 OBSTACLE_MIN_FILL = 0.30     # blob must fill this much of its bounding box (a diagonal tape line fills ~0.1)
+OBSTACLE_BOTTOM_WIDTH_FRAC = 0.6   # floor-contact row = lowest row still this wide (cuts the reflection tail under a box)
 OBSTACLE_MAX_RANGE_CM = 250   # blobs that map farther than this on the floor are dropped
 SHOW_OBSTACLES = True        # draw obstacle boxes on the camera video
 
@@ -580,7 +581,9 @@ OBSTACLE_POSE = (586.7, 107.8, 5.7)   # 2026-12-08 HBV USB camera on the new cha
 # Obstacle horizon = the lane detector's learned horizon row + this. None = use the fixed row above.
 # 2026-12-06: fitted from the box at 80 cm reading 83 with the lane horizon at 122 (fixed row 123.9).
 # The lane horizon moved to 117.4 after a reboot and the fixed row then read 140 cm as 235.
-OBSTACLE_HORIZON_OFFSET = None   # 2026-12-08: use the fitted row above; the tracked-line detector does not learn a horizon yet
+OBSTACLE_HORIZON_OFFSET = None   # None = range from the fitted row in OBSTACLE_POSE. 2026-12-08: the tracked-line detector's learned
+                                 # horizon wandered 99-110 with the car parked (fit noise, not pitch), so following it moved a 98 cm
+                                 # box between 77 and 98. A slow median of the learned horizon would be the way to track real pitch drift.
 # Previous: OBSTACLE_POSE = (308.0, 98.65, 10.16)
 # Previous fit, kept for reference:
 # OBSTACLE_POSE = (321.3, 110.6, 10.16)  # 2026-11-22 evening: height back to the real 4 in. The 5.3

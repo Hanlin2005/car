@@ -95,11 +95,23 @@ class ObstacleDetector:
                 continue                       # a diagonal line (tape), not a solid blob
             forward = lateral = None
             half_width = 0.0
+            # The floor contact row. On a glossy floor the box's reflection (or its shadow) hangs
+            # below it as a narrowing tail that the colour range half-catches, which read a 98 cm
+            # box as 77 (2026-12-08). The bottom edge is the lowest row where the blob is still at
+            # least OBSTACLE_BOTTOM_WIDTH_FRAC of its widest row.
+            bottom_row = y + bh - 1
+            blob = np.zeros((bh, bw), np.uint8)
+            cv2.drawContours(blob, [c - (x, y)], -1, 255, cv2.FILLED)
+            widths = (blob > 0).sum(axis=1)
+            if widths.size and widths.max() > 0:
+                ok = np.nonzero(widths >= getattr(config, "OBSTACLE_BOTTOM_WIDTH_FRAC", 0.6) * widths.max())[0]
+                if ok.size:
+                    bottom_row = y + int(ok[-1])
             if pose is not None:
-                floor = LaneDetector._to_floor(x + bw / 2, y + bh - 1, w, h, pose)
+                floor = LaneDetector._to_floor(x + bw / 2, bottom_row, w, h, pose)
                 if floor is not None:
                     lateral, forward = floor
-                    edge = LaneDetector._to_floor(x, y + bh - 1, w, h, pose)
+                    edge = LaneDetector._to_floor(x, bottom_row, w, h, pose)
                     half_width = lateral - edge[0] if edge is not None else 0.0
                     if forward > config.OBSTACLE_MAX_RANGE_CM:
                         rejected.append(["far", x, y, bw, bh, round(forward, 1)])
