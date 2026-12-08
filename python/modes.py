@@ -502,7 +502,8 @@ def _run_drive(stop_event, script=None):
             relock_shift=planner.relock_shift,
             mapped=mapped, forward_speed=max(0.0, min(config.WEB_MAX_SPEED, forward_speed)),
             gyro_yaw_rate=measured if turn_rate.source == "imu" else None)
-        sharp = planner.turn_wheels(follower.steer, 0.0 if observe else base_duty)
+        sharp = planner.turn_wheels(follower.steer, 0.0 if observe else base_duty,
+                                     measured if turn_rate.source == "imu" else None)
         if sharp is not None:
             left, right = sharp
         if observe or base_duty <= 0.0:
@@ -520,8 +521,8 @@ def _run_drive(stop_event, script=None):
             car_link.set_duty(0.0, 0.0)             # left/right stay as "what it would send"
         else:
             # Curvature -> front wheel angle, plus the gyro's small correction once rolling.
-            # Not in a corner: that is full lock on purpose, and the trim must not ease it off.
-            rolling = not launcher.holding and not (turn is not None and cornering.rotating)
+            # The sharp-pass controller already uses gyro feedback.
+            rolling = not launcher.holding and sharp is None and not (turn is not None and cornering.rotating)
             correction = trim.update(forward_speed if rolling else 0.0, follower.kappa_cmd,
                                      measured if turn_rate.source == "imu" else None, elapsed)
             car_link.drive(max(left, right), clamp_angle(angle_for_kappa(follower.kappa_cmd) + correction))

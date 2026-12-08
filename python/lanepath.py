@@ -87,6 +87,7 @@ class TurnPath:
     exactly one curve and it is only as sharp as it has to be. x0 and x1 are
     the drive axle's start and end across the track (real cm from the starting
     lane's centre) and forward is the distance the axle may use to get there.
+    Pass None for the shortest two-arc crossing, for a full clearance check.
     Both arcs use the tightest radius the front wheels manage on either side.
     feasible is False when there is not the room for that."""
 
@@ -98,19 +99,26 @@ class TurnPath:
         r = self.radius
         start = self.side * heading               # angle already turned toward that side
         across = abs(x1 - x0)
-        # across = r(cos start - cos a) + straight sin a + r(1 - cos a)
-        # forward = r(sin a - sin start) + straight cos a + r sin a
-        # Removing "straight" leaves p sin a - q cos a = 2r, solved for a.
-        p = max(forward, 0.0) + r * math.sin(start)
-        q = across - r * (1.0 + math.cos(start))
-        size = max(math.hypot(p, q), 1e-9)
-        self.feasible = size >= 2.0 * r
-        angle = math.asin(min(1.0, 2.0 * r / size)) + math.atan2(q, p)
-        self.angle = min(math.pi / 2, max(0.0, angle))
-        # Less sideways distance than the two arcs alone cover: no straight part, a smaller angle.
-        if r * (math.cos(start) - math.cos(self.angle)) + r * (1.0 - math.cos(self.angle)) > across:
-            self.angle = math.acos(max(-1.0, min(1.0, (math.cos(start) + 1.0 - across / r) / 2.0)))
-            self.feasible = r * (2.0 * math.sin(self.angle) - math.sin(start)) <= max(forward, 0.0)
+        arc_cos = (math.cos(start) + 1.0 - across / r) / 2.0
+        if forward is None:
+            # Turning back immediately after the first arc minimizes forward travel.
+            self.feasible = 0.0 <= arc_cos <= 1.0
+            self.angle = math.acos(max(0.0, min(1.0, arc_cos)))
+            self.feasible = self.feasible and self.angle >= max(0.0, start)
+        else:
+            # across = r(cos start - cos a) + straight sin a + r(1 - cos a)
+            # forward = r(sin a - sin start) + straight cos a + r sin a
+            # Removing "straight" leaves p sin a - q cos a = 2r, solved for a.
+            p = max(forward, 0.0) + r * math.sin(start)
+            q = across - r * (1.0 + math.cos(start))
+            size = max(math.hypot(p, q), 1e-9)
+            self.feasible = size >= 2.0 * r
+            angle = math.asin(min(1.0, 2.0 * r / size)) + math.atan2(q, p)
+            self.angle = min(math.pi / 2, max(0.0, angle))
+            # Less sideways distance than the two arcs alone cover: no straight part, a smaller angle.
+            if r * (math.cos(start) - math.cos(self.angle)) + r * (1.0 - math.cos(self.angle)) > across:
+                self.angle = math.acos(max(-1.0, min(1.0, arc_cos)))
+                self.feasible = r * (2.0 * math.sin(self.angle) - math.sin(start)) <= max(forward, 0.0)
         rise = r * (math.cos(start) - math.cos(self.angle))
         fall = r * (1.0 - math.cos(self.angle))
         straight = max(0.0, across - rise - fall) / max(math.sin(self.angle), 1e-6)

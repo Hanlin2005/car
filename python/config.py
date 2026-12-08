@@ -130,7 +130,7 @@ SIDE_CLEAR_DISTANCE_CM = 100   # side must be clear this far to change lanes
 COURSE_TAPES = "YRR"         # 2026-12-08 hallway course: NEON | PINK | PINK = two lanes (user confirmed)
 # How each tape channel is shown: display name, page colour (CSS), overlay colour (BGR).
 # "red" is the first colour channel (LEFT_LINE_HSV_RANGES), "yellow" the second.
-TAPE_DISPLAY = {"red": ("pink", "#ff8fd0", (210, 150, 255)),
+TAPE_DISPLAY = {"red": ("pink", "#ff48a5", (165, 72, 255)),
                 "yellow": ("neon", "#c6ff3a", (60, 255, 200))}
 LANE_COUNT = len(COURSE_TAPES) - 1   # marked lanes on the course
 LANE_TAPE_COLORS = tuple("red" if c == "R" else "yellow" for c in COURSE_TAPES)   # code names per tape, left to right (controller, lanepath)
@@ -138,7 +138,7 @@ START_LANE = 1               # the car starts here (0 = leftmost). 2026-12-08: t
 LANE_CHANGE_TIMEOUT_S = 8.0  # stop if a lane change has not finished by then (was 4; too short at these speeds)
 LANE_CHANGE_RAMP_S = 0.6     # the target slides over to the next lane over this long. 1.0 crossed at ~20 deg in
                              # 4 s / 100 cm of track; 0.6 aims for ~25-30 deg, the most the camera reads cleanly.
-LANE_CHANGE_SPEED_FRAC = 1.0 # lane changes run at this fraction of cruise. Pure pursuit's turn rate scales
+LANE_CHANGE_SPEED_FRAC = 0.85 # lane changes run at this fraction of cruise. Pure pursuit's turn rate scales
                              # with speed, so at half speed the car only crabbed ~3 cm/s and timed out.
 LANE_CHANGE_SETTLE_S = 0.2   # stay centered and nearly straight for this long
 LANE_CHANGE_MAX_PATH_HEADING = 0.45   # maximum planned heading across the lane, radians
@@ -186,9 +186,8 @@ CAMERA_FPS = 30              # asked of libcamera. The camera made 60 fps, but t
                              # (debayer), which the lane detector then had to share the board with.
 FRAME_WIDTH = 320
 FRAME_HEIGHT = 240
-# The USB camera handles white balance. Applying gray-world correction again
-# shifts pink tape toward cyan when the scene includes a large orange object.
-CAMERA_WHITE_BALANCE = False
+# Use the white balance that the original HSV tape ranges were calibrated with.
+CAMERA_WHITE_BALANCE = True
 
 # --- Lane detection (lane_detector.py) ---
 # Three lanes: RED | YELLOW | YELLOW | RED
@@ -202,12 +201,11 @@ CAMERA_WHITE_BALANCE = False
 # 2026-12-06, tile floor, pale pink and teal-green tape (frame scratchpad/raw_pink.jpg): pink H 10-19,
 # S 25-35 (!), V 185-230; green H 80-95, S 27-40, V 110-130; the grey tile S 8-23, V 120-150 with
 # bright spots to V 220. Pink is told from the floor by saturation AND brightness together.
-LEFT_LINE_HSV_RANGES = [((138, 28, 165), (168, 255, 255))]   # first colour: pink tape as the HBV USB camera on the Pi
-                             # renders it (2026-12-08, hallway frame): H 138-162, S 32-57, V 194-255. The Uno Q camera put
-                             # the same pink at H 0-24. The grey floor sits at H ~112, S ~44, V ~206, so hue is the separator.
-RIGHT_LINE_HSV_RANGES = [((40, 40, 90), (95, 255, 255))]         # second colour: neon yellow (was yellow, then green). A
-                             # gate only: with LANE_SECOND_FROM_REL the pixel must also stand out from the
-                             # local floor in Lab (the tile floor itself is H ~88, S ~32 at times)
+# The pink tape can have a blue cast under the hallway lights.
+LEFT_LINE_HSV_RANGES = [((110, 22, 185), (175, 160, 255))]
+# The outer tape channel covers green, neon yellow and bright amber strips.
+RIGHT_LINE_HSV_RANGES = [((40, 40, 90), (95, 255, 255)),
+                         ((20, 75, 180), (39, 255, 255))]
 LANE_SECOND_FROM_REL = True  # second colour = HSV gate AND local-contrast mask (not OR)
 # The red | yellow course, for reference:
 # LEFT_LINE_HSV_RANGES = [((0, 50, 80), (19, 255, 255)), ((165, 50, 80), (179, 255, 255))]   # red
@@ -264,9 +262,7 @@ TRAIN_PHOTO_PERIOD_S = 0.5   # at most one photo this often
 TRAIN_PHOTO_MIN_CHANGE = 3.0 # mean pixel change (32x24 thumbnail) below which a frame is a repeat and skipped
 TRAIN_PHOTO_QUALITY = 85     # JPEG quality
 TRAIN_PHOTO_MAX_MB = 500     # stop saving when the folder reaches this
-LANE_USE_NET = True          # True: lane_net.py finds the tape with the trained network (lane_net.onnx, teammate's
-                             # session, 2026-12-08); False: the HSV ranges above. On the car 2026-12-08 04:30: the net's masks are solid
-                             # where the HSV masks fragment, same lines found, 53 ms/frame on the Pi 4 (vision ~13-14 fps).
+LANE_USE_NET = False         # use the original HSV tape detector
 LANE_NET_YELLOW_HUES = (40, 95)   # lane_net.py: tape pixels with this hue are the second (neon yellow-green) colour;
                                   # everything else the network marks as tape is the first (pink). Same hues as RIGHT_LINE_HSV_RANGES.
 LANE_ROI_TOP = 0.48          # ignore the top 48% of the image (above the road)
@@ -295,25 +291,9 @@ SHOW_LANES = True            # draw the detected lines on the camera video
 # --- Orange obstacles (obstacle_detector.py) ---
 # Color segmentation: orange pixels -> blobs -> floor distance from the blob's
 # bottom edge (same camera pose the lane detector learns from the tape).
-# Measured 2026-11-19 on RAW frames (/raw.jpg; the video stream tints the
-# tape pixels red, so never tune from it): the orange print is overexposed,
-# H 1-19, S 66-106, V ~243. The red tape is H 11-19, S 50-73, V 131-167.
-# Hue cannot tell them apart and saturation barely can; brightness does, so
-# the V floor is what keeps the tape out. The shape filters below are the
-# second line of defence: tape is a long thin diagonal, the print is compact.
-# Check the "Obstacle mask" preview on the web page if the tape lights up.
-# Re-measured 2026-11-22 under the evening lights: the box is no longer
-# overexposed and reads H 2-5, S 73-87, V 118-166; the red tape H 1-5,
-# S 65-79, V 130-140. Colour cannot tell them apart any more, so the V
-# floor is down to 110 (catches the box, and the tape) and the tape is
-# removed by geometry instead: obstacle_detector blanks a corridor along
-# every red line the lane detector fitted (OBSTACLE_TAPE_ERASE_PX) before
-# looking for blobs, and a blob narrower than OBSTACLE_MIN_WIDTH_PX is
-# never an obstacle.
-OBSTACLE_HSV_RANGES = [((0, 55, 110), (22, 255, 255)),
-                       ((165, 55, 110), (179, 255, 255))]
-OBSTACLE_TAPE_ERASE_PX = 14  # half-width of the corridor blanked along each fitted red line (bottom row;
-                             # it narrows toward the horizon with the lane width)
+# The orange box is brighter and more saturated than the wooden door in the
+# current hallway. Blob shape checks reject thin floor tape.
+OBSTACLE_HSV_RANGES = [((3, 205, 180), (16, 255, 255))]
 OBSTACLE_MIN_WIDTH_PX = 10   # blobs thinner than this are tape or noise, not a printed obstacle
 OBSTACLE_ROI_TOP = 0.30      # ignore the top 30% of the image (tall objects still reach below it)
 OBSTACLE_MIN_AREA_FRAC = 0.002   # blobs smaller than 0.2% of the frame are noise
@@ -343,6 +323,8 @@ AVOID_WEAVE_GAP_CM = 90      # a box in the destination lane closer than this be
 AVOID_YAW_PREVIEW_S = 0.4    # check footprint as measured and commanded turns develop
 AVOID_CLEARANCE_CM = 2.0     # clearance beyond the outer wheel and the observed obstacle edge
 # The sharp pass, used when the smooth curve does not fit: turn on one wheel, drive straight, turn back.
+AVOID_TURN_DUTY_PCT = 74.0   # steady duty cap while executing the sharp obstacle pass
+AVOID_TURN_START_MIN_CM = 20.0  # minimum obstacle distance to start a sharp pass
 AVOID_TURN_MARGIN_CM = 4.0   # finish the shift this much earlier still (reaction delay, wheel scrub)
 AVOID_SPARE_CM = 4.0         # aim this much past the clearance when the box reaches into the next lane.
                              # 1.5 until 2026-12-05: a 12.6 cm box 1 cm right of centre needed a 19 cm shift and
@@ -488,8 +470,8 @@ DUTY_MIN_PCT = 25.0          # a wheel asked for less duty than this is sent as 
 # The right motor on this PCB does not turn below ~55-60 %; the left is fine (0 = off).
 RIGHT_DUTY_FLOOR_PCT = 55.0
 LEFT_DUTY_FLOOR_PCT = 0.0
-CHANGE_GAIN = 7.0            # a lane change asks for this many times pure pursuit's turn rate ...
-CHANGE_MAX_OMEGA = 1.0       # ... up to this many rad/s
+CHANGE_GAIN = 2.0            # a lane change asks for this many times pure pursuit's turn rate ...
+CHANGE_MAX_OMEGA = 0.8       # ... up to this many rad/s
 # The gyro and orientation. They are read by the microcontroller (sketch_r3/sketch_r3.ino) over I2C at 0x4A and sent up.
 IMU_YAW_AXIS = "up"          # "up" = work out which way is up from the sensor's own orientation, so any mounting
                              # works (upside down, tilted). "x", "y" or "z" take that gyro axis as it is.

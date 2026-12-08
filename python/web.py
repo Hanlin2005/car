@@ -133,6 +133,7 @@ _PAGE = r"""<!DOCTYPE html>
   #lane-text { color: #c8c2b2; font-size: 14px; min-width: 7em; }
   details { margin: 12px 0 0; }
   summary { cursor: pointer; color: #c8c2b2; font-weight: 600; font-size: 15px; }
+  #color-preview[hidden] { display: none; }
   img.birdseye { display: block; margin: 8px auto 0; max-width: 100%; height: auto;
                  image-rendering: pixelated; background: #000; }
   #help { color: #c8c2b2; margin: 10px 0 4px; min-height: 2.8em; font-size: 14px; }
@@ -379,17 +380,22 @@ _PAGE = r"""<!DOCTYPE html>
       <p class="note">The points are saved on the car (row-distance-points.json in the app folder), so I can read them. The fit keeps the camera height from config and adjusts the horizon (and the focal length with 3 or more points).</p>
     </details>
 
-    <details class="opt" data-modes="drive merge_test">
-      <summary>Hue calibration</summary>
+    <details class="opt" id="color-calibration" data-modes="drive merge_test">
+      <summary>Color calibration</summary>
       <label class="check">
         <input id="hue-enabled" type="checkbox" disabled>
         Hue calibration
       </label>
-      <label class="speed">Hue offset
+      <label class="speed">Tape hue offset
         <input id="hue-offset" type="range" min="-90" max="90" step="1" value="0" disabled>
         <span id="hue-value">0°</span>
       </label>
-      <p id="hue-status" class="note" role="status">Adjust while parked until the preview highlights both tapes.</p>
+      <label class="check">
+        <input id="color-preview-enabled" type="checkbox">
+        Strong color preview
+      </label>
+      <img id="color-preview" class="birdseye" alt="Highlighted tape and orange obstacle pixels" hidden>
+      <p id="hue-status" class="note" role="status">Adjust while parked. Orange highlights show pixels used to find obstacles.</p>
     </details>
 
     <details class="opt" id="obstacle-panel" data-modes="drive merge_test">
@@ -623,6 +629,17 @@ const hueEnabled = document.getElementById("hue-enabled");
 const hueOffset = document.getElementById("hue-offset");
 const hueValue = document.getElementById("hue-value");
 const hueStatus = document.getElementById("hue-status");
+const colorCalibration = document.getElementById("color-calibration");
+const colorPreviewEnabled = document.getElementById("color-preview-enabled");
+const colorPreview = document.getElementById("color-preview");
+function showColorPreview() {
+  const show = colorCalibration.open && colorPreviewEnabled.checked;
+  colorPreview.hidden = !show;
+  if (show) colorPreview.src = "/color-preview.mjpg";
+  else colorPreview.removeAttribute("src");
+}
+colorPreviewEnabled.addEventListener("change", showColorPreview);
+colorCalibration.addEventListener("toggle", showColorPreview);
 let savedHue = null;
 const modeSelect = document.getElementById("mode-select");
 const help = document.getElementById("help");
@@ -1603,7 +1620,7 @@ def _apply(left, right):
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         path = self.path.split("?", 1)[0]
-        if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/tapemap.mjpg", "/tapemap-clear", "/obstacles.mjpg", "/raw.jpg", "/mode", "/run",
+        if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/tapemap.mjpg", "/tapemap-clear", "/obstacles.mjpg", "/color-preview.mjpg", "/raw.jpg", "/mode", "/run",
                     "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/base-duty", "/tune", "/merge", "/merge-test", "/one-motor",
                     "/all-lights", "/lane-change", "/scene"):
             return
@@ -1662,6 +1679,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._stream(vision.latest_tapemap)
             elif url.path == "/obstacles.mjpg":
                 self._stream(vision.latest_obstacle_mask)
+            elif url.path == "/color-preview.mjpg":
+                self._stream(vision.latest_color_preview)
             elif url.path == "/raw.jpg":
                 # The camera frame with no overlay, for color tuning.
                 _fid, frame = vision.latest_frame()

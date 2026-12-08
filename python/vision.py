@@ -30,13 +30,14 @@ def set_lane_hint(pos):
         _lane_hint["t"] = time.monotonic()
 _state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
           "birdseye": None, "tapemap": None, "obstacles": [], "obstacle_mask": None,
-          "obstacle_debug": {}, "brightness": None, "brightness_time": 0.0,
+          "obstacle_debug": {}, "color_preview": None, "brightness": None, "brightness_time": 0.0,
           "scene": None}
 _stream_wanted = 0.0      # monotonic time the camera video was last asked for
 _birdseye_wanted = 0.0    # monotonic time the top-down view was last asked for
 _map_wanted = 0.0         # the same for the tape map
 _map_clear = False
 _mask_wanted = 0.0        # monotonic time the obstacle mask preview was last asked for
+_color_preview_wanted = 0.0
 _started = False
 _reset_track = False
 _calibration_lock = threading.Lock()
@@ -218,6 +219,14 @@ def latest_obstacle_mask():
         return _state["obstacle_mask"]
 
 
+def latest_color_preview():
+    """Keep the calibration preview active while the browser is reading it."""
+    global _color_preview_wanted
+    with _lock:
+        _color_preview_wanted = time.monotonic()
+        return _state["color_preview"]
+
+
 def camera_ok():
     with _lock:
         return _state["jpeg"] is not None
@@ -281,7 +290,7 @@ def _loop():
             detector.expected_pos = hint
             lane = detector.detect(frame, hue_offset=offset)
             t_detect = time.monotonic()
-            found = obstacles.detect(frame, detector, lane=lane, hue_offset=offset)
+            found = obstacles.detect(frame, detector, lane=lane)
             t_obst = time.monotonic()
             inertial.observe(lane, found, t_obst)
             scene = None
@@ -305,6 +314,7 @@ def _loop():
                 video_watched = now - _stream_wanted < 2.0
                 top_watched = now - _birdseye_wanted < 2.0
                 mask_watched = now - _mask_wanted < 2.0
+                color_watched = now - _color_preview_wanted < 2.0
                 need_first_jpeg = _state["jpeg"] is None
 
             # The tape map is only for the page too, but it has to follow every frame to keep its memory.
@@ -333,15 +343,25 @@ def _loop():
             # The overlay and JPEGs are only for the page. Skip them when
             # nothing is watching (the first one is always made, so
             # camera_ok() turns true).
-            jpeg = mask_jpeg = top = None
+            jpeg = mask_jpeg = color_jpeg = top = None
             draw_due = now - last_draw >= 1.0 / config.STREAM_FPS
-            drew = need_first_jpeg or ((video_watched or top_watched or mask_watched) and draw_due)
+            drew = need_first_jpeg or ((video_watched or top_watched or mask_watched or color_watched) and draw_due)
             if drew:
                 last_draw = now
                 if mask_watched:
                     m_ok, m_buf = cv2.imencode(".jpg", obstacles.preview(frame),
                                                [int(cv2.IMWRITE_JPEG_QUALITY), 60])
                     mask_jpeg = m_buf.tobytes() if m_ok else None
+                if color_watched:
+                    preview = cv2.convertScaleAbs(frame, alpha=0.2)
+                    if detector.debug is not None:
+                        roi = preview[detector.debug["roi_top"]:]
+                        for mask_name, color in (("left_mask", "red"), ("right_mask", "yellow")):
+                            roi[detector.debug[mask_name] > 0] = config.TAPE_DISPLAY[color][2]
+                    if obstacles.mask is not None:
+                        preview[obstacles.mask > 0] = (0, 140, 255)
+                    color_ok, color_buf = cv2.imencode(".jpg", preview)
+                    color_jpeg = color_buf.tobytes() if color_ok else None
                 shown = detector.draw(frame) if config.SHOW_LANES else frame.copy()
                 if config.SHOW_OBSTACLES:
                     shown = obstacles.draw(shown)
@@ -369,6 +389,8 @@ def _loop():
                 # A watched image keeps its last frame until the next redraw.
                 if drew or not mask_watched:
                     _state["obstacle_mask"] = mask_jpeg
+                if drew or not color_watched:
+                    _state["color_preview"] = color_jpeg
                 if drew or not top_watched:
                     _state["birdseye"] = top
 

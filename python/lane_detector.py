@@ -247,7 +247,7 @@ class LaneDetector:
 
         self.debug = {"roi_top": roi_top, "left": left, "right": right,
                       "lane": lane_kind, "confirmed": confirmed, "pos": pos,
-                      "left_extra": [line for line in reds if line is not left],
+                      "left_extra": [line for line in reds if line is not left and line is not right],
                       "right_extra": [line for line in yellows
                                       if line is not left and line is not right],
                       "left_mask": red_mask, "right_mask": yellow_mask,
@@ -882,15 +882,10 @@ class LaneDetector:
         return has_left, has_right
 
     def draw(self, frame):
-        """Draw the last detection on a copy of the frame (for the video).
-
-        Red/yellow tint = pixels that matched each color. Thick red/yellow
-        lines = the fitted lane lines. Green = lane center. White tick =
-        image center (where the car is pointing).
-        """
+        """Draw fitted tape lines and the lane center on a copy of the camera frame."""
         if frame is None or self._cv2 is None:
             return frame
-        cv2, np = self._cv2, self._np
+        cv2 = self._cv2
         out = frame.copy()
         h, w = out.shape[:2]
         d = self.debug
@@ -898,39 +893,20 @@ class LaneDetector:
             self._label(out, "NO LANE", (0, 0, 255))
             return out
         y_bot = h - 1
-        top = d["roi_top"]
-
-        # Tint the matched pixels so color tuning is easy to see.
-        roi = out[top:]
-        tint = getattr(config, "TAPE_DISPLAY", {"red": ("", "", (0, 0, 255)), "yellow": ("", "", (0, 255, 255))})
-        for mask, color in ((d["left_mask"], tint["red"][2]), (d["right_mask"], tint["yellow"][2])):
-            roi[mask > 0] = (0.4 * roi[mask > 0] + 0.6 * np.array(color)).astype(np.uint8)
-
-        cv2.line(out, (0, top), (w, top), (200, 200, 200), 1)
-        for line in d.get("left_extra", []):
-            cv2.line(out, (int(line.x_at(top)), top),
-                     (int(line.x_at(y_bot)), y_bot), (80, 80, 180), 1)
-        for line in d.get("right_extra", []):
-            cv2.line(out, (int(line.x_at(top)), top),
-                     (int(line.x_at(y_bot)), y_bot), (0, 180, 180), 1)
         lane = d.get("lane", 0)
         disp = getattr(config, "TAPE_DISPLAY", {"red": ("red", "#ff6c69", (0, 0, 255)),
                                                  "yellow": ("yellow", "#eaca6e", (0, 255, 255))})
         lc, rc = lane_pair(lane)
         left_color = disp[lc][2]
         right_color = disp[rc][2]
+        for color, key in (("red", "left_extra"), ("yellow", "right_extra")):
+            for line in d[key]:
+                cv2.line(out, (round(line.x_at(line.y_top)), line.y_top),
+                         (round(line.x_at(line.y_bottom)), line.y_bottom), disp[color][2], 2, cv2.LINE_AA)
         for line, color in ((d["left"], left_color), (d["right"], right_color)):
             if line:
-                cv2.line(out, (int(line.x_at(top)), top),
-                         (int(line.x_at(y_bot)), y_bot), color, 3)
-                # The tape as sampled, near to far: filled dots where the straight fit used the
-                # sample, hollow ones beyond (the tape bends away there). Where the thick fitted
-                # line and the dots part is the bend.
-                pts = [(int(x), int(y)) for y, x in line.points]
-                if len(pts) >= 2:
-                    cv2.polylines(out, [np.array(pts, np.int32)], False, (255, 255, 255), 1, cv2.LINE_AA)
-                for i, p in enumerate(pts):
-                    cv2.circle(out, p, 3, (255, 255, 255), -1 if i < line.fitted else 1, cv2.LINE_AA)
+                cv2.line(out, (round(line.x_at(line.y_top)), line.y_top),
+                         (round(line.x_at(line.y_bottom)), line.y_bottom), color, 3, cv2.LINE_AA)
         if "center_bot" in d:
             cv2.line(out, (int(d["center_look"]), d["y_look"]),
                      (int(d["center_bot"]), y_bot), (0, 255, 0), 2)

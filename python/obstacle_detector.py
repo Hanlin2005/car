@@ -46,7 +46,7 @@ class ObstacleDetector:
         self.mask = None         # last orange mask (full frame), for the preview
         self.debug = {}          # why blobs were dropped on the last frame, for /status
 
-    def detect(self, frame, lane_detector, lane=None, hue_offset=0):
+    def detect(self, frame, lane_detector, lane=None):
         """Find orange blobs. Returns the obstacles, nearest first.
 
         lane_detector supplies the camera pose (horizon row and lane width in
@@ -60,14 +60,11 @@ class ObstacleDetector:
         h, w = frame.shape[:2]
         roi_top = int(h * config.OBSTACLE_ROI_TOP)
         hsv = cv2.cvtColor(cv2.GaussianBlur(frame, (5, 5), 0), cv2.COLOR_BGR2HSV)
-        if hue_offset:
-            hsv[:, :, 0] = (hsv[:, :, 0].astype(np.int16) + hue_offset) % 180
         mask = None
         for lo, hi in config.OBSTACLE_HSV_RANGES:
             part = cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
             mask = part if mask is None else cv2.bitwise_or(mask, part)
         mask[:roi_top, :] = 0
-        self._erase_tape(mask, lane_detector, w, h)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self._kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self._kernel, iterations=2)
         self.mask = mask
@@ -109,13 +106,15 @@ class ObstacleDetector:
                     bottom_row = y + int(ok[-1])
             if pose is not None:
                 floor = LaneDetector._to_floor(x + bw / 2, bottom_row, w, h, pose)
-                if floor is not None:
-                    lateral, forward = floor
-                    edge = LaneDetector._to_floor(x, bottom_row, w, h, pose)
-                    half_width = lateral - edge[0] if edge is not None else 0.0
-                    if forward > config.OBSTACLE_MAX_RANGE_CM:
-                        rejected.append(["far", x, y, bw, bh, round(forward, 1)])
-                        continue               # too far to be real at this size
+                if floor is None:
+                    rejected.append(["above floor", x, y, bw, bh])
+                    continue
+                lateral, forward = floor
+                edge = LaneDetector._to_floor(x, bottom_row, w, h, pose)
+                half_width = lateral - edge[0] if edge is not None else 0.0
+                if forward > config.OBSTACLE_MAX_RANGE_CM:
+                    rejected.append(["far", x, y, bw, bh, round(forward, 1)])
+                    continue
             lane_pos = lane_index = None
             if forward is not None and lane is not None:
                 car_pos = lane.lane_pos
@@ -149,41 +148,6 @@ class ObstacleDetector:
                                   o.forward_cm if o.forward_cm is not None else -o.area))
         self.obstacles = found
         return found
-
-    def _erase_tape(self, mask, lane_detector, w, h):
-        """Blank a corridor along every red tape line the lane detector
-        fitted this frame. The tape and the orange print share a hue under
-        dim light; the tape's geometry is known, the print's is not."""
-        d = getattr(lane_detector, "debug", None)
-        if not d:
-            return
-        lane = d.get("lane", 0)
-        lines = list(d.get("left_extra", []))
-        from lane_detector import lane_pair
-        lc, rc = lane_pair(lane)
-        if lc == "red" and d.get("left") is not None:
-            lines.append(d["left"])
-        if rc == "red" and d.get("right") is not None:
-            lines.append(d["right"])
-        if not lines:
-            return
-        cv2 = self._cv2
-        half = getattr(config, "OBSTACLE_TAPE_ERASE_PX", 14)
-        horizon = lane_detector.horizon_row
-        if horizon is None:
-            horizon = config.LANE_HORIZON_FRAC * h
-        top = int(max(0, horizon))
-        bottom = h - 1
-        span = max(1.0, bottom - horizon)
-        for line in lines:
-            # Draw the corridor as short thick segments so it narrows with
-            # perspective: full width at the bottom row, a few px near the horizon.
-            y = bottom
-            while y > top:
-                y2 = max(top, y - 12)
-                t = max(3, int(round(2 * half * (y - horizon) / span)))
-                cv2.line(mask, (int(line.x_at(y)), y), (int(line.x_at(y2)), y2), 0, t)
-                y = y2
 
     @staticmethod
     def _pose(lane_detector, w, h):
