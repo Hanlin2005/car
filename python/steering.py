@@ -46,8 +46,8 @@ DIFFERENTIAL = True         # hybrid (Pi + Uno R3 over serial): applied in hardw
                             # wheel); duty commands get Differential.split with the encoder PI on top.
 TRACK_CM = 13.97            # rear tyre centre to rear tyre centre. OLD chassis value: measure.
 WHEELBASE_CM = 16.5         # front axle to rear axle, measured 2026-12-08 (6.5 in)
-MAX_STEER_LEFT_DEG = 30.0   # wheel angle at SERVO_LEFT_US (720): 655 us of travel. ESTIMATE: measure.
-MAX_STEER_RIGHT_DEG = 15.0  # wheel angle at SERVO_RIGHT_US (1680): only 305 us of travel. ESTIMATE: measure.
+MAX_STEER_LEFT_DEG = 26.1   # wheel angle at SERVO_LEFT_US (720), from driven circles (pi/STEERING_CALIBRATION.md)
+MAX_STEER_RIGHT_DEG = 20.4  # wheel angle at SERVO_RIGHT_US (1680), from driven circles
 CORNER_SERVO_KFB = 0.4      # corners: extra servo fraction per rad/s the gyro is short of the wanted rate
 # Rough motor line (old car), used only for the first guess of the split: the encoders correct it.
 LINE_CMPS_PER_PCT = 0.95
