@@ -132,11 +132,22 @@ def clamp_us(us):
     return int(max(SERVO_MIN_US, min(SERVO_MAX_US, round(us))))
 
 
+SERVO_DEADBAND_US = 110     # linkage play: pulses closer than this to centre do not move the wheels on the floor
+                            # (2026-12-08 sweep: nothing at 100 us either side, slight movement at 125). Commands
+                            # start from here so small corrections reach the wheels.
+SERVO_DEADBAND_MIN = 0.02   # requests below this fraction of lock are treated as straight (no dither at centre)
+
+
 def servo_us_for(turn_left):
     """turn_left: -1 (full right) .. +1 (full left). Returns the servo pulse in microseconds."""
     turn_left = max(-1.0, min(1.0, turn_left))
+    if abs(turn_left) < SERVO_DEADBAND_MIN:
+        return clamp_us(SERVO_CENTER_US)
     end = SERVO_LEFT_US if turn_left >= 0 else SERVO_RIGHT_US
-    return clamp_us(SERVO_CENTER_US + abs(turn_left) * (end - SERVO_CENTER_US))
+    span = abs(end - SERVO_CENTER_US)
+    dead = min(SERVO_DEADBAND_US, 0.5 * span)
+    sign = 1 if end > SERVO_CENTER_US else -1
+    return clamp_us(SERVO_CENTER_US + sign * (dead + abs(turn_left) * (span - dead)))
 
 
 class HardwareServo:
