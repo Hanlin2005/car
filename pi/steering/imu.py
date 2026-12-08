@@ -8,6 +8,8 @@ import math
 import threading
 import time
 
+import pins
+
 IMU_ADDRESS = 0x4A
 RETRY_S = 1.0
 SILENT_S = 0.5               # no new report for this long: start the sensor again
@@ -24,12 +26,11 @@ def _euler_deg(qx, qy, qz, qw):
 
 
 def _connect():
-    import board
-    import busio
+    from adafruit_extended_bus import ExtendedI2C
     from adafruit_bno08x import (BNO_REPORT_GAME_ROTATION_VECTOR, BNO_REPORT_GYROSCOPE,
                                  BNO_REPORT_LINEAR_ACCELERATION)
     from adafruit_bno08x.i2c import BNO08X_I2C
-    bno = BNO08X_I2C(busio.I2C(board.SCL, board.SDA, frequency=400000), address=IMU_ADDRESS)
+    bno = BNO08X_I2C(ExtendedI2C(pins.IMU_I2C_BUS), address=IMU_ADDRESS)
     bno.enable_feature(BNO_REPORT_GYROSCOPE)
     bno.enable_feature(BNO_REPORT_GAME_ROTATION_VECTOR)
     bno.enable_feature(BNO_REPORT_LINEAR_ACCELERATION)

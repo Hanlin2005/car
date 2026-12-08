@@ -61,13 +61,14 @@ from the lines in view while the car is parked. Obstacles are orange only. All s
 | Signal | GPIO | Pin |
 | --- | --- | --- |
 | Left motor IN1 / IN2 | 17 / 27 | 11 / 13 |
-| Right motor IN1 / IN2 | 22 / 23 | 15 / 16 |
+| Right motor IN1 / IN2 | 22 / 13 | 15 / 33 |
 | Left encoder A / B | 5 / 6 | 29 / 31 |
 | Right encoder A / B | 16 / 20 | 36 / 38 |
-| Rear lamps 1 / 2, headlights | 24 / 25 / 26 | 18 / 22 / 37 |
+| Rear lamps 1 / 2, headlights | 21 / 25 / 26 | 40 / 22 / 37 |
 | Steering servo signal (steering app) | 18 | 12 |
 | Lidar TX to Pi RX | 15 (UART RX) | 10 |
-| Gyro, distance and light sensors | 2 (SDA), 3 (SCL) | 3, 5 |
+| Gyro (BNO085) | 23 (SDA), 24 (SCL) | 16, 18 |
+| Distance and light sensors | 2 (SDA), 3 (SCL) | 3, 5 |
 
 The Pi's pins are 3.3 V only. Power the motors (DRV8833 VM) and the servo (MG995, 4.8-7.2 V,
 over 1 A) from the battery or their own supply, never from the Pi's pins, and join all grounds.
@@ -100,5 +101,5 @@ has run on the Pi's real pins yet. Likely first problems:
 - A motor turns the wrong way: swap its IN1/IN2 in `pins.py`.
 - An encoder counts the wrong way: flip its `INVERT_` flag in `pins.py` (car app).
 - The gyro does not appear: the BNO085 is known to be fussy on the Pi's I2C. Without it, corner
-  turns and obstacle passing do not work. Check `i2cdetect -y 1` shows 0x4A.
+  turns and obstacle passing do not work. Check `i2cdetect -y 3` shows 0x4A.
 - Lidar shows nothing: check `/dev/serial0` is the real UART and the console is off.

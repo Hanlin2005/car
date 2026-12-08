@@ -6,8 +6,11 @@ names), not the position on the 40-pin header. They are the same suggested pins 
 LEFT_IN1 = 17            # DRV8833 AIN1
 LEFT_IN2 = 27            # DRV8833 AIN2
 RIGHT_IN1 = 22           # DRV8833 BIN2
-RIGHT_IN2 = 23           # DRV8833 BIN1
+RIGHT_IN2 = 13           # DRV8833 BIN1
 PWM_HZ = 2000            # lgpio times motor PWM in software, up to 10 kHz
+
+# Gyro (BNO085): GPIO23 SDA, GPIO24 SCL, a software I2C bus that setup.sh turns on.
+IMU_I2C_BUS = 3
 
 # Steering servo signal. GPIO18 is a hardware PWM pin: the pulse is timed by the chip, so the
 # servo does not twitch. Turn the hardware PWM on once (then reboot):
@@ -21,7 +24,7 @@ SERVO_PWM_CHANNEL = 0
 # light. On the Pi power the servo from its own 5-6 V supply (common ground with the Pi) and
 # set this to False if the lamps do not need to be on.
 LAMPS_ON = True
-REAR_LIGHT_1 = 24
+REAR_LIGHT_1 = 21
 REAR_LIGHT_2 = 25
 HEADLIGHTS = 26
 

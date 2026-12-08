@@ -128,14 +128,13 @@ class Imu:
         self.error = ""
 
     def _connect(self):
-        import board
-        import busio
+        from adafruit_extended_bus import ExtendedI2C
         from adafruit_bno08x import (BNO_REPORT_GAME_ROTATION_VECTOR, BNO_REPORT_GYROSCOPE,
                                      BNO_REPORT_LINEAR_ACCELERATION)
         from adafruit_bno08x.i2c import BNO08X_I2C
         if pins.IMU_RESET is not None:
             self._reset_pin()
-        i2c = busio.I2C(board.SCL, board.SDA, frequency=400000)
+        i2c = ExtendedI2C(pins.IMU_I2C_BUS)
         bno = BNO08X_I2C(i2c, address=pins.IMU_ADDRESS)
         bno.enable_feature(BNO_REPORT_GYROSCOPE)
         bno.enable_feature(BNO_REPORT_GAME_ROTATION_VECTOR)
