@@ -423,6 +423,9 @@ MERGE_SLOWDOWN = 0.0         # how much a sharper merge also slows down: speed d
 # --- 90 degree corners (corner.py) ---
 CORNER_TURN = 1              # see a corner ahead, then drive it from memory on the gyro and encoders
 CORNER_ANGLE_DEG = 90.0      # how far to rotate
+CORNER_ANGLE_FROM_SIGHT = True   # rotate by the bend angle measured when the corner was sighted (2026-12-08)
+CORNER_ANGLE_MIN_DEG = 30.0      # ... clamped to this range; CORNER_ANGLE_DEG is used when no angle was measured
+CORNER_ANGLE_MAX_DEG = 120.0
 # CORNER_RADIUS_CM (the turn point sits this far before the new lane's centreline) is derived below
 # from the wheel geometry: see after CORNER_MAX_REVERSE_PCT.
 CORNER_CAMERA_TO_AXLE_CM = 0.0   # camera to drive axle, along the car. 2026-12-05: the lens sits directly above the axle (was an 8 cm guess)
@@ -506,6 +509,7 @@ CORNER_ASSUMED_SPEED_CMPS = 20.0   # used only if the encoders read nothing (Dec
 CORNER_ENCODER_TIMEOUT_S = 0.4     # encoders frozen this long while driving -> use the assumed speed
 CAMERA_LIGHT_THRESHOLD = 45  # average camera luminance (0–255) that turns on the lamps
 BASE_DUTY_PCT = 60.0         # duty % both wheels share in lane following (page slider). 0 = observe: wheels off
+BEND_FEEDFORWARD = 0.6       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off)
 BEND_LOOKAHEAD_CM = 65.0     # only use visible tape samples within this distance
 BEND_SLOW_RADIUS_CM = 85.0   # start reducing duty at this radius
 BEND_TIGHT_RADIUS_CM = 30.0  # give the full reduction at or below this radius

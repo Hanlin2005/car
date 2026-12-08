@@ -44,6 +44,7 @@ class LaneInfo:
     lane_pos: float = None    # car's sideways position in lane widths from
                               # the left red line (0..3), from the floor fit
     bend_curvature: float = 0.0  # peak visible tape curvature, in 1/cm
+    bend_direction: int = 0      # +1 the tape bends to the right ahead, -1 left, 0 straight/unknown
     lane_map: dict = field(default_factory=dict)
     tape_observations: tuple = ()  # (color, signed distance in cm, lane angle) for each robust fit
     corner: object = None     # corner.CornerSight for a corner coming up, or None
@@ -110,6 +111,7 @@ class LaneDetector:
         # Lane width in pixels at the bottom row, learned when both lines are
         # visible. Used to place the missing line when only one is seen.
         self._lane_px = None
+        self._bend_direction = 0
         # Horizon row (where the lane lines meet), learned the same way.
         self._horizon = None
         # The pair followed last frame, so a second line of the same color
@@ -354,6 +356,7 @@ class LaneDetector:
                         lane_confirmed=confirmed,
                         lane_pos=pos,
                         bend_curvature=self._bend_curvature(left, right, w, h),
+                        bend_direction=self._bend_direction,
                         ahead_cm=ahead_cm,
                         lane_map=lane_map,
                         corner=self._corner(red_mask, yellow_mask, roi_top, w, h,
@@ -483,6 +486,7 @@ class LaneDetector:
         if pose is None:
             return 0.0
         peak = 0.0
+        self._bend_direction = 0
         for line in (left, right):
             if line is None or len(line.points) < 4:
                 continue
@@ -496,7 +500,10 @@ class LaneDetector:
             a, b, _ = self._np.polyfit(zs, xs, 2)
             near_slope, far_slope = b, 2 * a * zs[-1] + b
             min_slope = 0.0 if near_slope * far_slope <= 0 else min(abs(near_slope), abs(far_slope))
-            peak = max(peak, abs(2 * a) / (1 + min_slope**2)**1.5)
+            k = abs(2 * a) / (1 + min_slope**2)**1.5
+            if k > peak:
+                peak = k
+                self._bend_direction = 1 if a > 0 else -1      # x grows to the right: a > 0 bends right
         return peak
 
     def _floor_lines(self, reds, yellows, w, h, roi_top):

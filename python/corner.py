@@ -29,6 +29,7 @@ class CornerSight:
     direction: int       # +1 right, -1 left
     offset: float = None   # car right of lane center, from the straight tape before the bend
     heading: float = None  # nose right of the lane, same source
+    angle_rad: float = None  # how far the tape turns at the bend (sighted, radians, >= 0)
 
 
 # ----- seeing it -----
@@ -95,21 +96,22 @@ def find(cv2, np, mask, roi_top, width, height, pose):
         if angle < math.radians(config.CORNER_MIN_ANGLE_DEG):
             continue
         onset = float(np.percentile(z[far], 5))
-        found.append((direction, onset, float(slope), float(start)))
+        found.append((direction, onset, float(slope), float(start), float(angle)))
 
     if not found or len({f[0] for f in found}) != 1:
         return None
     direction = found[0][0]
     heading = -math.atan(sum(f[2] for f in found) / len(found))
     centers = []
-    for _d, _onset, slope, start in found:
+    for _d, _onset, slope, start, _angle in found:
         side = 1 if start > 0 else -1      # which side of the car this tape is on
         centers.append((start - side * 0.5 * config.LANE_WIDTH_CM * math.hypot(1.0, slope)) * math.cos(heading))
     offset = -sum(centers) / len(centers)
     # The inside tape has the sharp corner, so its distance is the better one.
     inner = [f for f in found if f[3] * direction > 0]
     onset = min(f[1] for f in (inner or found))
-    return CornerSight(onset, direction, offset, heading)
+    angles = sorted(f[4] for f in found)
+    return CornerSight(onset, direction, offset, heading, angles[len(angles) // 2])
 
 
 # ----- driving it -----
@@ -129,6 +131,7 @@ class CornerTurn:
         self._z = 0.0            # forward position relative to the intersection of lane centers
         self._exit_angle = 0.0   # signed direction of the outgoing lane in the incoming frame
         self._lane_index = None
+        self._sight_angle = None   # bend angle measured when the corner was sighted (radians)
         self.message = ""        # why the last corner ended
         self.failed = False      # gave up: the car must stay stopped
         self._seen = []          # recent sightings while waiting to be sure
@@ -252,6 +255,7 @@ class CornerTurn:
             if not self._confirm(sight):
                 return None
             self._lane_index = lane_index
+            self._sight_angle = getattr(sight, "angle_rad", None) if sight is not None else None
             # The sighting is already expressed at the current frame time.
             step = dt = 0.0
 
@@ -290,8 +294,15 @@ class CornerTurn:
             self._next(TURN)
             self.turned = 0.0
             self._integral = 0.0
-            self.target = math.radians(config.CORNER_ANGLE_DEG) - self.direction * self.theta
-            self._exit_angle = self.direction * math.radians(config.CORNER_ANGLE_DEG)
+            turn_deg = config.CORNER_ANGLE_DEG
+            if getattr(config, "CORNER_ANGLE_FROM_SIGHT", True) and self._sight_angle:
+                # Rotate by the angle the tape was seen to turn, not a fixed 90: a 45 deg kink
+                # and a 90 deg corner then use the same code (2026-12-08).
+                turn_deg = max(config.CORNER_ANGLE_MIN_DEG,
+                               min(config.CORNER_ANGLE_MAX_DEG, math.degrees(self._sight_angle)))
+            self.turn_deg = turn_deg
+            self.target = math.radians(turn_deg) - self.direction * self.theta
+            self._exit_angle = self.direction * math.radians(turn_deg)
             self._z = -(self.to_turn + config.CORNER_RADIUS_CM)
 
         if self.phase == TURN:
