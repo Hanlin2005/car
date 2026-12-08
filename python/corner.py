@@ -19,6 +19,7 @@ direction +1 = right-hand corner, -1 = left-hand corner.
 import math
 from dataclasses import dataclass
 
+import ackermann
 import car_link
 import config
 
@@ -191,8 +192,6 @@ class CornerTurn:
         self._phase_start = 0.0
         self._no_gyro = 0.0
         self._good = 0
-        self._integral = 0.0
-        self._rotation_rate = 0.0
         self._aims = []              # camera estimates of how far to rotate, from consecutive frames
         self._aim_offset = None      # where the camera last put the car in the new lane
         self.camera_target = False   # the rotation now ends where the camera says the new lane is
@@ -235,8 +234,7 @@ class CornerTurn:
         return self.phase == TURN
 
     def hold_turn(self):
-        """The wheels are not obeying the steering (starting from rest): build nothing up."""
-        self._integral = 0.0
+        """The wheels are not obeying the steering (starting from rest). Nothing here builds up."""
 
     @property
     def active(self):
@@ -294,8 +292,8 @@ class CornerTurn:
 
         rate / source: turn rate (+ = left) and where it came from. moving: the
         wheels were commanded last tick. allowed: a new corner may start now.
-        base_duty: 0 pauses the corner (obstacle, e-stop). steer(wanted_rate,
-        rate, base, dt) -> (left, right) is the normal turn-rate loop.
+        base_duty: 0 pauses the corner (obstacle, e-stop). steer(kappa, duty) ->
+        (left, right) is LaneFollower.steer.
         """
         dt = max(0.0, min(dt, 0.2))
         self._last_rate = float(rate) if (source == "imu" and rate is not None) else 0.0
@@ -344,17 +342,16 @@ class CornerTurn:
             self.to_turn -= forward_step
             if sight is not None and sight.direction == self.direction \
                     and sight.distance_cm >= config.CORNER_REFINE_MIN_CM:
-                fresh = self._to_turn_from(sight)
+                fresh = self._to_turn_from(sight, self._sight_angle)
                 if abs(fresh - self.to_turn) < config.CORNER_MATCH_CM:
                     self.to_turn += 0.3 * (fresh - self.to_turn)
                     self._correct(sight.offset, sight.heading, 0.2)
             if self.to_turn > 0.0:
                 if self._phase_time > config.CORNER_APPROACH_TIMEOUT_S:
                     return self._fail("never reached the turn point")
-                return self._hold_lane(rate, min(base_duty, config.CORNER_DUTY_PCT), dt, steer)
+                return self._hold_lane(min(base_duty, config.CORNER_DUTY_PCT), steer)
             self._next(TURN)
             self.turned = 0.0
-            self._integral = 0.0
             turn_deg = config.CORNER_ANGLE_DEG
             if getattr(config, "CORNER_ANGLE_FROM_SIGHT", True) and self._sight_angle:
                 # Rotate by the angle the tape was seen to turn, not a fixed 90: a 45 deg kink
@@ -364,7 +361,7 @@ class CornerTurn:
             self.turn_deg = turn_deg
             self.target = math.radians(turn_deg) - self.direction * self.theta
             self._exit_angle = self.direction * math.radians(turn_deg)
-            self._z = -(self.to_turn + config.CORNER_RADIUS_CM)
+            self._z = -(self.to_turn + self._tangent(self.direction, self._sight_angle))
 
         if self.phase == TURN:
             self._aim_by_camera(lane)
@@ -377,7 +374,7 @@ class CornerTurn:
             if left_to_go - max(0.0, got) * config.CORNER_COAST_S > 0.0:
                 if self._phase_time > config.CORNER_TURN_TIMEOUT_S:
                     return self._fail("turn did not finish")
-                return self._rotate(left_to_go, got, dt, min(base_duty, config.CORNER_DUTY_PCT))
+                return self._rotate(min(base_duty, config.CORNER_DUTY_PCT), steer)
             # Finishing the rotation says which way we face. It does not put
             # the axle on the new centerline. Project its displacement onto
             # the outgoing lane's right axis to preserve any shortfall or overrun.
@@ -410,7 +407,7 @@ class CornerTurn:
             return None
         if self._odom - self._phase_start > config.CORNER_EXIT_MAX_CM:
             return self._fail("no lane after the turn")
-        return self._hold_lane(rate, min(base_duty, config.CORNER_DUTY_PCT), dt, steer)
+        return self._hold_lane(min(base_duty, config.CORNER_DUTY_PCT), steer)
 
     def _confirm(self, sight):
         """Start a corner once several sightings agree. A few missed frames between them are fine."""
@@ -433,7 +430,7 @@ class CornerTurn:
         self.direction = sight.direction
         self.x = sorted(s.offset for s, _ in self._seen)[len(self._seen) // 2]
         self.theta = sorted(s.heading for s, _ in self._seen)[len(self._seen) // 2]
-        self.to_turn = self._to_turn_from(CornerSight(middle, self.direction))
+        self.to_turn = self._to_turn_from(CornerSight(middle, self.direction), getattr(sight, "angle_rad", None))
         self._seen = []
         self._clear()
         self.phase = APPROACH
@@ -443,11 +440,22 @@ class CornerTurn:
         return True
 
     @staticmethod
-    def _to_turn_from(sight):
-        # The new lane's center is half a lane past the inside corner. A turn of
-        # radius R has to start R before that, measured at the axle.
+    def radius(direction):
+        """The arc this corner is driven on (direction +1 = right)."""
+        return max(config.CORNER_RADIUS_CM, ackermann.min_radius(left=direction < 0))
+
+    def _tangent(self, direction, angle=None):
+        """How far before the new lane's centreline an arc of that radius has to start."""
+        degrees = config.CORNER_ANGLE_DEG
+        if angle and getattr(config, "CORNER_ANGLE_FROM_SIGHT", True):
+            degrees = max(config.CORNER_ANGLE_MIN_DEG, min(config.CORNER_ANGLE_MAX_DEG, math.degrees(angle)))
+        return self.radius(direction) * math.tan(math.radians(degrees) / 2)
+
+    def _to_turn_from(self, sight, angle=None):
+        # The new lane's center is half a lane past the inside corner, and the
+        # arc has to start its tangent length before that, measured at the axle.
         return (sight.distance_cm + config.CORNER_CAMERA_TO_AXLE_CM
-                + 0.5 * config.LANE_WIDTH_CM - config.CORNER_RADIUS_CM)
+                + 0.5 * config.LANE_WIDTH_CM - self._tangent(sight.direction, angle))
 
     def _correct(self, offset, heading, blend):
         if offset is None or heading is None or abs(heading - self.theta) > config.CORNER_EXIT_HEADING:
@@ -455,42 +463,18 @@ class CornerTurn:
         self.x += blend * (offset - self.x)
         self.theta += blend * (heading - self.theta)
 
-    def _hold_lane(self, rate, duty, dt, steer):
+    def _hold_lane(self, duty, steer):
         # A remembered position can be far out after a wide turn. It may lean the car toward the
         # centre, never swing it round.
         across = max(-config.CORNER_EXIT_OFFSET_CM, min(config.CORNER_EXIT_OFFSET_CM, self.x))
         wanted = config.CORNER_HEADING_GAIN * self.theta + config.CORNER_OFFSET_GAIN * across
         wanted = max(-config.MAX_OMEGA, min(config.MAX_OMEGA, wanted))
-        return steer(wanted, rate, duty, dt)     # may push one wheel past duty: it stalls otherwise
+        return steer(wanted / max(config.NOMINAL_SPEED_CMPS, 1.0), duty)
 
-    def _rotate(self, left_to_go, got, dt, duty):
-        """Inside wheel first: it slows and reverses while the outside wheel keeps the corner duty.
-        Only what that cannot deliver (the gyro still short of the wanted rate) goes onto the
-        outside wheel. The tyres scrub hard in a turn, and a car held to the corner duty on both
-        wheels may not rotate at all."""
-        cruise = config.CORNER_RATE * duty / max(config.CORNER_DUTY_PCT, 1.0)
-        remaining = max(0.0, left_to_go - max(0.0, got) * config.CORNER_COAST_S)
-        target = min(cruise, max(config.CORNER_MIN_RATE, config.CORNER_TAPER_GAIN * remaining))
-        self._rotation_rate = min(target, self._rotation_rate + config.CORNER_YAW_ACCEL * dt)
-        error = self._rotation_rate - got
-        reverse = min(duty, config.CORNER_MAX_REVERSE_PCT)
-        limit = duty + reverse                            # all the inside wheel can give
-        headroom = max(0.0, config.DUTY_MAX_PCT - duty)   # what the outside wheel can add
-        feedback = config.CORNER_FF * self._rotation_rate + config.TURN_KP * error
-        if error < 0 or feedback + self._integral < limit + headroom:
-            self._integral = max(0.0, min(config.TURN_I_MAX, self._integral + config.TURN_KI * error * dt))
-        asked = max(0.0, feedback + self._integral)
-        inner = duty - min(limit, asked)
-        outer = duty + min(headroom, max(0.0, asked - limit))
-        # The drive loop raises a small duty on a wheel to that wheel's floor (the right wheel's is
-        # 55 %): an inside wheel asked for 5 % then creeps forward at 55 % and the "pivot" becomes a
-        # wide arc that lands the car a lane toward the inside (2026-12-07, right turns from lane 0).
-        # Below the floor the inside wheel stops instead.
-        inner_floor = max(config.DUTY_MIN_PCT,
-                          config.RIGHT_DUTY_FLOOR_PCT if self.direction > 0 else config.LEFT_DUTY_FLOOR_PCT)
-        if 0.0 < inner < inner_floor:
-            inner = 0.0
-        return (outer, inner) if self.direction > 0 else (inner, outer)
+    def _rotate(self, duty, steer):
+        """Drive the arc. The gyro says when to stop; its trim keeps the radius."""
+        curve = 1.0 / self.radius(self.direction)
+        return steer(-curve if self.direction > 0 else curve, duty)
 
     def _next(self, phase):
         self.phase = phase

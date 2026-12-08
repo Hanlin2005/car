@@ -351,7 +351,6 @@ AVOID_SPARE_CM = 4.0         # aim this much past the clearance when the box rea
 AVOID_TOUCH_CM = -1.5        # during the sharp pass, stop only if the car gets this close to the box.
                              # Negative = tolerate that much modelled overlap: the footprint's rear corner is a
                              # sharp rectangle and the pose is only good to a few cm (was 0.5).
-AVOID_TURN_PUSH_PCT_PER_S = 90.0  # extra duty per second while a one-wheel turn is not getting going
 AVOID_TURN_DONE_RAD = 0.08   # the turn back is finished when the heading is this close to the lane
 AVOID_PREFER_SIDE = "right"  # from the middle lane, pass on this side unless the box clearly sits on
                              # it (its position is more than AVOID_SIDE_MARGIN from the lane centre)
@@ -376,23 +375,17 @@ MERGE_SLOWDOWN = 0.0         # how much a sharper merge also slows down: speed d
                              # Merge 2.0x crosses in half the track at half the speed, so the turn
                              # rate the wheels need stays about the same and MAX_OMEGA is not hit.
                              # 0 keeps cruise speed through the change (old behaviour).
-# --- Turn-rate control (controller.py, turnrate.py) ---
-# The path planning only decides a wanted TURN RATE (rad/s). An inner loop adjusts the two wheels'
-# duty cycles with a PID until the turn rate the car is really making equals it. The real turn
-# rate is the BNO085 gyro (the camera's turn rate is the backup and a cross-check). There is no map
-# from a duty cycle to a linear speed or to a turn rate: the wheels sit either side of BASE_DUTY_PCT
-# and the PID widens the difference between them (left = base - D/2, right = base + D/2) until the
-# measured turn rate matches.
-#   D (right duty - left duty) = TURN_KP * error + integral of TURN_KI * error + TURN_KD * d(error)/dt
-#   error = wanted turn rate - measured turn rate   (+ = turning left, rad/s)
+# --- Steering (ackermann.py, steering.py) ---
+# The planning code asks for a speed and a curvature (1 / turn radius, + = left). That becomes a
+# front wheel angle, atan(wheelbase * curvature), sent to the servo and to the Arduino. The gyro can
+# trim the angle a little: see GYRO_TRIM at the end of this file. The turn-rate caps (MAX_OMEGA and
+# friends) still limit what the lane follower asks for.
 # --- 90 degree corners (corner.py) ---
 CORNER_TURN = 1              # see a corner ahead, then drive it from memory on the gyro and encoders
 CORNER_ANGLE_DEG = 90.0      # how far to rotate
 CORNER_ANGLE_FROM_SIGHT = True   # rotate by the bend angle measured when the corner was sighted (2026-12-08)
 CORNER_ANGLE_MIN_DEG = 30.0      # ... clamped to this range; CORNER_ANGLE_DEG is used when no angle was measured
 CORNER_ANGLE_MAX_DEG = 120.0
-# CORNER_RADIUS_CM (the turn point sits this far before the new lane's centreline) is derived below
-# from the wheel geometry: see after CORNER_MAX_REVERSE_PCT.
 CORNER_CAMERA_TO_AXLE_CM = 0.0   # camera to drive axle, along the car. 2026-12-05: the lens sits directly above the axle (was an 8 cm guess)
 CAMERA_LATERAL_OFFSET_CM = 0.0   # lens sideways from the car's centreline, + = lens to the RIGHT of it. The
                                  # detector measures everything from the lens; this shifts offsets and the
@@ -403,26 +396,10 @@ CAMERA_LATERAL_OFFSET_CM = 0.0   # lens sideways from the car's centreline, + = 
 CORNER_DUTY_PCT = 80.0       # duty during the whole corner (never above the page's Duty). 45 until 2026-12-06:
                              # under the ~70 % torque floor the approach crawled, yawed 50 deg on the caster and
                              # never reached the turn point
-CORNER_RATE = 0.9            # rad/s wanted while rotating
-CORNER_MIN_RATE = 0.4        # rad/s wanted just before the end
-CORNER_TAPER_GAIN = 2.0      # rad/s wanted per rad still to turn
-CORNER_YAW_ACCEL = 1.8       # rad/s² when building turn rate from the approach
-CORNER_FF = 80.0             # duty % of wheel difference per rad/s wanted, before feedback
-# Where the car's centre goes while it rotates. The rotation holds the outside wheel at the corner duty
-# and takes the inside wheel down, to reverse at most CORNER_MAX_REVERSE_PCT. With the inside wheel
-# stopped the car pivots about that wheel and its centre travels a quarter circle of half a wheelbase;
-# with the inside wheel fully reversed it spins about its centre (radius 0). The turn point has to
-# start that far before the new lane's centreline (corner._to_turn_from). 2026-12-07: this was a fixed
-# 18 cm meant for an arc the car never drives, which put the car ~11 cm toward the inside of every
-# corner (lane 0 -> lane 1 on a right turn).
-def _pivot_radius_cm():
-    outer = CORNER_DUTY_PCT
-    r = max(0.0, min(1.0, CORNER_MAX_REVERSE_PCT / outer)) if outer > 0 else 0.0
-    return 0.5 * WHEEL_BASE_CM * (1.0 - r) / (1.0 + r)
-CORNER_MAX_REVERSE_PCT = 0.0     # the inside wheel may reverse up to this. 0 since 2026-12-05: the PCB's
-                                 # right motor cannot reverse (pin 9 -> BIN1 open) and the test corner turns
-                                 # right, so the plan must not count on it. Was 45.
-CORNER_RADIUS_CM = _pivot_radius_cm()   # 7.0 cm with no reverse (WHEEL_BASE_CM 13.97)
+# The car steers with its front wheels, so a corner is an arc. The turn starts R * tan(angle / 2)
+# before the new lane's centreline. R is this, or the tightest radius that side if that is larger
+# (about 34 cm left, 44 cm right: ackermann.min_radius).
+CORNER_RADIUS_CM = 34.0
 CORNER_AIM_AFTER_DEG = 20.0  # after rotating this far, both lines of the new lane may reset the target
 CORNER_AIM_MIN_DEG = 40.0    # a camera target below this is the old lane or noise ...
 CORNER_AIM_MAX_DEG = 135.0   # ... and so is one above this
@@ -500,12 +477,7 @@ NOMINAL_SPEED_CMPS = 30.0    # NOT tied to the duty. It only turns the path's cu
                              # The car moves forward at the average of the two wheels, about 30 cm/s at 60% duty
                              # by the interim feed-forward fit in sketch.ino. If the car swings across the lane
                              # try a lower number (smaller turn rates asked for).
-TURN_KP = 50.0               # duty % per rad/s of turn-rate error. First guesses, not tuned on the floor
-TURN_KI = 40.0               # duty % per rad of accumulated turn error
-TURN_KD = 0.0                # duty % per rad/s^2 of error rate (0 = off)
-TURN_I_MAX = 60.0            # duty %: the integral part never adds more than this
 DUTY_MAX_PCT = 100.0         # a wheel's duty never goes above this; the PID's duty difference is limited to it too
-TURN_SIGN_DEADBAND = 0.05    # rad/s: a wanted turn smaller than this does not count as a direction (integral reset on a flip)
 DUTY_MIN_PCT = 25.0          # a wheel asked for less duty than this is sent as 0 (the motor would not turn)
 # Per-wheel stiction floor (2026-12-05): a duty between 0 and this is raised to this before it is sent.
 # The right motor on this PCB does not turn below ~55-60 %; the left is fine (0 = off).
@@ -609,3 +581,11 @@ LIDAR_BAUD = 230400
 
 # --- Loop ---
 LOOP_HZ = 20
+
+# ---------- Gyro trim on the steering angle (ackermann.GyroTrim) ----------
+GYRO_TRIM = 1                      # 0 = steer by geometry alone
+GYRO_TRIM_KP = 4.0                 # degrees per rad/s of yaw-rate error. First guesses, not tuned on the floor
+GYRO_TRIM_KI = 3.0                 # degrees per rad
+GYRO_TRIM_KD = 0.0
+GYRO_TRIM_MAX_DEG = 5.0            # the correction never exceeds this
+GYRO_TRIM_MIN_SPEED_CMPS = 8.0     # off below this speed

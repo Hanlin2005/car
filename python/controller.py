@@ -1,4 +1,4 @@
-"""Turns 'go this fast, stay on the lane' into left/right wheel speeds.
+"""Turns 'go this fast, stay on the lane' into a speed and a curvature.
 
 LaneFollower tracks a straight lane-center path in 2D:
 
@@ -13,12 +13,9 @@ LaneFollower tracks a straight lane-center path in 2D:
   4. If the camera is gone longer than LANE_LOST_TIMEOUT_S, stop. Brief gaps
      keep following on odometry alone.
 
-The output is NOT a wheel speed. The path planning (steps 1-3) only decides a TURN RATE it wants,
-in rad/s. An inner loop then adjusts the two wheels' duty cycles with a PID until the turn rate the
-car is really making (BNO085 gyro, with the camera as backup, see turnrate.py) equals the wanted
-one. There is no map from duty cycle to a linear speed or to a turn rate anywhere: the base duty is
-shared by both wheels, and the PID widens the DIFFERENCE between the two wheels' duty cycles, in
-proportion to the turn-rate error, until the measured rate matches.
+The output is a drive duty and a curvature (kappa = 1 / turn radius in 1/cm, + = left), left in
+self.kappa_cmd and never tighter than the car can turn. ackermann.py makes it a steering angle, with
+an optional small gyro correction.
 
 VISION_CONTROL off drives straight. The page sets that and VISION_GAIN.
 """
@@ -26,8 +23,8 @@ VISION_CONTROL off drives straight. The page sets that and VISION_GAIN.
 import math
 import time
 
+import ackermann
 import config
-import steering
 from odometry import LanePose
 
 
@@ -91,21 +88,11 @@ class LaneFollower:
         self._cam_t = None
         self._cam_rate = 0.0
         self._cam_rate_t = None
-        # Inner turn-rate loop (see _turn_wheels). Duty percent, + = turn left.
-        self._tr_i = 0.0
-        self._tr_out = 0.0
-        self._tr_prev = None
-        self._tr_sign = 0         # which way the last clear turn demand went (+1 left, -1 right)
-        self.turn_target = 0.0    # the turn rate the planning asks for, rad/s
-        self.turn_meas = None     # the turn rate measured this tick, None = no usable reading
-        self.turn_diff = 0.0      # duty difference the PID asks for (right minus left), percent
-        self.servo = 0.0          # servo steering: -1 (full right) .. +1 (full left)
-        self.turn_p = 0.0
+        self.turn_target = 0.0    # the yaw rate that curvature makes at the nominal speed, rad/s
+        self.kappa_cmd = 0.0      # the commanded curvature, 1/cm, + = left
 
     def hold_turn(self):
         """The wheels are not obeying the steering (starting from rest): build nothing up."""
-        self._tr_i = self._tr_out = 0.0
-        self._tr_prev = None
         self._omega = self.omega = 0.0
         self.trim = 0.0
 
@@ -133,39 +120,11 @@ class LaneFollower:
             return None
         return self._cam_rate
 
-    def _turn_wheels(self, wanted, measured, base, dt):
-        """The inner loop. wanted and measured are turn rates in rad/s (+ = left). Returns the left
-        and right duty cycles in percent.
-
-        A PID on (wanted - measured) gives the steering command (+ = turn left), left in self.servo
-        as -1..1. Both wheels get the base duty. Without a measurement the last PID output is held."""
-        self.turn_target = wanted
-        self.turn_meas = measured
-        # The PID's output is the steering angle, so its limit (and the anti-windup) is full lock.
-        top = steering.PID_FULL_LOCK
-        # The turn changed direction: what the integral built up for the old direction is wrong now.
-        sign = 1 if wanted > config.TURN_SIGN_DEADBAND else -1 if wanted < -config.TURN_SIGN_DEADBAND else 0
-        if sign != 0:
-            if self._tr_sign != 0 and sign != self._tr_sign:
-                self._tr_i = 0.0
-            self._tr_sign = sign
-        if measured is not None:
-            err = wanted - measured
-            slope = 0.0
-            if self._tr_prev is not None and dt > 0:
-                slope = -(measured - self._tr_prev) / dt       # d(error)/dt while the wanted rate is steady
-            self._tr_prev = measured
-            self.turn_p = config.TURN_KP * err
-            out = self.turn_p + self._tr_i + config.TURN_KD * slope
-            # anti-windup: no integrating while the output is already at its limit and the error pushes further
-            if not (abs(out) >= top and out * err > 0):
-                self._tr_i = _clamp(self._tr_i + config.TURN_KI * err * dt, config.TURN_I_MAX)
-            self._tr_out = self.turn_p + self._tr_i + config.TURN_KD * slope
-        else:
-            self._tr_prev = None
-        diff = _clamp(self._tr_out, top)
-        self.turn_diff = diff
-        self.servo = diff / steering.PID_FULL_LOCK
+    def steer(self, kappa, base):
+        """Command a curvature (1/cm, + = left) at a drive duty. Returns the (left, right) duty, which
+        are equal: the front wheels do the turning and the Arduino splits the rear wheels."""
+        self.kappa_cmd = ackermann.clamp_kappa(kappa)
+        self.turn_target = self.kappa_cmd * config.NOMINAL_SPEED_CMPS
         duty = max(0.0, min(config.DUTY_MAX_PCT, base))
         return duty, duty
 
@@ -187,13 +146,12 @@ class LaneFollower:
         return best
 
     def update(self, lane, speed, target_offset, telemetry=None, now=None, relock=False,
-               gain_scale=1.0, merge_blend=0.0, turn_meas=None, base_duty=0.0,
+               gain_scale=1.0, merge_blend=0.0, base_duty=0.0,
                merge_lane=None, relock_shift=None, forward_speed=0.0, gyro_yaw_rate=None, mapped=None):
-        """Return (left, right) wheel DUTY CYCLES in percent.
+        """Return (left, right) wheel DUTY CYCLES in percent, and set self.kappa_cmd.
 
-        speed is the nominal forward speed in cm/s and is used ONLY to turn the path's curvature
-        into a wanted turn rate (omega = v * kappa). turn_meas is the turn rate the car is really
-        making (turnrate.py), base_duty the duty both wheels share.
+        speed is the nominal forward speed in cm/s, which the tuning's turn-rate limits are written
+        against. base_duty is the drive duty.
 
         telemetry is car_link.telemetry (encoder distances). relock clears the
         pose so the next good camera frame re-locks the lane path. gain_scale
@@ -212,7 +170,6 @@ class LaneFollower:
         if relock:
             if relock_shift is None:
                 self.pose.reset()
-                self._tr_i = self._tr_out = 0.0
             else:
                 # Change coordinate frames without losing the predicted pose or yaw.
                 self.pose.x -= relock_shift
@@ -238,9 +195,8 @@ class LaneFollower:
 
         if not config.VISION_CONTROL:
             self._omega = self.omega = 0.0
-            self._tr_i = self._tr_out = 0.0
             self.lane_lost = False
-            return base_duty, base_duty
+            return self.steer(0.0, base_duty)
 
         usable = False          # this frame's heading is a real heading (see _camera_turn_rate)
         accepted = False
@@ -323,9 +279,8 @@ class LaneFollower:
                 blind_cm > getattr(config, "ODOM_BLIND_DISTANCE_CM", float("inf"))):
             self.lane_lost = True
             self._omega = self.omega = 0.0
-            self._tr_i = self._tr_out = 0.0
             self.aim = None
-            return 0.0, 0.0
+            return self.steer(0.0, 0.0)
 
         # Follow x = target_offset using the fused pose (encoders bridge camera gaps).
         self.lane_lost = not map_tracking and (cam_age is None or cam_age > config.LANE_LOST_TIMEOUT_S)
@@ -359,11 +314,12 @@ class LaneFollower:
             self._theta_rate = (1.0 - a) * self._theta_rate + a * raw_rate
             target_omega += config.HEADING_DAMPING * self._theta_rate
         self._prev_theta = self.pose.theta
-        # The wanted turn rate: what pure pursuit asks for (a lane change asks for more, within its
-        # own cap), eased in at MAX_OMEGA_RATE. The inner loop makes the car actually turn at it.
+        # What pure pursuit asks for (a lane change asks for more, within its own cap), eased in at
+        # MAX_OMEGA_RATE. Those limits are written as yaw rates at the nominal speed; the command is
+        # the curvature, omega / speed, clamped in steer() to what the front wheels can do.
         gain = 1.0 + merge_blend * (config.CHANGE_GAIN - 1.0)
         cap = config.MAX_OMEGA + merge_blend * (config.CHANGE_MAX_OMEGA - config.MAX_OMEGA)
         target_omega = _clamp(target_omega * gain, cap)
         self._omega += _clamp(target_omega - self._omega, config.MAX_OMEGA_RATE * dt)
         self.omega = self._omega
-        return self._turn_wheels(self._omega, turn_meas, base_duty, dt)
+        return self.steer(self._omega / max(abs(speed), 1.0), base_duty)

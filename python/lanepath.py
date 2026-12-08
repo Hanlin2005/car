@@ -24,6 +24,7 @@ import math
 import threading
 import time
 
+import ackermann
 import config
 
 INF = float("inf")
@@ -80,21 +81,20 @@ class LanePath:
 
 
 class TurnPath:
-    """The sharp way past a close obstacle: turn on one wheel, drive straight, turn back.
+    """The sharp way past a close obstacle: turn hard, drive straight, turn back.
 
     The crossing angle is solved from the two distances, so there is always
     exactly one curve and it is only as sharp as it has to be. x0 and x1 are
     the drive axle's start and end across the track (real cm from the starting
     lane's centre) and forward is the distance the axle may use to get there.
-    A turn radius of half the wheel base means the inside wheel stands still.
-    Less than one wheel base of room needs a tighter turn (inside wheel in
-    reverse), down to turning on the spot."""
+    Both arcs use the tightest radius the front wheels manage on either side.
+    feasible is False when there is not the room for that."""
 
     def __init__(self, s0, x0, x1, forward, heading=0.0):
         self.s0 = float(s0)
         self.side = 1.0 if x1 >= x0 else -1.0
         self.target = x1                          # axle, across, when finished
-        self.radius = min(config.WHEEL_BASE_CM / 2, max(forward, 0.0) / 2)
+        self.radius = max(ackermann.min_radius(True), ackermann.min_radius(False))
         r = self.radius
         start = self.side * heading               # angle already turned toward that side
         across = abs(x1 - x0)
@@ -104,8 +104,13 @@ class TurnPath:
         p = max(forward, 0.0) + r * math.sin(start)
         q = across - r * (1.0 + math.cos(start))
         size = max(math.hypot(p, q), 1e-9)
+        self.feasible = size >= 2.0 * r
         angle = math.asin(min(1.0, 2.0 * r / size)) + math.atan2(q, p)
         self.angle = min(math.pi / 2, max(0.0, angle))
+        # Less sideways distance than the two arcs alone cover: no straight part, a smaller angle.
+        if r * (math.cos(start) - math.cos(self.angle)) + r * (1.0 - math.cos(self.angle)) > across:
+            self.angle = math.acos(max(-1.0, min(1.0, (math.cos(start) + 1.0 - across / r) / 2.0)))
+            self.feasible = r * (2.0 * math.sin(self.angle) - math.sin(start)) <= max(forward, 0.0)
         rise = r * (math.cos(start) - math.cos(self.angle))
         fall = r * (1.0 - math.cos(self.angle))
         straight = max(0.0, across - rise - fall) / max(math.sin(self.angle), 1e-6)

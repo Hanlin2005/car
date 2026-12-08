@@ -14,9 +14,16 @@
 //
 // Serial protocol (ASCII, one record per line):
 //   Pi -> Uno, sent ~20 times a second by hardware.pump():
-//     C,mode,speedCtl,straightHold,allLights,camBright,camThr,rear1,rear2,head,kind,left,right
+//     D,mode,speedCtl,straightHold,allLights,camBright,camThr,rear1,rear2,head,kind,a,b
 //       mode: 0 idle 1 web 2 drive 3 (unused) 4 straight_test 5 light_test 6 other
-//       kind: 0 stop, 1 wheel speeds in cm/s, 2 duty in percent (-100..100)
+//       kind 0: stop
+//       kind 1: a = speed in cm/s (middle of the rear axle), b = front wheel angle in degrees
+//       kind 2: a = duty in percent (-100..100),             b = front wheel angle in degrees
+//       kind 3: a = left duty, b = right duty (motor tests only)
+//       The angle is + for a left turn. The steering servo is on the Pi (GPIO18), not here: the
+//       angle is only used to run the inner rear wheel slower and the outer one faster.
+//       A line with the wrong letter or field count is ignored. No valid line for 250 ms stops
+//       the motors.
 //   Uno -> Pi:
 //     T,speedL,speedR,distL,distR,frontCm,estop          20 Hz
 //     S,tofCm,lux,lightsOn                               20 Hz
@@ -47,8 +54,19 @@ const unsigned long INDICATOR_HALF_PERIOD_MS = 350;
 const unsigned long CAMERA_LIGHT_TIMEOUT_MS = 1000;
 const unsigned long CAMERA_LIGHT_BRIGHT_DWELL_MS = 2000;
 const float CAMERA_LIGHT_HYSTERESIS = 15;
-const unsigned long CMD_TIMEOUT_MS = 300;
-const unsigned long WEB_TIMEOUT_MS = 750;
+const unsigned long CMD_TIMEOUT_MS = 250;   // failsafe: no valid message this long stops the motors
+
+// ---------- Car geometry (same numbers as python/steering.py) ----------
+const float WHEELBASE_CM = 16.5;     // front axle to rear axle
+const float TRACK_CM = 13.97;        // rear tyre centre to centre. Old chassis value: measure.
+const float MAX_STEER_DEG = 30.0;    // angles beyond this are treated as this
+// Duty commands: the split starts from the rough motor line and the encoders correct it.
+const float DIFF_KP = 0.3;               // percent duty per cm/s of wheel-difference error
+const float DIFF_KI = 0.8;               // percent duty per cm/s per second
+const float DIFF_I_MAX = 15.0;           // percent
+const float DIFF_CORRECTION_MAX = 20.0;  // percent
+const float DIFF_MOVING_CMPS = 2.0;      // both encoders must read this before they are believed
+const float MIN_WHEEL_PCT = 45.0;        // the inner wheel is not taken below this (or the base, if lower)
 const unsigned long CONTROL_PERIOD_MS = 20;
 const unsigned long TELEMETRY_PERIOD_MS = 50;
 const unsigned long TIMING_PERIOD_MS = 200;
@@ -75,9 +93,9 @@ float quatW = 1, quatX = 0, quatY = 0, quatZ = 0;
 unsigned long imuCount = 0;
 
 // ---------- State ----------
-float targetLeft = 0, targetRight = 0;
-bool openLoop = false;
-int dutyLeft = 0, dutyRight = 0;
+uint8_t cmdKind = 0;                 // 0 stop, 1 speed, 2 duty, 3 raw wheels
+float cmdA = 0, cmdB = 0;            // see the protocol above
+float diffIntegral = 0;
 float speedLeft = 0, speedRight = 0;
 float distLeft = 0, distRight = 0;
 volatile long ticksLeft = 0, ticksRight = 0;
@@ -335,19 +353,14 @@ void updateLampOutputs(unsigned long now, int direction) {
   digitalWrite(HEADLIGHTS, steady ? HIGH : LOW);
   lightsOn = rearLeft || rearRight || steady;
 }
-int turnIndicator(float left, float right, float deadband) {
+// Which indicator to flash for a wheel angle (+ = left): -1 left, 1 right.
+int turnIndicator(float angleDeg) {
   if (runMode != MODE_DRIVE && runMode != MODE_WEB && runMode != MODE_HEADING) return 0;
-  const float difference = right - left;
-  return difference > deadband ? -1 : difference < -deadband ? 1 : 0;
+  return angleDeg > 6.0f ? -1 : angleDeg < -6.0f ? 1 : 0;
 }
 
 // ========== Command handlers (same semantics as the Bridge handlers) ==========
-void set_wheel_speeds(float left, float right) { targetLeft = left; targetRight = right; openLoop = false; lastCmdMs = millis(); }
-void set_duty(float leftPct, float rightPct) {
-  dutyLeft = (int)(leftPct * 255.0 / 100.0); dutyRight = (int)(rightPct * 255.0 / 100.0);
-  openLoop = true; lastCmdMs = millis();
-}
-void stop_car() { targetLeft = targetRight = 0; openLoop = false; dutyLeft = dutyRight = 0; lastCmdMs = 0; straightHoldOn = false; }
+void stop_car() { cmdKind = 0; cmdA = cmdB = 0; lastCmdMs = 0; straightHoldOn = false; diffIntegral = 0; }
 void set_mode(uint8_t mode) {
   if (runMode == MODE_LIGHT_TEST && mode != MODE_LIGHT_TEST) { automaticLightsOn = false; writeLights(forceLightsOn); }
   runMode = mode;
@@ -379,19 +392,52 @@ void holdStraight(float &left, float &right) {
   left -= trim; right += trim;
 }
 
+// ========== Electronic differential ==========
+// How much faster the right wheel, and slower the left, rolls at this wheel angle (+ = left turn),
+// as a fraction of the speed at the middle of the rear axle.
+float wheelSpread(float angleDeg) {
+  angleDeg = constrain(angleDeg, -MAX_STEER_DEG, MAX_STEER_DEG);
+  return 0.5f * TRACK_CM * tan(angleDeg * DEG_TO_RAD) / WHEELBASE_CM;
+}
+
+// One duty command (percent) into two. A PI on the DIFFERENCE of the encoder speeds corrects the
+// geometry's first guess; if an encoder reads nothing only the first guess is used.
+void splitDuty(float duty, float angleDeg, float dt, float& left, float& right) {
+  left = right = duty;
+  if (duty == 0) { diffIntegral = 0; return; }
+  float sign = duty > 0 ? 1.0f : -1.0f;
+  float mean = fabs(duty);
+  float spread = wheelSpread(angleDeg);
+  float speedGuess = max(0.0f, FF_CMPS_PER_PCT * mean + FF_INTERCEPT_CMPS);
+  float shift = speedGuess * spread / FF_CMPS_PER_PCT;
+  float ml = fabs(speedLeft), mr = fabs(speedRight);
+  if (ml >= DIFF_MOVING_CMPS && mr >= DIFF_MOVING_CMPS) {
+    float error = spread * (ml + mr) - (mr - ml);
+    diffIntegral = constrain(diffIntegral + DIFF_KI * error * dt, -DIFF_I_MAX, DIFF_I_MAX);
+    shift += constrain(DIFF_KP * error + diffIntegral, -DIFF_CORRECTION_MAX, DIFF_CORRECTION_MAX);
+  } else diffIntegral = 0;
+  float floorPct = min(mean, MIN_WHEEL_PCT);
+  left = max(mean - shift, floorPct);
+  right = max(mean + shift, floorPct);
+  float over = max(left, right) - 100.0f;
+  if (over > 0) { left -= over; right -= over; }
+  left = sign * max(0.0f, left);
+  right = sign * max(0.0f, right);
+}
+
 // ========== Serial protocol ==========
 char rxBuf[96];
 uint8_t rxLen = 0;
 
-// C,mode,speedCtl,straightHold,allLights,camBright,camThr,rear1,rear2,head,kind,left,right
+// D,mode,speedCtl,straightHold,allLights,camBright,camThr,rear1,rear2,head,kind,a,b
 void handleCommand(char* line) {
-  if (line[0] != 'C') return;
+  if (line[0] != 'D' || line[1] != ',') return;
   float f[12];
   uint8_t n = 0;
   char* save;
   char* tok = strtok_r(line + 1, ",", &save);
   while (tok && n < 12) { f[n++] = atof(tok); tok = strtok_r(NULL, ",", &save); }
-  if (n < 12) return;
+  if (n < 12 || tok) return;
   set_mode((uint8_t)constrain((int)f[0], 0, 6));
   set_speed_control(f[1] != 0);
   set_straight_hold(f[2] != 0);
@@ -399,9 +445,9 @@ void handleCommand(char* line) {
   set_camera_light(f[4], f[5]);
   set_lamps(f[6] != 0, f[7] != 0, f[8] != 0);
   int kind = (int)f[9];
-  if (kind == 1) set_wheel_speeds(f[10], f[11]);
-  else if (kind == 2) set_duty(f[10], f[11]);
-  else stop_car();
+  if (kind >= 1 && kind <= 3) {
+    cmdKind = kind; cmdA = f[10]; cmdB = f[11]; lastCmdMs = millis();
+  } else stop_car();
 }
 
 void pollSerial() {
@@ -479,26 +525,36 @@ void loop() {
     readTofFront();
     bool tofClose = tofCm >= 0 && tofCm < STOP_DISTANCE_CM;
     bool wantEstop = runMode == MODE_DRIVE || runMode == MODE_HEADING || runMode == MODE_STRAIGHT;
-    unsigned long timeout = runMode == MODE_WEB ? WEB_TIMEOUT_MS : CMD_TIMEOUT_MS;
-    bool pythonSilent = lastCmdMs == 0 || (now - lastCmdMs) > timeout;
+    bool pythonSilent = lastCmdMs == 0 || (now - lastCmdMs) > CMD_TIMEOUT_MS;
     estop = wantEstop && tofClose;
     int indicator = 0;
-    if (estop || pythonSilent) {
+    bool stopped = estop || pythonSilent || cmdKind == 0;
+    if (stopped) {
       if (estop) brakeMotors(); else stopMotors();
       piLeft.integral = piRight.integral = 0;
       straightHoldOn = false;
-    } else if (openLoop) {
-      indicator = turnIndicator(dutyLeft, dutyRight, 10.0f);
-      driveMotor(LEFT_IN1, LEFT_IN2, dutyLeft);
-      driveMotor(RIGHT_IN1, RIGHT_IN2, dutyRight);
+      diffIntegral = 0;
+    } else if (cmdKind == 3) {
+      driveMotor(LEFT_IN1, LEFT_IN2, (int)(cmdA * 2.55f));
+      driveMotor(RIGHT_IN1, RIGHT_IN2, (int)(cmdB * 2.55f));
       piLeft.integral = piRight.integral = 0;
     } else {
-      float left = targetLeft, right = targetRight;
-      if (runMode == MODE_WEB && tofClose) { if (left > 0) left = 0; if (right > 0) right = 0; }
-      indicator = turnIndicator(left, right, 3.0f);
-      holdStraight(left, right);
-      driveMotor(LEFT_IN1, LEFT_IN2, speedToPower(piLeft, true, left, speedLeft, dt));
-      driveMotor(RIGHT_IN1, RIGHT_IN2, speedToPower(piRight, false, right, speedRight, dt));
+      indicator = turnIndicator(cmdB);
+      float drive = cmdA;
+      if (runMode == MODE_WEB && tofClose && drive > 0) drive = 0;
+      if (cmdKind == 2) {
+        float left, right;
+        splitDuty(drive, cmdB, dt, left, right);
+        driveMotor(LEFT_IN1, LEFT_IN2, (int)(left * 2.55f));
+        driveMotor(RIGHT_IN1, RIGHT_IN2, (int)(right * 2.55f));
+        piLeft.integral = piRight.integral = 0;
+      } else {
+        float spread = wheelSpread(cmdB);
+        float left = drive * (1.0f - spread), right = drive * (1.0f + spread);
+        holdStraight(left, right);
+        driveMotor(LEFT_IN1, LEFT_IN2, speedToPower(piLeft, true, left, speedLeft, dt));
+        driveMotor(RIGHT_IN1, RIGHT_IN2, speedToPower(piRight, false, right, speedRight, dt));
+      }
     }
     updateLampOutputs(now, indicator);
   }

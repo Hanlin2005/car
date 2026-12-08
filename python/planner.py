@@ -225,7 +225,6 @@ class Planner:
         self.tight = False             # passing on a TurnPath: only actual contact stops the car
         self.hold_offset = 0.0         # cm from the lane centre to hold until the obstacle is behind
         self.turn_command = 0.0        # rad/s asked for by the sharp pass, + = left
-        self._turn_boost = 0.0         # extra duty when a one-wheel turn does not get going
         self.mapped = None
         self._hold = False             # a lane change that did not finish: stay stopped
         self.pass_obstacle = None
@@ -546,7 +545,7 @@ class Planner:
         outbound = auto and self.pass_obstacle is not None and not self.pass_obstacle.passed
         self.path = self.turn = None
         self.tight = False
-        self.hold_offset = self.turn_command = self._turn_boost = 0.0
+        self.hold_offset = self.turn_command = 0.0
         if outbound:
             target_distance = self.ahead[self.lane_index][0]
             nearby = [PassObstacle(obj, self._lane.heading, self.pass_obstacle.wheel_cm)
@@ -664,7 +663,7 @@ class Planner:
         forward = min(forward, config.LANE_CHANGE_LENGTH_CM / max(config.MERGE_SHARPNESS, 0.1))
         path = lanepath.TurnPath(self._odom, axle - center, target - center, forward, heading)
         clear = all(o.clear_of_pose(center + x, z, h) for o in nearby for x, z, h in path.poses)
-        return path if clear else None
+        return path if path.feasible and clear else None
 
     def _advance_turn(self, yaw_rate):
         """Move the sharp pass on a phase from the gyro pose. True when it is finished.
@@ -685,36 +684,23 @@ class Planner:
         return (self.phase == "turn_back"
                 and angle - max(0.0, -rate) * config.CORNER_COAST_S <= config.AVOID_TURN_DONE_RAD)
 
-    def turn_wheels(self, steer, measured, base_duty, dt):
+    def turn_wheels(self, steer, base_duty):
         """(left, right) duty while turning sharply past an obstacle, or None when not doing that.
-        steer is the follower's turn-rate loop, used to hold the angle on the straight part."""
+        steer is LaneFollower.steer(kappa, duty)."""
         if self.turn is None or self.state != CHANGE_LANE or self.mapped is None or base_duty <= 0:
             self.turn_command = 0.0
             return None
         turn = self.turn
+        speed = max(config.NOMINAL_SPEED_CMPS, 1.0)
         if self.phase == "straight":
             error = turn.angle - turn.side * self.mapped.heading
             wanted = -turn.side * config.CORNER_HEADING_GAIN * error
             self.turn_command = max(-config.MAX_OMEGA, min(config.MAX_OMEGA, wanted))
-            return steer(self.turn_command, measured, base_duty, dt)
+            return steer(self.turn_command / speed, base_duty)
         toward = turn.side if self.phase == "turn_out" else -turn.side     # + = turn right
-        self.turn_command = -toward * config.CORNER_RATE
-        # One wheel from a slow roll can stick: push harder until the gyro shows the turn.
-        got = 0.0 if measured is None else measured * -toward
-        if got < config.CORNER_MIN_RATE:
-            self._turn_boost += config.AVOID_TURN_PUSH_PCT_PER_S * dt
-        elif got > config.CORNER_RATE:
-            self._turn_boost -= config.AVOID_TURN_PUSH_PCT_PER_S * dt
-        outer = min(config.BASE_DUTY_PCT, config.CORNER_DUTY_PCT) + self._turn_boost
-        self._turn_boost = max(0.0, min(self._turn_boost, config.DUTY_MAX_PCT))
-        outer = min(outer, config.DUTY_MAX_PCT)
-        base = config.WHEEL_BASE_CM
-        inner = outer * (2 * turn.radius - base) / (2 * turn.radius + base)
-        if inner < -0.5:                                  # tighter than one-wheel: reverse it
-            inner = -min(outer, max(-inner, config.DUTY_MIN_PCT))
-        else:
-            inner = 0.0
-        return (outer, inner) if toward > 0 else (inner, outer)
+        curve = -toward / turn.radius
+        self.turn_command = curve * speed
+        return steer(curve, min(config.BASE_DUTY_PCT, config.CORNER_DUTY_PCT))
 
     def _lane_target(self):
         """Stay out at the passing position until the obstacle is behind."""

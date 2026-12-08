@@ -341,6 +341,7 @@ def _run_drive(stop_event, script=None):
     import vision
     from controller import LaneFollower
     from corner import CornerTurn
+    from ackermann import GyroTrim, angle_for_kappa, clamp_angle
     from launch import Launcher
     from lidar import Lidar
     from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, Planner
@@ -354,6 +355,7 @@ def _run_drive(stop_event, script=None):
     follower = LaneFollower()
     cornering = CornerTurn()
     launcher = Launcher()
+    trim = GyroTrim()
     turn_rate = TurnRate()      # the turn rate the car is really making: gyro, camera as backup
     lidar = Lidar()
     vision.reset_lane_track()
@@ -523,7 +525,7 @@ def _run_drive(stop_event, script=None):
             moving=advance_path and not observe,
             allowed=planner.state in (FOLLOW_LANE, SLOW) and not follower.lane_lost
                     and not config.STOP_AT_BEND,
-            steer=follower._turn_wheels, lane_index=planner.lane_index)
+            steer=follower.steer, lane_index=planner.lane_index)
         planner.cornering = cornering.active
         if was_cornering and not cornering.active and turn is None:
             follower.reset()                # back to the camera, with a fresh lock on the new lane
@@ -531,44 +533,20 @@ def _run_drive(stop_event, script=None):
         left, right = turn if turn is not None else follower.update(
             lane, nominal, target, telemetry=drive_tel, now=now, relock=planner.relock,
             gain_scale=gain_scale, merge_blend=merge_blend,
-            turn_meas=measured, base_duty=base_duty, merge_lane=merge_lane,
+            base_duty=base_duty, merge_lane=merge_lane,
             relock_shift=planner.relock_shift,
             mapped=mapped, forward_speed=max(0.0, min(config.WEB_MAX_SPEED, forward_speed)),
             gyro_yaw_rate=measured if turn_rate.source == "imu" else None)
-        sharp = planner.turn_wheels(follower._turn_wheels, measured, 0.0 if observe else base_duty, elapsed)
+        sharp = planner.turn_wheels(follower.steer, 0.0 if observe else base_duty)
         if sharp is not None:
             left, right = sharp
-            follower.turn_target = planner.turn_command
         if observe or base_duty <= 0.0:
             launcher.reset()
-        elif sharp is not None or (turn is not None and cornering.rotating):
-            # A turn adds its own duty when the car is stuck. The launch ramp would instead drive
-            # both wheels forward, at the box or past the corner.
-            launcher.skip(car_link.telemetry)
         else:
             left, right = launcher.apply(left, right, car_link.telemetry, elapsed)
             if launcher.holding:
                 follower.hold_turn()
                 cornering.hold_turn()
-        # A sharp obstacle pass and a corner set the servo themselves: both wheels take the outer
-        # wheel's duty (with its stall boost) and the servo does the turning.
-        if sharp is not None and planner.turn_command and planner.phase != "straight":
-            follower.servo = 1.0 if planner.turn_command > 0 else -1.0
-            left = right = max(left, right)
-        elif sharp is None and turn is not None and cornering.rotating:
-            # Steer the corner at the wanted rotation rate, not full lock: the arc radius is then
-            # speed / rate (Ackermann: tan(delta) = omega * wheelbase / v), so a slower corner duty or a
-            # higher CORNER_RATE tightens it. The gyro shortfall adds a little more lock (2026-12-08).
-            v = max(15.0, forward_speed)
-            wanted = max(0.0, getattr(cornering, "_rotation_rate", config.CORNER_RATE))
-            delta = math.atan(wanted * steering.WHEELBASE_CM / v)
-            lock = math.radians(steering.MAX_STEER_RIGHT_DEG if cornering.direction > 0 else steering.MAX_STEER_LEFT_DEG)
-            frac = delta / max(lock, 1e-3)
-            if measured is not None:
-                frac += steering.CORNER_SERVO_KFB * (wanted - abs(measured))
-            frac = max(0.0, min(1.0, frac))
-            follower.servo = -frac if cornering.direction > 0 else frac
-            left = right = max(left, right)
         if planner.stop_reason:
             left = right = level = 0.0
         # While ramping up from rest the car is not travelling yet.
@@ -576,7 +554,10 @@ def _run_drive(stop_event, script=None):
         if observe or base_duty <= 0.0:
             car_link.set_duty(0.0, 0.0)             # left/right stay as "what it would send"
         else:
-            car_link.set_steered_duty(left, right, follower.servo)
+            # Curvature -> front wheel angle, plus the gyro's small correction once rolling.
+            correction = trim.update(0.0 if launcher.holding else forward_speed, follower.kappa_cmd,
+                                     measured if turn_rate.source == "imu" else None, elapsed)
+            car_link.drive(max(left, right), clamp_angle(angle_for_kappa(follower.kappa_cmd) + correction))
         turn_info.update(wanted=follower.turn_target, measured=turn_rate.rate, source=turn_rate.source)
         if (config.PLAN_SHOW and planner.state != IDLE and turn is None
                 and (not follower.lane_lost or follower.aim is not None)):
@@ -772,7 +753,7 @@ class _Recorder:
                        f"{state},{follower.omega:.3f},{follower.rejected},{left:.2f},{right:.2f},"
                        f"{follower.turn_target:.3f},{num(turn_rate.rate, '.3f')},{turn_rate.source},"
                        f"{num(turn_rate.raw, '.3f')},{num(cam, '.3f')},{turn_rate.bias:.4f},"
-                       f"{follower.turn_diff:.2f},"
+                       f"{follower.kappa_cmd:.4f},"
                        f"{car_link.telemetry['left_dist']:.1f},{car_link.telemetry['right_dist']:.1f},"
                        f"{cornering.phase or ''},{cornering.to_turn:.1f},{cornering.turned * 57.2958:.1f},"
                        f"{'' if sight is None else format(sight.distance_cm, '.1f')},"
@@ -824,7 +805,7 @@ def _run_one_motor(stop_event):
         opts = one_motor_options()
         duty = opts["duty"] * (1.0 if opts["direction"] == "forward" else -1.0)
         left, right = (duty, 0.0) if opts["wheel"] == "left" else (0.0, duty)
-        car_link.set_duty(left, right)
+        car_link.set_wheels_raw(left, right)
         now = time.monotonic()
         if (opts["wheel"], duty) != last:
             last = (opts["wheel"], duty)

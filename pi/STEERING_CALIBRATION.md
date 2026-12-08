@@ -24,21 +24,22 @@ Wheel angle = atan(wheelbase / (distance / 2 - track / 2)), with wheelbase 16.5 
 
 ## In the code (`python/steering.py`)
 
-| Setting | Value | Before |
-| --- | --- | --- |
-| `SERVO_CENTER_US` | 1310 | 1375 |
-| `WHEEL_ANGLE_POINTS` (differential) | 720: 26.1, 1000: 14.4, 1310: 0, 1375: -3.5, 1600 and 1680: -20.4 | 25 deg at both ends |
-| `MAX_STEER_LEFT_DEG` (corners) | 26.1 | 30 |
-| `MAX_STEER_RIGHT_DEG` (corners) | 20.4 | 15 |
+| Setting | Value |
+| --- | --- |
+| `SERVO_CENTER_US` | 1310 |
+| `WHEEL_ANGLE_POINTS` (angle to servo pulse) | 720: 26.1, 1000: 14.4, 1310: 0, 1375: -3.5, 1600 and 1680: -20.4 |
+| `MAX_STEER_LEFT_DEG` | 26.1 (tightest radius 34 cm) |
+| `MAX_STEER_RIGHT_DEG` | 20.4 (tightest radius 44 cm) |
 
 + is left. 1600 and 1680 differ by less than the measuring error, so both use their average.
+The radius is at the middle of the rear axle. `WHEELBASE_CM` and `TRACK_CM` are also at the top of
+`sketch_r3/sketch_r3.ino`: change both together.
 
 ## Not checked yet
 
 * The circles have not been repeated with these values and the differential on.
 * The track width is the old chassis value. Measure it and recompute the angles.
-* `SERVO_DEADBAND_US` is still 85. The wheels responded 65 us from centre, so it is probably too big.
-* Corner driving has not been tried with the new limits.
+* Corners and obstacle passing have not been driven with front-wheel steering.
 
 ## Servo arm readings (not used)
 
@@ -47,4 +48,6 @@ sharper angles (720: 41.7, 1000: 25.9, 1600: -25.8, 1680: -31.8) than the car dr
 
 ## Measuring again
 
-On the Pi, with the car app stopped: `python3 pi/steer_cal.py`, then open port 8081.
+On the Pi, with the car app stopped: `python3 pi/steer_cal.py`, then open port 8081. Choose a wheel
+angle, hold Drive, measure the circle (or the drift, at 0) and save. The page shows the lines to
+put in `python/steering.py`.

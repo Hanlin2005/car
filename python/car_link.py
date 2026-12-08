@@ -53,9 +53,14 @@ def set_duty(left_pct, right_pct):
     hardware.set_duty(left_pct, right_pct)
 
 
-def set_steered_duty(left_pct, right_pct, turn_left):
-    """Duty for the wheels plus the servo steering, -1 (full right) .. +1 (full left)."""
-    hardware.set_steered_duty(left_pct, right_pct, turn_left)
+def drive(duty_pct, angle_deg):
+    """Drive at a duty percent with the front wheels at angle_deg (+ = left)."""
+    hardware.drive(duty_pct, angle_deg)
+
+
+def set_wheels_raw(left_pct, right_pct):
+    """Each motor on its own, for the motor tests."""
+    hardware.set_wheels_raw(left_pct, right_pct)
 
 
 def stop():
