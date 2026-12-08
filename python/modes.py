@@ -15,7 +15,6 @@ import time
 import traceback
 
 import car_link
-import steering
 import config
 import hardware
 import training_photos
@@ -469,6 +468,10 @@ def _run_drive(stop_event, script=None):
         # below is zeroed. `speed` from the planner is a drive level (1 = base duty).
         observe = config.BASE_DUTY_PCT <= 0.0
         level = speed if speed > 0 else 0.0
+        # The least duty that still moves the car. Slowing down (not stopping) stays above it.
+        move_duty = min(config.BASE_DUTY_PCT, config.MOVE_DUTY_MIN_PCT)
+        if level > 0 and config.BASE_DUTY_PCT > 0:
+            level = max(level, move_duty / config.BASE_DUTY_PCT)
         if (planner.state != IDLE and level > 0 and config.DRIVE_RAMP_S > 0
                 and not config.LAUNCH_ENABLED):     # the launch ramp replaces this one
             # Ease into the drive: the caster swings the nose hardest when the
@@ -497,7 +500,7 @@ def _run_drive(stop_event, script=None):
         elif lane is not None:
             bend_frames = 0
         # Slow without dropping below the configured motor breakaway threshold.
-        bend_duty = max(min(base_duty, config.DUTY_MIN_PCT), base_duty * bend_fraction)
+        bend_duty = max(min(base_duty, move_duty), base_duty * bend_fraction)
         applied_bend_fraction = bend_duty / base_duty if base_duty > 0 else 1.0
         base_duty = bend_duty
         # The nominal speed only turns path curvature into a wanted turn rate.
@@ -556,18 +559,9 @@ def _run_drive(stop_event, script=None):
             follower.servo = 1.0 if planner.turn_command > 0 else -1.0
             left = right = max(left, right)
         elif sharp is None and turn is not None and cornering.rotating:
-            # Steer the corner at the wanted rotation rate, not full lock: the arc radius is then
-            # speed / rate (Ackermann: tan(delta) = omega * wheelbase / v), so a slower corner duty or a
-            # higher CORNER_RATE tightens it. The gyro shortfall adds a little more lock (2026-12-08).
-            v = max(15.0, forward_speed)
-            wanted = max(0.0, getattr(cornering, "_rotation_rate", config.CORNER_RATE))
-            delta = math.atan(wanted * steering.WHEELBASE_CM / v)
-            lock = math.radians(steering.MAX_STEER_RIGHT_DEG if cornering.direction > 0 else steering.MAX_STEER_LEFT_DEG)
-            frac = delta / max(lock, 1e-3)
-            if measured is not None:
-                frac += steering.CORNER_SERVO_KFB * (wanted - abs(measured))
-            frac = max(0.0, min(1.0, frac))
-            follower.servo = -frac if cornering.direction > 0 else frac
+            # Full lock: the circle is then the car's own (CORNER_RADIUS_*), whatever the speed, and
+            # the turn point is planned for it. The gyro says when to straighten.
+            follower.servo = -1.0 if cornering.direction > 0 else 1.0
             left = right = max(left, right)
         if planner.stop_reason:
             left = right = level = 0.0

@@ -199,6 +199,8 @@ _PAGE = r"""<!DOCTYPE html>
   </div>
   <div class="floor">
     <img id="birdseye" src="/birdseye.mjpg" alt="Top-down view of the floor ahead">
+    <img id="tapemap" src="/tapemap.mjpg" alt="Map of the tape around the car, including tape no longer in view">
+    <button type="button" id="map-clear">Clear map</button>
   </div>
   <div class="runcol">
     <div class="runbar">
@@ -1336,6 +1338,7 @@ async function haltAll() {
   apply(await post("/stop"));
 }
 haltBtn.addEventListener("click", haltAll);
+document.getElementById("map-clear").addEventListener("click", () => fetch("/tapemap-clear", {method: "POST"}));
 
 window.addEventListener("keydown", (event) => {
   if (event.target === speed || event.target === correction || event.target === straightHold ||
@@ -1667,7 +1670,7 @@ def _apply(left, right):
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         path = self.path.split("?", 1)[0]
-        if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/obstacles.mjpg", "/raw.jpg", "/mode", "/run",
+        if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/tapemap.mjpg", "/tapemap-clear", "/obstacles.mjpg", "/raw.jpg", "/mode", "/run",
                     "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/base-duty", "/tune", "/merge", "/merge-test", "/one-motor",
                     "/all-lights", "/lane-change", "/scene"):
             return
@@ -1722,6 +1725,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, rowcal.csv_text(), "text/csv; charset=utf-8")
             elif url.path == "/birdseye.mjpg":
                 self._stream(vision.latest_birdseye)
+            elif url.path == "/tapemap.mjpg":
+                self._stream(vision.latest_tapemap)
             elif url.path == "/obstacles.mjpg":
                 self._stream(vision.latest_obstacle_mask)
             elif url.path == "/raw.jpg":
@@ -1769,6 +1774,9 @@ class _Handler(BaseHTTPRequestHandler):
                 modes.stop()
                 _apply(0.0, 0.0)
                 self._json(200, self._status(None))
+            elif path == "/tapemap-clear":
+                vision.clear_tapemap()
+                self._json(200, {"ok": True})
             elif path == "/straight-hold":
                 self._straight_hold()
             elif path == "/speed-control":

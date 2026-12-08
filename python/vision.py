@@ -29,11 +29,13 @@ def set_lane_hint(pos):
         _lane_hint["pos"] = None if pos is None else float(pos)
         _lane_hint["t"] = time.monotonic()
 _state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
-          "birdseye": None, "obstacles": [], "obstacle_mask": None,
+          "birdseye": None, "tapemap": None, "obstacles": [], "obstacle_mask": None,
           "obstacle_debug": {}, "brightness": None, "brightness_time": 0.0,
           "scene": None}
 _stream_wanted = 0.0      # monotonic time the camera video was last asked for
 _birdseye_wanted = 0.0    # monotonic time the top-down view was last asked for
+_map_wanted = 0.0         # the same for the tape map
+_map_clear = False
 _mask_wanted = 0.0        # monotonic time the obstacle mask preview was last asked for
 _started = False
 _reset_track = False
@@ -182,6 +184,20 @@ def latest_birdseye():
         return _state["birdseye"]
 
 
+def latest_tapemap():
+    """The newest tape-map JPEG. Asking for it keeps it being drawn."""
+    global _map_wanted
+    with _lock:
+        _map_wanted = time.monotonic()
+        return _state["tapemap"]
+
+
+def clear_tapemap():
+    global _map_clear
+    with _lock:
+        _map_clear = True
+
+
 def latest_obstacles():
     """(frame_time, obstacles nearest first) from the newest frame."""
     with _lock:
@@ -208,7 +224,7 @@ def camera_ok():
 
 
 def _loop():
-    global _reset_track
+    global _reset_track, _map_clear
     from camera import Camera
     from lane_detector import LaneDetector
     from obstacle_detector import ObstacleDetector
@@ -219,6 +235,12 @@ def _loop():
     cv2.setNumThreads(1)     # on the 4-core board the camera's own image processing already uses the
                              # cores; OpenCV's worker threads just queue behind it (relative-colour step 20 -> 8 ms)
     from birdseye import BirdsEye
+    import numpy as np
+    import car_link
+    from tapemap import TapeMap
+    tapes = TapeMap()
+    map_failed = False
+    last_map = 0.0
     detector = LaneDetector()
     obstacles = ObstacleDetector()
     birdseye = BirdsEye()
@@ -284,6 +306,29 @@ def _loop():
                 top_watched = now - _birdseye_wanted < 2.0
                 mask_watched = now - _mask_wanted < 2.0
                 need_first_jpeg = _state["jpeg"] is None
+
+            # The tape map is only for the page too, but it has to follow every frame to keep its memory.
+            # Its own errors must not stop the lane being published.
+            try:
+                with _lock:
+                    if _map_clear:
+                        tapes.clear()
+                        _map_clear = False
+                    map_watched = now - _map_wanted < 2.0
+                tapes.move(car_link.telemetry, inertial.yaw(time.monotonic()), time.monotonic())
+                debug = detector.debug
+                if debug is not None:
+                    tapes.see(np, (debug["left_mask"], debug["right_mask"]), debug["roi_top"],
+                              frame.shape[1], frame.shape[0])
+                if map_watched and now - last_map >= 0.2:
+                    last_map = now
+                    m_ok, m_buf = cv2.imencode(".jpg", tapes.render(cv2, np), [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+                    with _lock:
+                        _state["tapemap"] = m_buf.tobytes() if m_ok else None
+            except Exception as exc:
+                if not map_failed:
+                    map_failed = True
+                    print(f"Tape map stopped working: {exc!r}")
 
             # The overlay and JPEGs are only for the page. Skip them when
             # nothing is watching (the first one is always made, so

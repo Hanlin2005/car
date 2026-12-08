@@ -391,8 +391,7 @@ CORNER_ANGLE_DEG = 90.0      # how far to rotate
 CORNER_ANGLE_FROM_SIGHT = True   # rotate by the bend angle measured when the corner was sighted (2026-12-08)
 CORNER_ANGLE_MIN_DEG = 30.0      # ... clamped to this range; CORNER_ANGLE_DEG is used when no angle was measured
 CORNER_ANGLE_MAX_DEG = 120.0
-# CORNER_RADIUS_CM (the turn point sits this far before the new lane's centreline) is derived below
-# from the wheel geometry: see after CORNER_MAX_REVERSE_PCT.
+# CORNER_RADIUS_RIGHT_CM / LEFT_CM (how far before the new lane's centreline the turn starts) are below.
 CORNER_CAMERA_TO_AXLE_CM = 0.0   # camera to drive axle, along the car. 2026-12-05: the lens sits directly above the axle (was an 8 cm guess)
 CAMERA_LATERAL_OFFSET_CM = 0.0   # lens sideways from the car's centreline, + = lens to the RIGHT of it. The
                                  # detector measures everything from the lens; this shifts offsets and the
@@ -408,21 +407,16 @@ CORNER_MIN_RATE = 0.4        # rad/s wanted just before the end
 CORNER_TAPER_GAIN = 2.0      # rad/s wanted per rad still to turn
 CORNER_YAW_ACCEL = 1.8       # rad/s² when building turn rate from the approach
 CORNER_FF = 80.0             # duty % of wheel difference per rad/s wanted, before feedback
-# Where the car's centre goes while it rotates. The rotation holds the outside wheel at the corner duty
-# and takes the inside wheel down, to reverse at most CORNER_MAX_REVERSE_PCT. With the inside wheel
-# stopped the car pivots about that wheel and its centre travels a quarter circle of half a wheelbase;
-# with the inside wheel fully reversed it spins about its centre (radius 0). The turn point has to
-# start that far before the new lane's centreline (corner._to_turn_from). 2026-12-07: this was a fixed
-# 18 cm meant for an arc the car never drives, which put the car ~11 cm toward the inside of every
-# corner (lane 0 -> lane 1 on a right turn).
-def _pivot_radius_cm():
-    outer = CORNER_DUTY_PCT
-    r = max(0.0, min(1.0, CORNER_MAX_REVERSE_PCT / outer)) if outer > 0 else 0.0
-    return 0.5 * WHEEL_BASE_CM * (1.0 - r) / (1.0 + r)
 CORNER_MAX_REVERSE_PCT = 0.0     # the inside wheel may reverse up to this. 0 since 2026-12-05: the PCB's
                                  # right motor cannot reverse (pin 9 -> BIN1 open) and the test corner turns
                                  # right, so the plan must not count on it. Was 45.
-CORNER_RADIUS_CM = _pivot_radius_cm()   # 7.0 cm with no reverse (WHEEL_BASE_CM 13.97)
+# The circle the rear axle drives with the wheels at full lock, which is how a corner is turned. The turn
+# starts this far before the new lane's centreline (corner._to_turn_from). 2026-12-08: recorded right turns
+# drove 35-39 cm, the calibration circles say 44 right and 34 left. Until then the code assumed 7 cm (the
+# old car pivoting on a wheel) and turned far too late.
+CORNER_RADIUS_RIGHT_CM = 40.0
+CORNER_RADIUS_LEFT_CM = 34.0
+CORNER_START_LATER_CM = 0.0      # trim by eye: + starts every turn later, - earlier
 CORNER_AIM_AFTER_DEG = 20.0  # after rotating this far, both lines of the new lane may reset the target
 CORNER_AIM_MIN_DEG = 40.0    # a camera target below this is the old lane or noise ...
 CORNER_AIM_MAX_DEG = 135.0   # ... and so is one above this
@@ -494,6 +488,8 @@ STOP_AT_BEND = 0
 STOP_AT_BEND_AHEAD_CM = 40.0
 STOP_AT_BEND_RADIUS_CM = 60.0
 STOP_AT_BEND_FRAMES = 3
+MOVE_DUTY_MIN_PCT = 80.0     # slowing for an obstacle, bend or lane change never goes below this duty (or below
+                             # the page's Duty): 2026-12-08 the car stalled at 64% slowing for a box.
 SLOW_FRACTION = 0.5          # an obstacle ahead: this fraction of BASE_DUTY_PCT
 NOMINAL_SPEED_CMPS = 30.0    # NOT tied to the duty. It only turns the path's curvature into a wanted turn rate
                              # (rate = nominal speed * curvature) and paces the lane-change path in TIME.
@@ -582,6 +578,7 @@ BIRDSEYE_PX_PER_CM = 2.5
 # The car as drawn on the 2D view, seen from above, front at the top (z = 0 is the camera). Only a drawing.
 # Body 7 in long x 4 in wide with two big wheels on its sides at the front, each 2.5 in across (the
 # diameter, along the car) and 1 in wide. The wheel centres are WHEEL_BASE_CM apart (tape-measured).
+CAMERA_TO_REAR_AXLE_CM = 16.5   # corner turn point and tape map: camera ahead of the rear axle. Estimate (= wheelbase): measure.
 CAR_LENGTH_CM = 17.78          # 7 in
 CAR_WIDTH_CM = 10.16           # 4 in
 CAR_WHEEL_DIAMETER_CM = 6.06   # implied by the 2026-12-08 tape check (was 6.35, 2.5 in)
