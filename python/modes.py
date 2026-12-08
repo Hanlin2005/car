@@ -18,6 +18,7 @@ import car_link
 import steering
 import config
 import hardware
+import training_photos
 import tuning
 
 # name: (button label, what it does, moves the car by itself)
@@ -278,12 +279,14 @@ def stop():
 def _run_mode(name, stop_event):
     global _running, _result
     result = "finished"
+    photos_done = None
     try:
         if steering.STEERING_SERVO and name in ("heading_align", "turn_test"):
             print("This mode spins the car in place, which a servo-steered car cannot do. "
                   "Set STEERING_SERVO = False in steering.py to use it.")
             result = "not possible with servo steering"
         else:
+            photos_done = training_photos.start(name, stop_event)
             _RUNNERS[name](stop_event)
         if stop_event.is_set():
             result = "stopped"
@@ -292,6 +295,8 @@ def _run_mode(name, stop_event):
         result = "error (see log)"
     finally:
         car_link.stop()
+        if photos_done is not None:
+            photos_done.set()
         try:
             # Forget the learned lane width, horizon and tracked pair: the
             # idle view relocks on what is in front of the car now instead

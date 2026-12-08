@@ -76,10 +76,12 @@ POSE_FROM_ENCODERS = False
 ODOM_WHEELS = "both"   # 2026-12-06: right encoder reads fine forward (duty, straight-line, Motor1 tests); the car never reverses
 # How hard each good camera frame pulls the pose (1 = snap, 0 = encoders only). With
 # POSE_FROM_ENCODERS = False it is the weight of each new camera reading (1 = use it raw).
-ODOM_CAMERA_BLEND = 0.5      # camera-only pose: weight of each new camera frame (0.3-1.0 all stable in simulation). Was 0.6 with encoders, 0.25 before that. The caster yaws the car without the encoders seeing it,
+ODOM_CAMERA_BLEND = 0.8      # camera-only pose: weight of each new camera frame (0.3-1.0 all stable in simulation). Was 0.6 with encoders, 0.25 before that. The caster yaws the car without the encoders seeing it,
                              # so the camera has to carry more of the heading estimate.
 LANE_MAX_HEADING = 0.5       # rad (~30 deg). Larger headings are clamped, not discarded
-SINGLE_LINE_HEADING_BAND_CM = 5.08  # one boundary seen and the car within this of sitting on it
+SINGLE_LINE_HEADING_BAND_CM = 2.0   # one boundary seen and the car within this of sitting on it. 2026-12-08: was 5.08; with the
+                                    # low camera one-tape frames are normal in a bend, and dropping their heading left the car
+                                    # driving straight into the left tape (drive-20261208-030827).
                              # (|offset| ~ half a lane): the line runs under the camera and its
                              # slope is not a usable heading. Keep the offset, hold heading from
                              # odometry. Merge-left used to stall on the yellow line for ~3 s with a
@@ -277,6 +279,14 @@ OFFSET_HEADING_CORRECTION = True  # bring the bottom-row offset back from the fl
                                   # right of centre (replay of drive-20261206-193141: offset +0.6, floor fit
                                   # and tape measure +2.9). The floor fit was always corrected; this makes
                                   # the offset the follower steers on agree with it.
+# --- Training photos (teammate's training_photos.py, 2026-12-08): raw frames saved a few times a second while a
+# mode runs, into training_photos/<time>-<mode>/ next to python/. Values below are defaults I chose when the
+# module arrived on the Pi without its config; adjust as needed.
+TRAIN_PHOTOS = True          # collect photos during runs
+TRAIN_PHOTO_PERIOD_S = 0.5   # at most one photo this often
+TRAIN_PHOTO_MIN_CHANGE = 3.0 # mean pixel change (32x24 thumbnail) below which a frame is a repeat and skipped
+TRAIN_PHOTO_QUALITY = 85     # JPEG quality
+TRAIN_PHOTO_MAX_MB = 500     # stop saving when the folder reaches this
 LANE_USE_NET = True          # True: lane_net.py finds the tape with the trained network (lane_net.onnx, teammate's
                              # session, 2026-12-08); False: the HSV ranges above. On the car 2026-12-08 04:30: the net's masks are solid
                              # where the HSV masks fragment, same lines found, 53 ms/frame on the Pi 4 (vision ~13-14 fps).
