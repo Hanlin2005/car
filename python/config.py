@@ -277,8 +277,11 @@ OFFSET_HEADING_CORRECTION = True  # bring the bottom-row offset back from the fl
                                   # right of centre (replay of drive-20261206-193141: offset +0.6, floor fit
                                   # and tape measure +2.9). The floor fit was always corrected; this makes
                                   # the offset the follower steers on agree with it.
-LANE_USE_NET = False         # True: lane_net.py finds the tape with the trained network (lane_net.onnx, teammate's
-                             # session, 2026-12-08); False: the HSV ranges above. Default False until the net is tried on the car.
+LANE_USE_NET = True          # True: lane_net.py finds the tape with the trained network (lane_net.onnx, teammate's
+                             # session, 2026-12-08); False: the HSV ranges above. On the car 2026-12-08 04:30: the net's masks are solid
+                             # where the HSV masks fragment, same lines found, 53 ms/frame on the Pi 4 (vision ~13-14 fps).
+LANE_NET_YELLOW_HUES = (40, 95)   # lane_net.py: tape pixels with this hue are the second (neon yellow-green) colour;
+                                  # everything else the network marks as tape is the first (pink). Same hues as RIGHT_LINE_HSV_RANGES.
 LANE_ROI_TOP = 0.48          # ignore the top 48% of the image (above the road)
 LANE_MAX_WIDTH_FRAC = 2.5    # widest first pair accepted (fraction of image width): the webcam sits low,
                              # so one lane is wider than the picture on the bottom row
