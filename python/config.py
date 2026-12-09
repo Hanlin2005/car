@@ -593,3 +593,6 @@ GYRO_TRIM_MIN_SPEED_CMPS = 8.0     # off below this speed
 LANE_MODEL_SHOW = 1
 LANE_MODEL_ON_CAMERA = 0         # 1 also draws it over the camera video
 LANE_MODEL_HORIZON_ROW = 128.0   # horizon row of a 240-high frame, fitted to the tape on the 2026-12-08 evening drives
+
+# The page's white tape lines kept between frames as splines (tape_lines.py). 0 = rebuild them every frame.
+TAPE_LINES_SPLINE = 1

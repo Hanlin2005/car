@@ -260,6 +260,8 @@ def _loop():
     last_map = 0.0
     from lane_model import LaneModel
     model, model_failed = LaneModel(), False
+    from tape_lines import TapeLines
+    tape_lines, lines_failed = TapeLines(), False
     detector = LaneDetector()
     obstacles = ObstacleDetector()
     birdseye = BirdsEye()
@@ -337,11 +339,13 @@ def _loop():
                         tapes.clear()
                         lane_tracker.clear()
                         turn_memory.clear()
+                        tape_lines.clear()
                         _map_clear = False
                     map_watched = now - _map_wanted < 2.0
                 if do_reset:
                     lane_tracker.clear()
                     turn_memory.clear()
+                    tape_lines.clear()
                 tapes.move(car_link.telemetry, inertial.yaw(now), now)
                 debug = detector.debug
                 if debug is not None:
@@ -352,6 +356,12 @@ def _loop():
                 if scene is not None:
                     traces = tapes.traces(cv2, np)
                     scene["tape_traces"] = traces
+                    if config.TAPE_LINES_SPLINE and not lines_failed and not tapes.note:
+                        try:      # the same white lines, kept between frames as splines
+                            scene["tape_traces"] = tape_lines.update(traces, tapes.camera(), tapes.driven)
+                        except Exception as exc:
+                            lines_failed = True
+                            print(f"Tape lines stopped working: {exc!r}")
                     geometry = lane.lane_map.get(tracking_lane) if lane else None
                     seed = (-geometry.center_cm, -geometry.angle) if geometry and geometry.observed else None
                     pose = None if tapes.note else tapes.camera()
