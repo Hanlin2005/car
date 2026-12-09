@@ -13,6 +13,33 @@ import config
 STOPPED, RAMP, BLEND, RUN = "stopped", "ramp", "blend", "run"
 
 
+class ObstacleThrottle:
+    """Use measured speed to reduce motor duty as the available distance closes."""
+
+    def __init__(self):
+        self.duty = None
+
+    def apply(self, cap, distance, speed, dt):
+        if cap <= 0.0 or distance >= config.SLOW_DISTANCE_CM:
+            self.duty = None
+            return None
+
+        creep_distance = 2.0 * config.ESTOP_DISTANCE_CM
+        span = max(1.0, config.SLOW_DISTANCE_CM - creep_distance)
+        room = max(0.0, min(1.0, (distance - creep_distance) / span))
+        cruise = config.NOMINAL_SPEED_CMPS
+        creep = min(16.0, cruise * config.SLOW_FRACTION)
+        target = creep + (cruise - creep) * room
+        # The launch floor removes nearly all slowdown at an 85% cruise duty.
+        # Start lower and let wheel feedback raise duty if the motors bog down.
+        if self.duty is None:
+            self.duty = cap * (0.75 + 0.25 * room)
+        floor = min(cap, max(config.DUTY_MIN_PCT, config.LEFT_DUTY_FLOOR_PCT, config.RIGHT_DUTY_FLOOR_PCT))
+        elapsed = max(0.0, min(dt, 0.2))
+        self.duty = max(floor, min(cap, self.duty + 2.5 * (target - speed) * elapsed))
+        return self.duty
+
+
 class Launcher:
     def __init__(self):
         self.encoders_ok = True    # False after a ramp that saw no movement: stop looking for stalls

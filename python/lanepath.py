@@ -88,59 +88,64 @@ class TurnPath:
     the drive axle's start and end across the track (real cm from the starting
     lane's centre) and forward is the distance the axle may use to get there.
     Pass None for the shortest two-arc crossing, for a full clearance check.
-    Both arcs use the tightest radius the front wheels manage on either side.
+    Each arc uses the calibrated limit in the direction the front wheels turn.
     feasible is False when there is not the room for that."""
 
     def __init__(self, s0, x0, x1, forward, heading=0.0):
         self.s0 = float(s0)
         self.side = 1.0 if x1 >= x0 else -1.0
         self.target = x1                          # axle, across, when finished
-        self.radius = max(ackermann.min_radius(True), ackermann.min_radius(False))
-        r = self.radius
+        self.turn_out_radius = ackermann.min_radius(self.side < 0)
+        self.turn_back_radius = ackermann.min_radius(self.side > 0)
+        turn_out, turn_back = self.turn_out_radius, self.turn_back_radius
+        total_radius = turn_out + turn_back
         start = self.side * heading               # angle already turned toward that side
         across = abs(x1 - x0)
-        arc_cos = (math.cos(start) + 1.0 - across / r) / 2.0
+        across_at_full_turn = turn_out * math.cos(start) + turn_back
+        arc_cos = (across_at_full_turn - across) / total_radius
         if forward is None:
             # Turning back immediately after the first arc minimizes forward travel.
             self.feasible = 0.0 <= arc_cos <= 1.0
             self.angle = math.acos(max(0.0, min(1.0, arc_cos)))
             self.feasible = self.feasible and self.angle >= max(0.0, start)
         else:
-            # across = r(cos start - cos a) + straight sin a + r(1 - cos a)
-            # forward = r(sin a - sin start) + straight cos a + r sin a
-            # Removing "straight" leaves p sin a - q cos a = 2r, solved for a.
-            p = max(forward, 0.0) + r * math.sin(start)
-            q = across - r * (1.0 + math.cos(start))
+            # Removing the straight segment leaves p sin a - q cos a = total radius.
+            p = max(forward, 0.0) + turn_out * math.sin(start)
+            q = across - across_at_full_turn
             size = max(math.hypot(p, q), 1e-9)
-            self.feasible = size >= 2.0 * r
-            angle = math.asin(min(1.0, 2.0 * r / size)) + math.atan2(q, p)
+            self.feasible = size >= total_radius
+            angle = math.asin(min(1.0, total_radius / size)) + math.atan2(q, p)
             self.angle = min(math.pi / 2, max(0.0, angle))
             # Less sideways distance than the two arcs alone cover: no straight part, a smaller angle.
-            if r * (math.cos(start) - math.cos(self.angle)) + r * (1.0 - math.cos(self.angle)) > across:
+            if across_at_full_turn - total_radius * math.cos(self.angle) > across:
                 self.angle = math.acos(max(-1.0, min(1.0, arc_cos)))
-                self.feasible = r * (2.0 * math.sin(self.angle) - math.sin(start)) <= max(forward, 0.0)
-        rise = r * (math.cos(start) - math.cos(self.angle))
-        fall = r * (1.0 - math.cos(self.angle))
+                self.feasible = (total_radius * math.sin(self.angle) - turn_out * math.sin(start)
+                                 <= max(forward, 0.0))
+        self.feasible = self.feasible and self.angle >= max(0.0, start)
+        rise = turn_out * (math.cos(start) - math.cos(self.angle))
+        fall = turn_back * (1.0 - math.cos(self.angle))
         straight = max(0.0, across - rise - fall) / max(math.sin(self.angle), 1e-6)
         # Axle poses (across, along, heading toward the side), for the checks and drawing.
         poses = []
         x = z = 0.0
-        for kind, begin, end in (("arc", start, self.angle), ("line", self.angle, self.angle),
-                                 ("arc", self.angle, 0.0)):
+        for radius, begin, end in ((turn_out, start, self.angle), (None, self.angle, self.angle),
+                                   (turn_back, self.angle, 0.0)):
             x_start, z_start = x, z
             for i in range(25):
                 f = i / 24
-                if kind == "line":
+                if radius is None:
                     a = begin
                     x = x_start + straight * f * math.sin(a)
                     z = z_start + straight * f * math.cos(a)
                 else:
                     a = begin + (end - begin) * f
                     turn = 1.0 if end >= begin else -1.0
-                    x = x_start + turn * r * (math.cos(begin) - math.cos(a))
-                    z = z_start + turn * r * (math.sin(a) - math.sin(begin))
+                    x = x_start + turn * radius * (math.cos(begin) - math.cos(a))
+                    z = z_start + turn * radius * (math.sin(a) - math.sin(begin))
                 poses.append((x0 + self.side * x, z, self.side * a))
         arm = config.CORNER_CAMERA_TO_AXLE_CM
+        if forward is not None:
+            self.feasible = self.feasible and z <= max(0.0, forward) + 1e-6
         z0 = -arm * math.cos(heading)             # the axle, seen from the camera now
         self.poses = [(px, z0 + pz, h) for px, pz, h in poses]
         # The same curve as the camera moves along it, for offset_at and the overlays.

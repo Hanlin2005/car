@@ -10,6 +10,7 @@ slip, so old tape is dropped once it is far behind.
 """
 
 import math
+from collections import deque
 
 import birdseye
 import car_link
@@ -25,6 +26,63 @@ STALE_CM = 80.0       # ... and tape not seen again within this much driving is 
 FORGET_CM = 150.0     # squares farther than this from the car are dropped
 AHEAD, BEHIND, HALF, PX = 100, 50, 60, 4      # the picture: cm around the camera, pixels per cm
 COLOURS = ((170, 90, 255), (60, 240, 200))    # BGR: the pink/red tape, the neon yellow-green tape
+
+
+def _skeleton_path(cells):
+    """Trace between the far ends of one connected skeleton."""
+    def walk(start):
+        queue = deque([start])
+        previous = {start: None}
+        while queue:
+            point = queue.popleft()
+            x, z = point
+            for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1),
+                           (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                neighbor = x + dx, z + dz
+                if neighbor in cells and neighbor not in previous:
+                    previous[neighbor] = point
+                    queue.append(neighbor)
+        return point, previous
+
+    end, _ = walk(min(cells))
+    other, previous = walk(end)
+    path = []
+    while other is not None:
+        path.append(other)
+        other = previous[other]
+    return path
+
+
+def _join_traces(np, paths):
+    """Join close endpoints when both traces point into the gap."""
+    while True:
+        ends = []
+        for i, path in enumerate(paths):
+            for at_start, oriented in ((False, path), (True, path[::-1])):
+                edge = oriented[-1]
+                direction = edge - oriented[-min(5, len(path))]
+                ends.append((i, at_start, edge, direction / np.linalg.norm(direction)))
+
+        best = None
+        for n, (i, start_i, edge, direction) in enumerate(ends):
+            for j, start_j, other_edge, other_direction in ends[n + 1:]:
+                if i == j:
+                    continue
+                gap = other_edge - edge
+                distance = float(np.linalg.norm(gap))
+                if not 0 < distance <= 3:
+                    continue
+                if min(float(direction @ gap), float(other_direction @ -gap)) < 0.65 * distance:
+                    continue
+                if best is None or distance < best[0]:
+                    best = (distance, i, start_i, j, start_j)
+        if best is None:
+            return paths
+        _, i, start_i, j, start_j = best
+        first = paths[i][::-1] if start_i else paths[i]
+        second = paths[j] if start_j else paths[j][::-1]
+        paths[i] = np.concatenate((first, second))
+        del paths[j]
 
 
 class TapeMap:
@@ -45,6 +103,16 @@ class TapeMap:
         """(x, z, heading) of the camera on the map."""
         return (*world_point(0.0, config.CAMERA_TO_REAR_AXLE_CM, (self.x, self.z, self.heading)),
                 self.heading)
+
+    def fresh_points(self):
+        """This frame's observed tape cell centers, relative to the camera, in cm."""
+        cx, cz, heading = self.camera()
+        s, c = math.sin(heading), math.cos(heading)
+        points = []
+        for ix, iz in {(ix, iz) for ix, iz, _ in self.now_seen}:
+            dx, dz = (ix + 0.5) * CELL - cx, (iz + 0.5) * CELL - cz
+            points.append((c * dx - s * dz, s * dx + c * dz))
+        return points
 
     def move(self, telemetry, yaw, now):
         """Follow the car: telemetry is car_link.telemetry, yaw the gyro heading (None if unusable)."""
@@ -109,6 +177,57 @@ class TapeMap:
                 self.cells[key] -= 0.5
                 if self.cells[key] <= 0:
                     del self.cells[key], self.seen_at[key]
+
+    def traces(self, cv2, np):
+        """Centerlines of repeated tape observations, in the camera's floor frame."""
+        thinning = getattr(getattr(cv2, "ximgproc", None), "thinning", None)
+        if thinning is None:
+            return []
+        cx, cz, heading = self.camera()
+        s, c = math.sin(heading), math.cos(heading)
+
+        def local(ix, iz):
+            dx, dz = (ix + 0.5) * CELL - cx, (iz + 0.5) * CELL - cz
+            return c * dx - s * dz, s * dx + c * dz
+
+        # The overlay shows tape geometry. The hue of one tape can change with
+        # the lighting, so use both color masks when finding connected pieces.
+        nearby = set()
+        for (ix, iz, _), score in self.cells.items():
+            if score >= SHOW:
+                x, z = local(ix, iz)
+                if abs(x) <= HALF and -12.0 <= z <= AHEAD:
+                    nearby.add((ix, iz))
+        if len(nearby) < 8:
+            return []
+
+        cells = np.array(sorted(nearby), dtype=np.int32)
+        origin = cells.min(axis=0) - 2
+        x, z = (cells - origin).T
+        mask = np.zeros((z.max() + 3, x.max() + 3), np.uint8)
+        mask[z, x] = 255
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(thinning(mask))
+        paths = []
+        for i in range(1, count):
+            if stats[i, cv2.CC_STAT_AREA] < 4:
+                continue
+            z, x = np.nonzero(labels == i)
+            path = _skeleton_path(set(zip(x.tolist(), z.tolist())))
+            if len(path) >= 4:
+                paths.append(np.array(path, dtype=np.int32))
+
+        lines = []
+        for path in _join_traces(np, paths):
+            if len(path) < 8:
+                continue
+            simplified = cv2.approxPolyDP(path, 0.75, False)
+            points = simplified.reshape(-1, 2) + origin
+            dx, dz = np.diff(points, axis=0).T
+            heading_change = np.ptp(np.unwrap(np.arctan2(dx, dz)))
+            if heading_change >= math.radians(150):
+                continue    # two nearby tapes or a smudge joined into a doubled-back trace
+            lines.append([[round(float(v), 1) for v in local(ix, iz)] for ix, iz in points])
+        return lines
 
     def render(self, cv2, np):
         """The map as a picture, turned so the car always points up."""

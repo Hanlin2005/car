@@ -35,7 +35,7 @@ class CornerSight:
 
 # ----- seeing it -----
 
-def find(cv2, np, masks, roi_top, width, height, pose):
+def find(cv2, np, masks, roi_top, width, height, pose, *, range_cm=None):
     """CornerSight for the nearest corner in the tape masks (the lane ROI, one per tape colour), or None.
 
     The tape pixels are laid out on the floor, in cm. Each tape that starts close to the car is
@@ -50,7 +50,7 @@ def find(cv2, np, masks, roi_top, width, height, pose):
 
     found = []
     for mask in masks:
-        points = _floor_points(np, mask, roi_top, width, height, pose)
+        points = _floor_points(np, mask, roi_top, width, height, pose, range_cm=range_cm)
         if len(points) < config.CORNER_MIN_POINTS:
             continue
         # Follow every tape that begins near the car. The view is narrow, so a tape often enters
@@ -87,7 +87,7 @@ def find(cv2, np, masks, roi_top, width, height, pose):
     return CornerSight(onset, direction, offset, heading, angles[len(angles) // 2])
 
 
-def _floor_points(np, mask, roi_top, width, height, pose):
+def _floor_points(np, mask, roi_top, width, height, pose, *, range_cm=None):
     """The tape pixels as (x right, z ahead) cm, one point per square cm, out to CORNER_RANGE_CM."""
     focal, tilt, cam_h = pose
     rows, cols = np.nonzero(mask)
@@ -98,7 +98,8 @@ def _floor_points(np, mask, roi_top, width, height, pose):
     ground = down > 0.03
     k = cam_h / down[ground]
     x, z = a[ground] * k, (c - b[ground] * s) * k
-    keep = (z > 0) & (z <= config.CORNER_RANGE_CM) & (np.abs(x) <= 60)
+    far = config.CORNER_RANGE_CM if range_cm is None else range_cm
+    keep = (z > 0) & (z <= far) & (np.abs(x) <= 60)
     cells = np.unique(np.round(np.stack([x[keep], z[keep]], axis=1)).astype(np.int32), axis=0)
     return cells.astype(np.float64)
 

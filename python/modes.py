@@ -334,9 +334,10 @@ def _run_drive(stop_event, script=None):
     from controller import LaneFollower
     from corner import CornerTurn
     from ackermann import GyroTrim, angle_for_kappa, clamp_angle
-    from launch import Launcher
+    from launch import Launcher, ObstacleThrottle
     from lidar import Lidar
     from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, Planner
+    from startup_view import StartupView
 
     import hardware
     from turnrate import TurnRate
@@ -347,6 +348,8 @@ def _run_drive(stop_event, script=None):
     follower = LaneFollower()
     cornering = CornerTurn()
     launcher = Launcher()
+    obstacle_throttle = ObstacleThrottle()
+    startup_view = StartupView()
     trim = GyroTrim()
     turn_rate = TurnRate()      # the turn rate the car is really making: gyro, camera as backup
     lidar = Lidar()
@@ -431,6 +434,8 @@ def _run_drive(stop_event, script=None):
         cam_time, cam_obstacles = vision.latest_obstacles()
         if now - cam_time >= config.CAMERA_OBSTACLE_STALE_S:
             cam_obstacles = ()
+        if now <= go_at + 2.5:
+            cam_obstacles = startup_view.observe(cam_obstacles, mapped, cam_time, now)
         for o in cam_obstacles:
             if o.lane_index is None or o.forward_cm is None:
                 continue
@@ -447,7 +452,12 @@ def _run_drive(stop_event, script=None):
             hint = planner.lane_index + 0.5
         else:
             hint = None
-        vision.set_lane_hint(hint)
+        tracking_lane = None
+        if not cornering.active and planner.state in (FOLLOW_LANE, SLOW):
+            tracking_lane = planner.lane_index
+        elif not cornering.active and planner.phase == "settle":
+            tracking_lane = planner.merge_tracking_lane()
+        vision.set_lane_hint(hint, tracking_lane)
         request = take_lane_request()
         if script is not None:
             request = script.request(now, planner, lane) or request
@@ -455,7 +465,8 @@ def _run_drive(stop_event, script=None):
             planner.request(request)
         state, speed, target = planner.update(lane, obstacles, drive_tel, ahead=ahead,
                                               yaw_rate=turn_rate.rate, objects=cam_obstacles,
-                                              wheel_cm=wheel_cm, mapped=mapped, turn_command=follower.turn_target)
+                                              wheel_cm=wheel_cm, mapped=mapped, turn_command=follower.turn_target,
+                                              obstacle_frame=cam_time)
         # Duty slider at 0: observe. Everything runs as if driving, and only the wheel command
         # below is zeroed. `speed` from the planner is a drive level (1 = base duty).
         observe = config.BASE_DUTY_PCT <= 0.0
@@ -471,6 +482,11 @@ def _run_drive(stop_event, script=None):
             ramp = min(1.0, (now - go_at) / config.DRIVE_RAMP_S)
             level *= config.DRIVE_RAMP_START + (1.0 - config.DRIVE_RAMP_START) * max(0.0, ramp)
         base_duty = config.BASE_DUTY_PCT * level
+        forward_speed = 0.5 * (car_link.telemetry["left_speed"] + car_link.telemetry["right_speed"])
+        close_duty = obstacle_throttle.apply(
+            base_duty if wheel_fresh else 0.0, planner.approach_distance, forward_speed, elapsed)
+        if close_duty is not None:
+            base_duty = close_duty
         nominal = config.NOMINAL_SPEED_CMPS if level > 0 else 0.0
         # Which turn rate is the car making? Gyro first, camera as backup; the gyro's rest offset
         # is learned while the wheels are stopped (before GO, or observing).
@@ -484,7 +500,6 @@ def _run_drive(stop_event, script=None):
         merge_blend = planner.merge_steering_blend()
         merge_lane = planner.merge_tracking_lane()
         gain_scale = config.MERGE_SHARPNESS if merge_blend and planner.path is None else 1.0
-        forward_speed = 0.5 * (car_link.telemetry["left_speed"] + car_link.telemetry["right_speed"])
         was_cornering = cornering.active
         turn = cornering.update(
             lane, car_link.telemetry, measured, turn_rate.source, elapsed,
@@ -508,6 +523,8 @@ def _run_drive(stop_event, script=None):
             left, right = sharp
         if observe or base_duty <= 0.0:
             launcher.reset()
+        elif close_duty is not None:
+            launcher.skip(car_link.telemetry)
         else:
             left, right = launcher.apply(left, right, car_link.telemetry, elapsed)
             if launcher.holding:
@@ -661,6 +678,7 @@ def _run_drive(stop_event, script=None):
             last_print = now
             print(detail)
     set_lane_availability(False, False)
+    vision.set_lane_hint(None)
     take_lane_request()
     turn_info.update(wanted=None, measured=None, source="none")
     lanepath.publish(None)

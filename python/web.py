@@ -414,6 +414,7 @@ _PAGE = r"""<!DOCTYPE html>
               aria-label="Perspective view of detected tape, objects, and planned path"></canvas>
     </div>
     <p class="note" id="scene-status">Waiting for camera…</p>
+    <p class="note" id="lane-coverage" hidden></p>
   </section>
   </div>
 
@@ -442,6 +443,7 @@ _PAGE = r"""<!DOCTYPE html>
 <script>
 const scenePerspective = document.getElementById("scene-perspective").getContext("2d");
 const sceneStatus = document.getElementById("scene-status");
+const laneCoverage = document.getElementById("lane-coverage");
 let sceneFrom = null;
 let sceneTarget = null;
 let sceneStarted = 0;
@@ -539,6 +541,31 @@ function drawScene(ctx, scene, perspective) {
     }
     path(line.points, color, 3);
   }
+  for (const line of scene?.tape_traces ?? []) path(line, "#ffffff", 3);
+  if (scene?.mapped_turn) {
+    const {point, heading, angle, remembered} = scene.mapped_turn;
+    const [x, z] = point;
+    const exit = heading + angle;
+    if (remembered) ctx.setLineDash([5, 5]);
+    path([[x - 12 * Math.sin(heading), z - 12 * Math.cos(heading)], point,
+          [x + 12 * Math.sin(exit), z + 12 * Math.cos(exit)]], "#ffcb76", 3);
+    ctx.setLineDash([]);
+  }
+  if (scene?.tracked_lane) {
+    const {points, look, quality} = scene.tracked_lane;
+    const color = "#bbef7e";
+    if (quality !== "two tapes") ctx.setLineDash([5, 5]);
+    path(points, color, 3);
+    ctx.setLineDash([]);
+    if (look) {
+      const [x, y] = project(look);
+      ctx.beginPath();
+      ctx.arc(x, y, 6, 0, 2 * Math.PI);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
   if (scene?.plan) {
     const {points, look, merge} = scene.plan;
     const color = merge ? "#d39cff" : "#55e0f3";
@@ -572,7 +599,17 @@ async function refreshScene() {
     sceneFrom = sceneAt(now);
     sceneTarget = scene;
     sceneStarted = now;
-    sceneStatus.textContent = scene?.t ? "" : "Waiting for camera…";
+    const turn = scene?.mapped_turn;
+    sceneStatus.textContent = turn
+      ? `${turn.remembered ? "Remembered" : "Detected"} ${turn.direction} turn · ${Math.max(0, Math.round(turn.point[1]))} cm ahead (preview)`
+      : scene?.tracked_lane ? `Mapped aim preview (${scene.tracked_lane.quality})`
+      : scene?.t ? "" : "Waiting for camera…";
+    const lanes = scene?.lane_coverage ?? [];
+    laneCoverage.hidden = lanes.length === 0;
+    laneCoverage.textContent = lanes.map(({index, coverage, obstacle_cm}) => {
+      const label = lanes.length === 2 ? (index === 0 ? "Left lane" : "Right lane") : `Lane ${index + 1}`;
+      return obstacle_cm === null ? `${label}: ${coverage}` : `${label}: obstacle ${Math.round(obstacle_cm)} cm ahead`;
+    }).join(" · ");
     cancelAnimationFrame(sceneAnimation);
     function animate(time) {
       const current = sceneAt(time);
@@ -585,6 +622,7 @@ async function refreshScene() {
     cancelAnimationFrame(sceneAnimation);
     drawScene(scenePerspective, null, true);
     sceneStatus.textContent = "Live track view disconnected.";
+    laneCoverage.hidden = true;
   } finally {
     setTimeout(refreshScene, document.hidden ? 1000 : 125);
   }

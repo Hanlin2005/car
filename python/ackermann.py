@@ -55,6 +55,9 @@ def us_for_angle(angle):
     points = steering.WHEEL_ANGLE_POINTS          # pulse rising, angle falling
     if angle >= points[0][1]:
         return points[0][0]
+    if angle <= -max_angle(False):
+        # The right-lock measurements share an angle. Use the calibrated end pulse.
+        return steering.clamp_us(steering.SERVO_RIGHT_US)
     for (u0, a0), (u1, a1) in zip(points, points[1:]):
         if angle >= a1:
             us = u0 if a0 == a1 else u0 + (a0 - angle) / (a0 - a1) * (u1 - u0)

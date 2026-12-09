@@ -17,16 +17,18 @@ import config
 import birdseye
 import lanepath
 from motionmap import inertial
+from startup_view import lane_coverage
 
 _lock = threading.Lock()
-_lane_hint = {"pos": None, "t": 0.0}   # where the drive loop's pose says the car is, in lane widths
+_lane_hint = {"pos": None, "lane": None, "t": 0.0}  # position in lane widths and the planner's lane ID
 
 
-def set_lane_hint(pos):
+def set_lane_hint(pos, tracking_lane=None):
     """Tell the detector where the car is across the course (lane widths from the left edge), or
     None. Fresh for 0.5 s. Used to break the tie when only one tape colour is in view."""
     with _lock:
         _lane_hint["pos"] = None if pos is None else float(pos)
+        _lane_hint["lane"] = tracking_lane
         _lane_hint["t"] = time.monotonic()
 _state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
           "birdseye": None, "tapemap": None, "obstacles": [], "obstacle_mask": None,
@@ -152,6 +154,7 @@ def _scene_geometry(detector, obstacles, frame, captured_at):
                       if obj.lateral_cm is not None and obj.forward_cm is not None
                       and 0 < obj.forward_cm <= config.BIRDSEYE_RANGE_CM])
     return {"t": captured_at, "lines": lines, "lanes": lane_guides, "objects": objects,
+            "lane_coverage": lane_coverage(info, obstacles, w, h),
             "tape_css": {k: v[1] for k, v in getattr(config, "TAPE_DISPLAY", {}).items()},
             "range": config.BIRDSEYE_RANGE_CM,
             "car": [config.CAR_WIDTH_CM, config.CAR_LENGTH_CM]}
@@ -244,10 +247,15 @@ def _loop():
     cv2.setNumThreads(1)     # on the 4-core board the camera's own image processing already uses the
                              # cores; OpenCV's worker threads just queue behind it (relative-colour step 20 -> 8 ms)
     from birdseye import BirdsEye
+    from lane_tracker import LaneTracker
+    from turn_memory import TurnMemory, floor_pose
+    import corner
     import numpy as np
     import car_link
     from tapemap import TapeMap
     tapes = TapeMap()
+    lane_tracker = LaneTracker(config.LANE_WIDTH_TRUE_CM, config.PURE_PURSUIT_LOOKAHEAD_CM)
+    turn_memory = TurnMemory()
     map_failed = False
     last_map = 0.0
     detector = LaneDetector()
@@ -286,7 +294,9 @@ def _loop():
             elif do_reset:
                 detector.reset_track()
             with _lock:
-                hint = _lane_hint['pos'] if time.monotonic() - _lane_hint['t'] < 0.5 else None
+                hint_fresh = time.monotonic() - _lane_hint["t"] < 0.5
+                hint = _lane_hint["pos"] if hint_fresh else None
+                tracking_lane = _lane_hint["lane"] if hint_fresh else None
             detector.expected_pos = hint
             lane = detector.detect(frame, hue_offset=offset)
             t_detect = time.monotonic()
@@ -308,8 +318,6 @@ def _loop():
                 _state["obstacles"] = found
                 _state["obstacle_debug"] = obstacles.debug
                 _state["frame"] = frame
-                if scene is not None:
-                    _state["scene"] = scene
                 now = time.monotonic()
                 video_watched = now - _stream_wanted < 2.0
                 top_watched = now - _birdseye_wanted < 2.0
@@ -323,13 +331,35 @@ def _loop():
                 with _lock:
                     if _map_clear:
                         tapes.clear()
+                        lane_tracker.clear()
+                        turn_memory.clear()
                         _map_clear = False
                     map_watched = now - _map_wanted < 2.0
-                tapes.move(car_link.telemetry, inertial.yaw(time.monotonic()), time.monotonic())
+                if do_reset:
+                    lane_tracker.clear()
+                    turn_memory.clear()
+                tapes.move(car_link.telemetry, inertial.yaw(now), now)
                 debug = detector.debug
                 if debug is not None:
                     tapes.see(np, (debug["left_mask"], debug["right_mask"]), debug["roi_top"],
                               frame.shape[1], frame.shape[0], (detector.horizon_row, detector.lane_width_px))
+                else:
+                    tapes.now_seen.clear()
+                if scene is not None:
+                    traces = tapes.traces(cv2, np)
+                    scene["tape_traces"] = traces
+                    geometry = lane.lane_map.get(tracking_lane) if lane else None
+                    seed = (-geometry.center_cm, -geometry.angle) if geometry and geometry.observed else None
+                    pose = None if tapes.note else tapes.camera()
+                    scene["tracked_lane"] = lane_tracker.update(
+                        tracking_lane, pose, traces,
+                        tapes.fresh_points() if tracking_lane is not None else (), seed, now, tapes.driven)
+                    sight = None
+                    if tracking_lane is not None and pose is not None and debug is not None:
+                        h, w = frame.shape[:2]
+                        sight = corner.find(cv2, np, (debug["left_mask"], debug["right_mask"]),
+                                            debug["roi_top"], w, h, floor_pose(w, h), range_cm=90.0)
+                    scene["mapped_turn"] = turn_memory.update(tracking_lane, pose, sight, seed, now, tapes.driven)
                 if map_watched and now - last_map >= 0.2:
                     last_map = now
                     m_ok, m_buf = cv2.imencode(".jpg", tapes.render(cv2, np), [int(cv2.IMWRITE_JPEG_QUALITY), 70])
@@ -339,6 +369,10 @@ def _loop():
                 if not map_failed:
                     map_failed = True
                     print(f"Tape map stopped working: {exc!r}")
+
+            if scene is not None:
+                with _lock:
+                    _state["scene"] = scene
 
             # The overlay and JPEGs are only for the page. Skip them when
             # nothing is watching (the first one is always made, so
