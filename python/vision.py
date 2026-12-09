@@ -258,6 +258,8 @@ def _loop():
     turn_memory = TurnMemory()
     map_failed = False
     last_map = 0.0
+    from lane_model import LaneModel
+    model, model_failed = LaneModel(), False
     detector = LaneDetector()
     obstacles = ObstacleDetector()
     birdseye = BirdsEye()
@@ -306,6 +308,8 @@ def _loop():
             scene = None
             if t_read - last_scene >= 0.10:
                 scene = _scene_geometry(detector, found, frame, t_read)
+                if config.LANE_MODEL_SHOW and not model_failed:
+                    scene["model"] = model.scene()          # as of the previous frame
                 last_scene = t_read
 
             # Publish what the controller needs NOW, before any drawing or JPEG
@@ -370,6 +374,15 @@ def _loop():
                     map_failed = True
                     print(f"Tape map stopped working: {exc!r}")
 
+            # The 2D lane model, for now only drawn on the page: nothing steers by it.
+            if config.LANE_MODEL_SHOW and not model_failed:
+                try:
+                    model.update(car_link.telemetry, inertial.yaw(time.monotonic()), time.monotonic(),
+                                 detector.debug, frame.shape[1], frame.shape[0], lane)
+                except Exception as exc:
+                    model_failed = True
+                    print(f"Lane model stopped working: {exc!r}")
+
             if scene is not None:
                 with _lock:
                     _state["scene"] = scene
@@ -414,6 +427,8 @@ def _loop():
                     shown = lanepath.draw_camera(shown, plan, detector)
                 shown = lanepath.draw_hud(shown, plan, lane, detector)
                 shown = lanepath.draw_steer(shown, plan)
+                if config.LANE_MODEL_ON_CAMERA and not model_failed:
+                    shown = model.draw(cv2, shown)
                 ok, buf = cv2.imencode(".jpg", shown, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
                 jpeg = buf.tobytes() if ok else None
             t_draw = time.monotonic()

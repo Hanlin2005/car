@@ -25,6 +25,7 @@ import time
 
 import ackermann
 import config
+import steering
 from odometry import LanePose
 
 
@@ -56,11 +57,32 @@ def _curvature(aim):
     return 0.0 if dist2 < 1e-2 else 2.0 * x / dist2
 
 
+def _stanley(path, s, offset, heading, speed, pending=0.0):
+    """Curvature (1/cm, + = left) that keeps the front of the car on a lane-change path.
+
+    offset (cm, + = right) and heading (rad, + = nose right) are the car's, at the camera, which sits
+    about over the front axle. The wheels point along the path, plus a pull back toward it. At the
+    front axle the path's direction already accounts for its bend, so there is no separate bend term.
+
+    The car answers STEER_DELAY_S late, so it is first moved on by that long: pending is the average
+    curvature (+ = left) already commanded in that time and still to take effect."""
+    delay = config.STEER_DELAY_S
+    later = heading - speed * pending * delay
+    offset += speed * math.sin((heading + later) / 2) * delay
+    heading, s = later, s + speed * delay
+    error = offset - path.offset_at(s)
+    angle = (path.heading_at(s) - heading
+             - math.atan(config.STANLEY_GAIN * error / (speed + config.STANLEY_SOFT_CMPS)))
+    limit = math.radians(60)                    # steer() clamps to the real lock; this keeps tan() sane
+    return -math.tan(max(-limit, min(limit, angle))) / steering.WHEELBASE_CM
+
+
 class LaneFollower:
     def __init__(self):
         self.reset()
 
     def reset(self):
+        self._sent = []           # (time, curvature) of recent steering commands
         self.pose = LanePose()
         self._omega = 0.0
         self._last_seen = None
@@ -128,6 +150,17 @@ class LaneFollower:
         duty = max(0.0, min(config.DUTY_MAX_PCT, base))
         return duty, duty
 
+    def _pending_curvature(self, now):
+        """Average curvature commanded over the last STEER_DELAY_S: what the car has yet to do."""
+        total, end = 0.0, now
+        for sent, kappa in reversed(self._sent):
+            start = max(sent, now - config.STEER_DELAY_S)
+            if start >= end:
+                break
+            total += kappa * (end - start)
+            end = start
+        return total / config.STEER_DELAY_S if config.STEER_DELAY_S > 0 else 0.0
+
     def _match_merge_tape(self, lane, merge_lane):
         """Associate one visible tape with the predicted boundaries of this lane."""
         half = config.LANE_WIDTH_CM / 2
@@ -147,7 +180,7 @@ class LaneFollower:
 
     def update(self, lane, speed, target_offset, telemetry=None, now=None, relock=False,
                gain_scale=1.0, merge_blend=0.0, base_duty=0.0,
-               merge_lane=None, relock_shift=None, forward_speed=0.0, gyro_yaw_rate=None, mapped=None):
+               merge_lane=None, relock_shift=None, forward_speed=0.0, gyro_yaw_rate=None, mapped=None, path=None):
         """Return (left, right) wheel DUTY CYCLES in percent, and set self.kappa_cmd.
 
         speed is the nominal forward speed in cm/s, which the tuning's turn-rate limits are written
@@ -157,10 +190,14 @@ class LaneFollower:
         pose so the next good camera frame re-locks the lane path. gain_scale
         multiplies the steering gain for this update (lane changes use
         MERGE_SHARPNESS).
+
+        path is (LanePath, distance along the road) during a lane change, from Planner.follow_path().
         """
         now = time.monotonic() if now is None else now
         dt = 0.05 if self._last_time is None else min(max(now - self._last_time, 0.001), 0.5)
-        self._last_time = now
+        previous, self._last_time = self._last_time, now
+        if previous is not None:
+            self._sent = [c for c in self._sent if now - c[0] < 1.0] + [(previous, self.kappa_cmd)]
 
         if speed == 0.0:
             self.reset()
@@ -299,6 +336,14 @@ class LaneFollower:
         self.target = target_offset - self.trim
         self.aim = _aim_point(self.pose.x, self.pose.theta, self.target)
         self.kappa = _curvature(self.aim)
+        if config.LANE_CHANGE_STANLEY and map_tracking and path is not None:
+            kappa = ackermann.clamp_kappa(
+                _stanley(path[0], path[1], self.pose.x, self.pose.theta, max(0.0, forward_speed),
+                         self._pending_curvature(now)))
+            # Kept up to date so lane following takes over from the same turn rate.
+            self._omega = self.omega = _clamp(kappa * speed, config.MAX_OMEGA)
+            self._prev_theta, self._theta_rate = self.pose.theta, 0.0
+            return self.steer(kappa, base_duty)
         target_omega = -config.VISION_GAIN * config.PURSUIT_GAIN_SCALE * gain_scale * speed * self.kappa
         # Bend feed-forward: steer into a curve the tape shows ahead before the car is off line.
         # omega + is left; a tape bending right (direction +1) needs a right turn (2026-12-08).

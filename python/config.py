@@ -342,7 +342,9 @@ AVOID_RETURN_RELAXED_S = 2.5 # waited this long past the return point with the o
                              # 0.1-0.17 rad bias): merge back anyway
 AVOID_RETURN_CENTRED_CM = 2.54  # centred: offset smaller than this ...
 AVOID_RETURN_MIN_TAPE_CM = 60  # no merge back while the fitted tape ends closer than this (reach is ~80 cm)
-LANE_CHANGE_BLIND_S = 1.0    # a lane change with no tape seen at all for this long stops (left the course)
+LANE_CHANGE_BLIND_S = 1.0    # arriving in the new lane with no believable camera reading for this long stops
+                             # (without the gyro pose: no tape at all for this long)
+LANE_CHANGE_OVERRUN_CM = 40.0  # stop if the crossing has not reached the new lane this far past the curve's end
 AVOID_RETURN_HEADING = 0.10  # ... and heading smaller than this (rad) for the whole dwell
 LANE_CHANGE_PATH = True      # follow a planned S-curve (lanepath.py) instead of sliding the target
                              # over LANE_CHANGE_RAMP_S. The curve is laid along the odometer when the
@@ -472,6 +474,12 @@ RIGHT_DUTY_FLOOR_PCT = 55.0
 LEFT_DUTY_FLOOR_PCT = 0.0
 CHANGE_GAIN = 2.0            # a lane change asks for this many times pure pursuit's turn rate ...
 CHANGE_MAX_OMEGA = 0.8       # ... up to this many rad/s
+LANE_CHANGE_STANLEY = 1      # 1: follow the planned lane-change curve with Stanley steering (needs the gyro).
+                             # 0: the old way, pure pursuit chasing the curve's sideways offset with CHANGE_GAIN.
+STANLEY_GAIN = 1.0           # 1/s: how hard it pulls back onto the curve. Lower if it weaves.
+STANLEY_SOFT_CMPS = 10.0     # added to the speed, so the correction stays gentle when slow
+STEER_DELAY_S = 0.35         # how late the car answers a steering command (0.3-0.5 s in the 2026-12-08 18:19 runs).
+                             # Stanley steers from where the car will be after this long. 0 = from where it is.
 # The gyro and orientation. They are read by the microcontroller (sketch_r3/sketch_r3.ino) over I2C at 0x4A and sent up.
 IMU_YAW_AXIS = "up"          # "up" = work out which way is up from the sensor's own orientation, so any mounting
                              # works (upside down, tilted). "x", "y" or "z" take that gyro axis as it is.
@@ -540,7 +548,7 @@ BIRDSEYE_HALF_WIDTH_CM = 45 # how far to each side
 BIRDSEYE_PX_PER_CM = 2.5
 # The car as drawn on the top-down view and tape map, seen from above (z = 0 is the camera). Sizes from the
 # 3D model (full_car.py, 2026-12-08); its wheels are placeholders, so tape-measure the width across the tyres.
-CAMERA_TO_REAR_AXLE_CM = 16.5   # corner turn point and tape map: camera ahead of the rear axle. Estimate (= wheelbase): measure.
+CAMERA_TO_REAR_AXLE_CM = 19.4   # lane changes, corner turn point and tape map: camera ahead of the rear axle. Measured 2026-12-08 (7.65 in).
 CAR_LENGTH_CM = 17.78          # obstacle passing and the maps (unchanged)
 CAR_WIDTH_CM = 10.16           # obstacle passing and the maps (unchanged)
 CAR_WHEEL_DIAMETER_CM = 6.06   # implied by the 2026-12-08 tape check (was 6.35, 2.5 in)
@@ -580,3 +588,8 @@ GYRO_TRIM_KI = 3.0                 # degrees per rad
 GYRO_TRIM_KD = 0.0
 GYRO_TRIM_MAX_DEG = 5.0            # the correction never exceeds this
 GYRO_TRIM_MIN_SPEED_CMPS = 8.0     # off below this speed
+
+# 2D lane model (lane_model.py): drawn in the page's track view (bottom right); it does not steer.
+LANE_MODEL_SHOW = 1
+LANE_MODEL_ON_CAMERA = 0         # 1 also draws it over the camera video
+LANE_MODEL_HORIZON_ROW = 128.0   # horizon row of a 240-high frame, fitted to the tape on the 2026-12-08 evening drives

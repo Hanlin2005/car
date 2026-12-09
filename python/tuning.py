@@ -46,8 +46,11 @@ TUNE_GROUPS = [
         ('DUTY_MAX_PCT', 'Highest wheel duty %', 30, 100, 1),
     ]),
     ("Lane changes", [
-        ('CHANGE_GAIN', 'Turn rate gain', 0, 15, 0.5),
-        ('CHANGE_MAX_OMEGA', 'Max turn rate (rad/s)', 0.2, 1.5, 0.05),
+        ('LANE_CHANGE_STANLEY', 'Follow the curve: Stanley (1) or old way (0)', 0, 1, 1),
+        ('STANLEY_GAIN', 'Stanley: pull back onto the curve', 0.2, 5, 0.1),
+        ('STEER_DELAY_S', 'Stanley: steering delay to allow for (s)', 0, 0.6, 0.05),
+        ('CHANGE_GAIN', 'Old way: turn rate gain', 0, 15, 0.5),
+        ('CHANGE_MAX_OMEGA', 'Old way: max turn rate (rad/s)', 0.2, 1.5, 0.05),
         ('LANE_CHANGE_LENGTH_CM', 'Length at Merge 1.0 (cm)', 30, 200, 5),
         ('LANE_CHANGE_MAX_PATH_HEADING', 'Max crossing angle (rad)', 0.1, 1, 0.01),
         ('POSE_CAMERA_OVERRIDE_FRAMES', 'Mid-merge: steady camera frames that correct the pose', 2, 15, 1),

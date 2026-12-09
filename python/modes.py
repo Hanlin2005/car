@@ -410,7 +410,8 @@ def _run_drive(stop_event, script=None):
         wheel_cm = car_link.wheel_cm()
         wheel_fresh = now - car_link.telemetry.get("t", 0) <= config.IMU_MAX_AGE_S
         mapped = local_pose.update(lane, inertial.yaw(now), wheel_cm, wheel_fresh,
-                                   planner.state == CHANGE_LANE or planner.avoiding)
+                                   planner.state == CHANGE_LANE or planner.avoiding,
+                                   camera=planner.camera_rule())
         if config.POSE_FROM_ENCODERS:
             drive_tel = car_link.telemetry
         else:
@@ -515,6 +516,7 @@ def _run_drive(stop_event, script=None):
             gain_scale=gain_scale, merge_blend=merge_blend,
             base_duty=base_duty, merge_lane=merge_lane,
             relock_shift=planner.relock_shift,
+            path=planner.follow_path(),
             mapped=mapped, forward_speed=max(0.0, min(config.WEB_MAX_SPEED, forward_speed)),
             gyro_yaw_rate=measured if turn_rate.source == "imu" else None)
         sharp = planner.turn_wheels(follower.steer, 0.0 if observe else base_duty,

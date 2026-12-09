@@ -899,14 +899,20 @@ class Planner:
         if now - self._phase_t0 > config.LANE_CHANGE_TIMEOUT_S:
             self._fail()
             return self.state, 0.0, 0.0
-        # No tape at all for a while: the car has left the course (end of a straight), and the
-        # pose alone cannot finish the change. The sharp turn phases steer by the gyro on purpose.
-        if self.phase in TURN_PHASES or lane is not None:
+        # Crossing, the camera is ignored on purpose, so the distance is limited instead. Arriving, a
+        # reading must be believable (agree with the pose); junk off the course does not count.
+        posed = self.mapped is not None and self.path is not None
+        crossing = posed and self.phase == "shift"
+        if crossing and self._odom > self.path.s_end + config.LANE_CHANGE_OVERRUN_CM:
+            self._fail("the lane change did not reach the new lane")
+            return self.state, 0.0, 0.0
+        seen = self.mapped.corrected if posed else lane is not None
+        if self.phase in TURN_PHASES or crossing or seen:
             self._blind_since = None
         elif self._blind_since is None:
             self._blind_since = now
         elif now - self._blind_since > getattr(config, "LANE_CHANGE_BLIND_S", 1.0):
-            self._fail("camera lost the tape during the lane change")
+            self._fail("no believable lane reading during the lane change")
             return self.state, 0.0, 0.0
 
         if self.phase in TURN_PHASES:
@@ -986,7 +992,7 @@ class Planner:
             # yellow boundary (slipping inside wheel ran the odometer ahead); the follower then
             # centred on whichever pair the camera fitted, sometimes the lane just left. When the
             # camera has a confirmed lane it must agree: destination lane, and centred in it.
-            if centered and lane is not None and lane.lane_confirmed:
+            if centered and self.mapped.corrected and lane is not None and lane.lane_confirmed:
                 centered = (lane.lane_index == destination
                             and abs(lane.offset) < config.LANE_CHANGE_DONE_CAMERA_CM)
         else:
@@ -994,7 +1000,8 @@ class Planner:
                         and abs(lane.offset) < config.LANE_CHANGE_DONE_CM
                         and abs(lane.heading) < config.LANE_CHANGE_DONE_HEADING)
         camera_confirmed = (lane is not None and lane.lane_confirmed and lane.lane_index == destination
-                            and lane.left_lane_exists and lane.right_lane_exists)
+                            and lane.left_lane_exists and lane.right_lane_exists
+                            and (self.mapped is None or self.mapped.corrected))
         path_complete = self.path is None or self._odom >= self.path.s_end
         # The next box can use this lane as its starting point as soon as the car is in it.
         # Its planner will check the previous box's footprint even if it has not passed yet.
@@ -1032,6 +1039,19 @@ class Planner:
         if self.state == CHANGE_LANE and self.path is not None:
             return self._path_lane() if self.phase == "settle" else self.lane_index
         return None
+
+    def camera_rule(self):
+        """What the camera may do to the position estimate (see motionmap.LaneMapPose.update)."""
+        if self.state != CHANGE_LANE:
+            return None
+        return "check" if self.phase == "settle" else "off"
+
+    def follow_path(self):
+        """(curve, distance along the road) while a lane change has a smooth curve to follow, else None.
+        The curve is in the same lane's coordinates as merge_tracking_lane()."""
+        if self.state != CHANGE_LANE or not isinstance(self.path, lanepath.LanePath):
+            return None
+        return self.path, self._odom
 
     def _path_target(self):
         """The point on the planned curve one lookahead ahead of the car (the

@@ -157,7 +157,9 @@ class LaneMapPose:
         self.fix_frames = 0
         self.corrected = False
 
-    def update(self, lane, yaw, wheel, fresh, merging):
+    def update(self, lane, yaw, wheel, fresh, merging, camera=None):
+        """camera limits what the camera may do during a lane change: "off" (crossing) ignores it,
+        "check" (arriving) takes only readings that agree with the prediction. None = normal."""
         self.corrected = False
         if yaw is None or not fresh:
             self.__init__()
@@ -171,10 +173,21 @@ class LaneMapPose:
             else:
                 old = self.heading
                 self.heading += dh
-                arm = config.CORNER_CAMERA_TO_AXLE_CM
+                # In a lane change the camera cannot cover for a missing lever arm: it sits this far
+                # ahead of the wheels that are counted, so turning swings it sideways.
+                arm = config.CORNER_CAMERA_TO_AXLE_CM if camera is None else config.CAMERA_TO_REAR_AXLE_CM
                 self.x += ds*math.sin(old+dh/2) + arm*(math.sin(self.heading)-math.sin(old))
                 self.z += ds*math.cos(old+dh/2) + arm*(math.cos(self.heading)-math.cos(old))
         self.previous = yaw,wheel
+        if camera is not None and self.locked:
+            # 2026-12-08 18:24: crossing, the camera saw one line, placed the car on the wrong side of
+            # where it was by over a lane, and it steered off the course. Gyro and wheels are good for
+            # the second or two a change takes.
+            if camera == "check":
+                self._check(lane)
+            else:
+                self.fix_frames, self.candidate = 0, None
+            return self
         if solid(lane):
             x = lane.lane_pos * config.LANE_WIDTH_TRUE_CM
             h = lane.heading
@@ -204,6 +217,22 @@ class LaneMapPose:
         else:
             self.fix_frames = 0
         return self if self.locked else None
+
+    def _check(self, lane):
+        """Correct from a reading only if it agrees with the prediction for two frames running: within
+        half a lane when both lines are seen, within LANE_JUMP_CM with one. Never a jump of a lane."""
+        agrees = False
+        if lane is not None and lane.lane_pos is not None:
+            both = lane.left_lane_exists and lane.right_lane_exists
+            x = lane.lane_pos * config.LANE_WIDTH_TRUE_CM
+            limit = config.LANE_WIDTH_TRUE_CM / 2 if both else config.LANE_JUMP_CM
+            turn = math.remainder(lane.heading - self.heading, 2*math.pi)
+            agrees = abs(x - self.x) <= limit and abs(turn) <= config.MERGE_POSE_HEADING_GATE
+        self.fix_frames = self.fix_frames+1 if agrees else 0
+        if self.fix_frames >= 2:
+            self.x += config.ODOM_CAMERA_BLEND*(x-self.x)
+            self.heading += config.ODOM_CAMERA_BLEND*turn
+            self.corrected = True
 
 
 inertial = InertialMap()
