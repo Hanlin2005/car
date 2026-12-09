@@ -65,10 +65,10 @@ def _fits(detector, view, w, h):
     if pose is None:
         return {}
     kind = d.get("lane", 1)
-    red, yellow = (0, 0, 255), (0, 255, 255)
+    yellow, pink = config.OUTER_YELLOW_BGR, config.INNER_PINK_BGR
     fits = {}
-    for name, line, color in (("left", d.get("left"), red if kind == 0 else yellow),
-                              ("right", d.get("right"), red if kind == 2 else yellow)):
+    for name, line, color in (("left", d.get("left"), yellow if kind == 0 else pink),
+                              ("right", d.get("right"), yellow if kind == 2 else pink)):
         if line is None:
             continue
         pts = []
@@ -127,7 +127,7 @@ def draw(img, detector, view, w, h, info):
     if info is not None and info.get("pos") is not None and info.get("target_pos") is not None:
         slope = sum(f[0] for f in fits.values()) / len(fits) if fits else 0.0
         # The lane being aimed for, at its TRUE width. The car's position on the course (pos, in lane widths from
-        # the left red line) puts its left edge (target - 0.5 lane widths) and its right edge (+ 0.5) at known
+        # the left yellow line) puts its left edge (target - 0.5 lane widths) and its right edge (+ 0.5) at known
         # distances from the car, so the band is always LANE_WIDTH_CM wide whatever the line fits say.
         half_lane = 0.5 * config.LANE_WIDTH_CM
         cx = (info["target_pos"] - info["pos"]) * config.LANE_WIDTH_CM          # the lane's centre, cm right of the car

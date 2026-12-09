@@ -6,7 +6,7 @@ used). So the target never jumps, and the car is not asked to turn hard at the s
 merge. The follower's PID aims at this target and nothing else: while lane following it is a flat line
 at the centre of the lane, while merging it is this S.
 
-Positions are on the course, in lane widths from the left red line (the detector's lane_pos).
+Positions are on the course, in lane widths from the left yellow line (the detector's lane_pos).
 Time is seconds since the merge started. The curve is in time, not distance: the car has no odometer.
 """
 

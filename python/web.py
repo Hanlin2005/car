@@ -71,8 +71,8 @@ _PAGE = r"""<!DOCTYPE html>
   .lanes3 { display: flex; flex: 1; max-width: 320px; height: 34px;
             border-radius: 6px; overflow: hidden; background: #26291e; }
   .lanes3 .tape { width: 5px; flex: none; }
-  .lanes3 .tape.red { background: #d23b2a; }
-  .lanes3 .tape.yellow { background: #e0b03a; }
+  .lanes3 .tape.yellow { background: #fff500; }
+  .lanes3 .tape.pink { background: #ff46b4; }
   .lanes3 .cell { flex: 1; display: flex; align-items: center; justify-content: center;
                   font-size: 13px; color: #9a947f; }
   .lanes3 .cell.here { background: #3d5a1e; color: #ece7da; font-weight: 600; }
@@ -98,10 +98,10 @@ _PAGE = r"""<!DOCTYPE html>
     <div class="lanebar">
       <span class="title">Lane</span>
       <div class="lanes3" id="lane-diagram" aria-label="Which lane the camera sees">
-        <span class="tape red"></span><span class="cell" data-lane="0">1</span>
-        <span class="tape yellow"></span><span class="cell" data-lane="1">2</span>
-        <span class="tape yellow"></span><span class="cell" data-lane="2">3</span>
-        <span class="tape red"></span>
+        <span class="tape yellow"></span><span class="cell" data-lane="0">1</span>
+        <span class="tape pink"></span><span class="cell" data-lane="1">2</span>
+        <span class="tape pink"></span><span class="cell" data-lane="2">3</span>
+        <span class="tape yellow"></span>
       </div>
       <span id="lane-text">No lane</span>
     </div>

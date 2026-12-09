@@ -2,10 +2,10 @@
 
 Three lanes on the course:
 
-  RED |-- lane 0 --| YELLOW |-- lane 1 --| YELLOW |-- lane 2 --| RED
+  YELLOW |-- lane 0 --| PINK |-- lane 1 --| PINK |-- lane 2 --| YELLOW
 
-Lane 0 is red on the left and yellow on the right. Lane 1 is yellow on both
-sides. Lane 2 is yellow on the left and red on the right. So the colors of
+Lane 0 is yellow on the left and pink on the right. Lane 1 is pink on both
+sides. Lane 2 is pink on the left and yellow on the right. So the colors of
 the pair being followed say which lane the car is in. Each color is picked
 out in HSV, straight lines are fitted in the bottom of the image, and the
 lane center is the midpoint of the pair being followed.
@@ -30,11 +30,11 @@ class LaneInfo:
     right_lane_exists: bool   # right boundary of this lane was seen this frame
     neighbor_left: bool       # a full lane is visible on the left
     neighbor_right: bool      # a full lane is visible on the right
-    lane_index: int           # 0 red|yellow, 1 yellow|yellow, 2 yellow|red
+    lane_index: int           # 0 yellow|pink, 1 pink|pink, 2 pink|yellow
     lane_confirmed: bool      # at least two lines agree on the lane (or both
                               # boundaries seen), not carried over
     lane_pos: float = None    # car's sideways position in lane widths from
-                              # the left red line (0..3), from the floor fit
+                              # the left yellow line (0..3), from the floor fit
 
 
 @dataclass
@@ -70,9 +70,9 @@ class LaneDetector:
         self._prev_left = None
         self._prev_right = None
         # Which lane the followed pair belongs to, by its colors:
-        # 0 = red|yellow, 1 = yellow|yellow, 2 = yellow|red.
+        # 0 = yellow|pink, 1 = pink|pink, 2 = pink|yellow.
         self._lane = config.START_LANE
-        # Sideways position in lane widths from the left red line, from the
+        # Sideways position in lane widths from the left yellow line, from the
         # floor fit. Used to keep the lane steady between frames.
         self._pos = config.START_LANE + 0.5
         # Frames in a row where lines were seen but the floor fit failed.
@@ -123,36 +123,35 @@ class LaneDetector:
         roi_top = int(h * config.LANE_ROI_TOP)
         roi = frame[roi_top:, :]
 
-        # Blur before converting: red's hue wraps from 179 to 0, so blurring
-        # in HSV would average red pixels into a nonsense hue.
+        # Blur before converting: pink's hue wraps from 179 to 0, so blurring
+        # in HSV would average pink pixels into a nonsense hue.
         hsv = cv2.cvtColor(cv2.GaussianBlur(roi, (5, 5), 0), cv2.COLOR_BGR2HSV)
         if hue_offset:
             hsv[:, :, 0] = (hsv[:, :, 0].astype(np.int16) + hue_offset) % 180
-        red_mask = self._mask(hsv, config.LEFT_LINE_HSV_RANGES)      # red
-        yellow_mask = self._mask(hsv, config.RIGHT_LINE_HSV_RANGES)  # yellow
-        if config.LANE_RELATIVE_COLOR and (cv2.countNonZero(red_mask) + cv2.countNonZero(yellow_mask)
-                                           < config.LANE_REL_FALLBACK_PX):
-            # The fixed ranges above found (almost) nothing: dim or washed-out
-            # light. Fall back to tape that is only a little more colourful
-            # than the floor around it. A mask that lights a large part of the
-            # image is a colour edge in the scene (a bright sheet against a
-            # dark wall), not tape: ignore it.
-            rel_red, rel_yellow = self._relative_masks(roi)
-            limit = config.LANE_REL_MAX_FRAC * roi.shape[0] * roi.shape[1]
-            if cv2.countNonZero(rel_red) < limit:
-                red_mask = cv2.bitwise_or(red_mask, rel_red)
-            if cv2.countNonZero(rel_yellow) < limit:
-                yellow_mask = cv2.bitwise_or(yellow_mask, rel_yellow)
+        yellow_mask = self._mask(hsv, config.OUTER_YELLOW_HSV_RANGES)
+        pink_mask = self._mask(hsv, config.INNER_PINK_HSV_RANGES)
+        if config.LANE_RELATIVE_COLOR:
+            needs_yellow = cv2.countNonZero(yellow_mask) < config.LANE_REL_FALLBACK_PX
+            needs_pink = cv2.countNonZero(pink_mask) < config.LANE_REL_FALLBACK_PX
+            if needs_yellow or needs_pink:
+                rel_yellow, rel_pink = self._relative_masks(roi)
+                limit = config.LANE_REL_MAX_FRAC * roi.shape[0] * roi.shape[1]
+                if needs_yellow and cv2.countNonZero(rel_yellow) < limit:
+                    rel_yellow[pink_mask > 0] = 0
+                    yellow_mask = cv2.bitwise_or(yellow_mask, rel_yellow)
+                if needs_pink and cv2.countNonZero(rel_pink) < limit:
+                    rel_pink[yellow_mask > 0] = 0
+                    pink_mask = cv2.bitwise_or(pink_mask, rel_pink)
 
-        reds = self._fit_lines(red_mask, roi_top, w)
         yellows = self._fit_lines(yellow_mask, roi_top, w)
+        pinks = self._fit_lines(pink_mask, roi_top, w)
 
         y_bot = h - 1
-        left, right, lane_kind = self._choose_pair(reds, yellows, y_bot, w)
+        left, right, lane_kind = self._choose_pair(yellows, pinks, y_bot, w)
         confirmed = left is not None and right is not None
         if left is None and right is None:
             left, right, lane_kind = self._fallback_lines(
-                reds, yellows, y_bot, w)
+                yellows, pinks, y_bot, w)
         if left and right and left.x_at(y_bot) >= right.x_at(y_bot):
             left = right = None
             confirmed = False
@@ -160,7 +159,7 @@ class LaneDetector:
         # On the floor, the lines' sideways distances from the car say which
         # lane it is in whatever way the car is pointing. The image-row pair
         # above is only a fallback for when the floor mapping is unusable.
-        floor = self._floor_lines(reds, yellows, w, h, roi_top)
+        floor = self._floor_lines(yellows, pinks, w, h, roi_top)
         located = self._locate(floor) if floor else None
         pos = None
         if located is not None:
@@ -172,7 +171,7 @@ class LaneDetector:
             # a straight-on pair is left/right symmetric about the center.
             straight = (left is not None and right is not None and
                         abs(left.slope + right.slope) < 0.3 * abs(left.slope - right.slope))
-            if len(reds) + len(yellows) >= 2 and self._lane_px is not None:
+            if len(yellows) + len(pinks) >= 2 and self._lane_px is not None:
                 self._floor_misses += 1
                 if self._floor_misses > config.LANE_RELEARN_FRAMES:
                     # Two or more lines in view that the floor model cannot
@@ -185,10 +184,11 @@ class LaneDetector:
 
         self.debug = {"roi_top": roi_top, "left": left, "right": right,
                       "lane": lane_kind, "confirmed": confirmed, "pos": pos,
-                      "left_extra": [line for line in reds if line is not left],
-                      "right_extra": [line for line in yellows
+                      "left_extra": [line for line in yellows
+                                     if line is not left and line is not right],
+                      "right_extra": [line for line in pinks
                                       if line is not left and line is not right],
-                      "left_mask": red_mask, "right_mask": yellow_mask,
+                      "left_mask": yellow_mask, "right_mask": pink_mask,
                       "info": None}
         if left is None and right is None:
             now = time.monotonic()
@@ -225,7 +225,7 @@ class LaneDetector:
             neighbor_right = (lane_kind + 2) in slots
         else:
             neighbor_left, neighbor_right = self._neighbors(
-                left, right, reds, yellows, y_bot, pair_px, lane_kind)
+                left, right, yellows, pinks, y_bot, pair_px, lane_kind)
 
         # Vanishing point: where the two lane lines meet in the distance.
         # Perspective makes being off-center TILT the lane in the image, but
@@ -286,7 +286,7 @@ class LaneDetector:
 
     # ---- Floor-based lane localization --------------------------------
 
-    def _floor_lines(self, reds, yellows, w, h, roi_top):
+    def _floor_lines(self, yellows, pinks, w, h, roi_top):
         """Each fitted line as (line, color, u, phi) on the floor.
 
         u is the line's sideways distance from the car in lane widths
@@ -304,7 +304,7 @@ class LaneDetector:
         # Second sample well below the horizon, where the mapping is stable.
         y_far = max(roi_top + 0.2 * (y_bot - roi_top), horizon + 0.12 * (y_bot - horizon))
         out = []
-        for lines, color in ((reds, "red"), (yellows, "yellow")):
+        for lines, color in ((yellows, "yellow"), (pinks, "pink")):
             for line in lines:
                 near = self._to_floor(line.x_at(y_bot), y_bot, w, h, pose)
                 far = self._to_floor(line.x_at(y_far), y_far, w, h, pose)
@@ -337,12 +337,12 @@ class LaneDetector:
         k = cam_h / down
         return a * k, (c - b * s) * k
 
-    _SLOTS = {"red": (0, 3), "yellow": (1, 2)}   # tape index from the left red
+    _SLOTS = {"yellow": (0, 3), "pink": (1, 2)}   # tape index from the left yellow
 
     def _locate(self, floor):
-        """Fit the floor lines to RED|YEL|YEL|RED.
+        """Fit the floor lines to YELLOW|PINK|PINK|YELLOW.
 
-        Tape k sits at k lane widths from the left red. A line of color c at
+        Tape k sits at k lane widths from the left yellow. A line of color c at
         sideways distance u puts the car at p = k - u for each slot k of that
         color. The p with the most agreeing lines wins; ties go to the p
         closest to last frame's. Returns (left, right, lane, p, confirmed,
@@ -371,7 +371,7 @@ class LaneDetector:
                 continue
             p = sum(k - u for k, (_l, _e, u) in slots.items()) / len(slots)
             # Most lines agreeing wins; then a position on the course beats
-            # one beside it (a lone red could be either edge); then the
+            # one beside it (a lone yellow could be either edge); then the
             # position nearest last frame's; then the tightest fit.
             on_course = -0.15 <= p <= count + 0.15
             score = (len(slots), on_course, -abs(p - self._pos),
@@ -411,14 +411,14 @@ class LaneDetector:
         return mask
 
     def _relative_masks(self, roi):
-        """(red, yellow) masks from how far each pixel's colour differs from the
+        """(yellow, pink) masks from how far each pixel's colour differs from the
         floor around it, in Lab (a: green-red, b: blue-yellow).
 
         The camera has no colour calibration, so the floor's tint changes
         across the frame and the tape's saturation drops in dim light, but
         thin tape still differs from the floor next to it. The local floor
         colour is a heavy blur of the region (tape is too thin to move it).
-        Yellow = b up, a not. Red = a up, at least as much as b.
+        Yellow = b up, a not. Pink = a up, at least as much as b.
         """
         cv2, np = self._cv2, self._np
         lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB).astype(np.float32)
@@ -430,10 +430,10 @@ class LaneDetector:
         da = lab[:, :, 1] - bg[:, :, 1]
         db = lab[:, :, 2] - bg[:, :, 2]
         yellow = (db > config.LANE_REL_YELLOW) & (db > 1.5 * np.maximum(da, 0.0))
-        red = (da > config.LANE_REL_RED) & (da > 0.8 * db)
+        pink = (da > config.LANE_REL_PINK) & (da > 0.8 * db)
         kernel = np.ones((3, 3), np.uint8)
         out = []
-        for m in (red, yellow):
+        for m in (yellow, pink):
             out.append(cv2.morphologyEx(m.astype(np.uint8) * 255, cv2.MORPH_OPEN, kernel))
         return out[0], out[1]
 
@@ -555,32 +555,32 @@ class LaneDetector:
             return config.LANE_MIN_WIDTH_FRAC * width, 0.95 * width
         return 0.5 * self._lane_px, 1.6 * self._lane_px
 
-    def _choose_pair(self, reds, yellows, y_bot, width):
+    def _choose_pair(self, yellows, pinks, y_bot, width):
         """Pick the lane pair being followed.
 
-        Lane 0: red left + yellow right. Lane 1: yellow + yellow.
-        Lane 2: yellow left + red right. A pair has to be about one lane
+        Lane 0: yellow left + pink right. Lane 1: pink + pink.
+        Lane 2: pink left + yellow right. A pair has to be about one lane
         wide with no other tape between.
         """
         lo, hi = self._width_bounds(width)
-        all_lines = list(reds) + list(yellows)
+        all_lines = list(yellows) + list(pinks)
         pairs = []  # (left, right, lane_index)
 
-        for red in reds:
-            for yel in yellows:
-                gap = yel.x_at(y_bot) - red.x_at(y_bot)
+        for yellow in yellows:
+            for pink in pinks:
+                gap = pink.x_at(y_bot) - yellow.x_at(y_bot)
                 if gap >= 0:
-                    kind = 0           # red on the left
+                    kind = 0           # yellow on the left
                 else:
                     gap = -gap
-                    kind = 2           # red on the right
-                left_line, right_line = (red, yel) if kind == 0 else (yel, red)
+                    kind = 2           # yellow on the right
+                left_line, right_line = (yellow, pink) if kind == 0 else (pink, yellow)
                 if lo <= gap <= hi and not self._pair_blocked(
                         left_line, right_line, all_lines, y_bot):
                     pairs.append((left_line, right_line, kind))
 
-        for i, a in enumerate(yellows):
-            for b in yellows[i + 1:]:
+        for i, a in enumerate(pinks):
+            for b in pinks[i + 1:]:
                 y_left, y_right = ((a, b) if a.x_at(y_bot) <= b.x_at(y_bot)
                                    else (b, a))
                 gap = y_right.x_at(y_bot) - y_left.x_at(y_bot)
@@ -633,7 +633,7 @@ class LaneDetector:
                 return True
         return False
 
-    def _fallback_lines(self, reds, yellows, y_bot, width):
+    def _fallback_lines(self, yellows, pinks, y_bot, width):
         """One-sided detection when no full-width pair is visible.
 
         Uses the lane followed last, since one line alone does not say
@@ -641,15 +641,15 @@ class LaneDetector:
         """
         lane = self._lane
         if lane == 0:
-            left = self._nearest(reds, self._prev_left, y_bot, width)
-            right = self._nearest(yellows, self._prev_right, y_bot, width)
+            left = self._nearest(yellows, self._prev_left, y_bot, width)
+            right = self._nearest(pinks, self._prev_right, y_bot, width)
         elif lane == 2:
-            left = self._nearest(yellows, self._prev_left, y_bot, width)
-            right = self._nearest(reds, self._prev_right, y_bot, width)
+            left = self._nearest(pinks, self._prev_left, y_bot, width)
+            right = self._nearest(yellows, self._prev_right, y_bot, width)
         else:
-            # Middle lane: both boundaries are yellow.
-            left = self._nearest(yellows, self._prev_left, y_bot, width)
-            others = [line for line in yellows if line is not left]
+            # Middle lane: both boundaries are pink.
+            left = self._nearest(pinks, self._prev_left, y_bot, width)
+            others = [line for line in pinks if line is not left]
             right = self._nearest(others, self._prev_right, y_bot, width)
         return left, right, lane
 
@@ -660,12 +660,12 @@ class LaneDetector:
             return min(lines, key=lambda line: abs(line.x_at(y_bot) - previous.x_at(y_bot)))
         return min(lines, key=lambda line: abs(line.x_at(y_bot) - width / 2.0))
 
-    def _neighbors(self, left, right, reds, yellows, y_bot, lane_px, lane):
-        """Neighbor lanes for RED|YELLOW|YELLOW|RED.
+    def _neighbors(self, left, right, yellows, pinks, y_bot, lane_px, lane):
+        """Neighbor lanes for YELLOW|PINK|PINK|YELLOW.
 
         A neighbor exists when that lane's far boundary is seen about one
-        lane width beyond the pair. Lane 0: a yellow to the right. Lane 1:
-        a red on either side. Lane 2: a yellow to the left.
+        lane width beyond the pair. Lane 0: a pink to the right. Lane 1:
+        a yellow on either side. Lane 2: a pink to the left.
         """
         if left is None or right is None:
             return False, False
@@ -681,15 +681,15 @@ class LaneDetector:
                        for line in lines if line is not left)
 
         if lane == 0:
-            return False, beyond_right(yellows)
+            return False, beyond_right(pinks)
         if lane == 2:
-            return beyond_left(yellows), False
-        return beyond_left(reds), beyond_right(reds)
+            return beyond_left(pinks), False
+        return beyond_left(yellows), beyond_right(yellows)
 
     def draw(self, frame):
         """Draw the last detection on a copy of the frame (for the video).
 
-        Red/yellow tint = pixels that matched each color. Thick red/yellow
+        Yellow/pink tint = pixels that matched each color. Thick yellow/pink
         lines = the fitted lane lines. Green = lane center. White tick =
         image center (where the car is pointing).
         """
@@ -707,24 +707,24 @@ class LaneDetector:
 
         # Tint the matched pixels so color tuning is easy to see.
         roi = out[top:]
-        for mask, color in ((d["left_mask"], (0, 0, 255)), (d["right_mask"], (0, 255, 255))):
+        for mask, color in ((d["left_mask"], config.OUTER_YELLOW_BGR), (d["right_mask"], config.INNER_PINK_BGR)):
             roi[mask > 0] = (0.4 * roi[mask > 0] + 0.6 * np.array(color)).astype(np.uint8)
 
         cv2.line(out, (0, top), (w, top), (200, 200, 200), 1)
         for line in d.get("left_extra", []):
             cv2.line(out, (int(line.x_at(top)), top),
-                     (int(line.x_at(y_bot)), y_bot), (80, 80, 180), 1)
+                     (int(line.x_at(y_bot)), y_bot), config.OUTER_YELLOW_BGR, 2, cv2.LINE_AA)
         for line in d.get("right_extra", []):
             cv2.line(out, (int(line.x_at(top)), top),
-                     (int(line.x_at(y_bot)), y_bot), (0, 180, 180), 1)
+                     (int(line.x_at(y_bot)), y_bot), config.INNER_PINK_BGR, 2, cv2.LINE_AA)
         lane = d.get("lane", 0)
-        red, yellow = (0, 0, 255), (0, 255, 255)
-        left_color = red if lane == 0 else yellow
-        right_color = red if lane == 2 else yellow
+        yellow, pink = config.OUTER_YELLOW_BGR, config.INNER_PINK_BGR
+        left_color = yellow if lane == 0 else pink
+        right_color = yellow if lane == 2 else pink
         for line, color in ((d["left"], left_color), (d["right"], right_color)):
             if line:
                 cv2.line(out, (int(line.x_at(top)), top),
-                         (int(line.x_at(y_bot)), y_bot), color, 3)
+                         (int(line.x_at(y_bot)), y_bot), color, 3, cv2.LINE_AA)
         if "center_bot" in d:
             cv2.line(out, (int(d["center_look"]), d["y_look"]),
                      (int(d["center_bot"]), y_bot), (0, 255, 0), 2)

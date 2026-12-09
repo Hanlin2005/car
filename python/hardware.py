@@ -12,7 +12,7 @@ telemetry = {"front_cm": float("inf"), "estop": False}
 sensors = {"tof_cm": -1.0, "lux": -1.0, "lights_on": False}   # -1 = no reading
 
 _lock = threading.Lock()
-_pending = {"left": 0.0, "right": 0.0, "mode": "manual", "all_lights": False}
+_pending = {"left": 0.0, "right": 0.0, "mode": "manual", "all_lights": True}
 _Bridge = None
 
 

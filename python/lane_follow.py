@@ -10,7 +10,7 @@ Only the sign of the correction is used. There is no straight state and no thres
 
 The position is the one on the top-down view: each lane line is carried down to the car's front and the
 distance from the car to each line gives where the car is on the course (the detector's lane_pos, 0..3 lane
-widths from the left red line). The lane being aimed for is the one the car was in when the run started,
+widths from the left yellow line). The lane being aimed for is the one the car was in when the run started,
 so drifting over a line pulls the car back. The PID always aims at ONE reference: the centre of that lane while
 following, and the S-shaped curve (scurve.py) from where the car is to the centre of the next lane while merging.
 No speed, no pose, no wheel model.
@@ -34,7 +34,7 @@ class LaneFollower:
         self.home = None            # the lane (0, 1, 2) this run aims for
         self.aim_lane = None
         self.error = 0.0
-        self.pos = None             # the car's position on the course, lane widths from the left red line
+        self.pos = None             # the car's position on the course, lane widths from the left yellow line
         self.target_pos = None      # the centre of the lane being aimed for, same scale
         self.source = ""
         self.left = 0.0

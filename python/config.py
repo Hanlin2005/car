@@ -71,27 +71,22 @@ CAMERA_WHITE_BALANCE = True
 
 
 # --- Lane detection (lane_detector.py) ---
-LANE_COUNT = 3               # marked lanes on the course (RED|YEL|YEL|RED)
-START_LANE = 0               # 0 = leftmost (red|yellow). The detector's first guess, and the tie-break
-# Three lanes: RED | YELLOW | YELLOW | RED
-#   lane 0 (left)   = red left    + yellow right
-#   lane 1 (middle) = yellow left + yellow right
-#   lane 2 (right)  = yellow left + red right
-# The detector tells the lanes apart by the colors of the pair it follows.
-# OpenCV HSV: H 0-179, S 0-255, V 0-255. Red wraps around hue 0.
-# Measured on the CSI camera with white balance on: red tape H 6-17,
-# yellow tape H 35-40, both S 72-106. The gray floor is S ~13.
-LEFT_LINE_HSV_RANGES = [((0, 50, 80), (19, 255, 255)),
-                        ((165, 50, 80), (179, 255, 255))]        # red
-RIGHT_LINE_HSV_RANGES = [((26, 50, 100), (45, 255, 255))]        # yellow
+LANE_COUNT = 3               # marked lanes on the course (YELLOW|PINK|PINK|YELLOW)
+START_LANE = 0               # leftmost lane, used as the detector's first guess
+# Tape from left to right: YELLOW | PINK | PINK | YELLOW
+# OpenCV HSV uses hue 0–179. Pink can wrap around hue 0 under the lights.
+OUTER_YELLOW_HSV_RANGES = [((24, 50, 100), (45, 255, 255))]
+INNER_PINK_HSV_RANGES = [((140, 40, 80), (179, 255, 255)),
+                        ((0, 40, 80), (8, 255, 255))]
+OUTER_YELLOW_BGR = (0, 245, 255)
+INNER_PINK_BGR = (180, 70, 255)
 # Second way to find the tape, for dim or washed-out light where the fixed
 # ranges above miss it: tape whose colour differs enough from the floor next to
 # it (Lab units, floor noise is about 2-3). Used together with the ranges above.
 LANE_RELATIVE_COLOR = True
 LANE_REL_YELLOW = 7.0        # how far the yellow (b) has to rise above the local floor
-LANE_REL_RED = 7.0           # how far the red (a) has to rise above the local floor. Not tuned yet:
-                             # no frame with red tape in dim light has been measured
-LANE_REL_FALLBACK_PX = 150   # only used when the fixed ranges above find fewer matching pixels than this
+LANE_REL_PINK = 7.0          # how far the pink (a) has to rise above the local floor
+LANE_REL_FALLBACK_PX = 150   # minimum matching pixels needed per color before fallback
 LANE_REL_MAX_FRAC = 0.09     # a relative mask lighting more than this fraction of the region is a
                              # colour edge in the scene, not tape: ignored (it also makes fitting slow)
 LANE_REL_SCALE = 8           # the local floor colour is measured at 1/8 size ...
@@ -101,7 +96,7 @@ LANE_WIDTH_CM = 19.05        # The lane width, tape-measured (7.5 in). Only the 
                              # the lane offset it gets is in lane widths.
 # Which lane the car is in is decided on the floor, not on the image: each
 # tape line is mapped to the floor and its sideways distance from the car is
-# matched against the RED|YEL|YEL|RED pattern. That works at any heading.
+# matched against the YELLOW|PINK|PINK|YELLOW pattern. That works at any heading.
 LANE_LOCATE_TOL = 0.35       # lane widths; how far a line may miss its slot and still count
 LANE_SWITCH_HYST = 0.15      # lane widths past a line before the detector calls it the next lane (no flip-flop on the line)
 LANE_REF_BEHIND_CAMERA_CM = 0  # judge the lane at this point behind the camera (0 = camera; set to the camera-to-axle distance to judge at the wheels)
