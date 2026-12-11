@@ -500,10 +500,12 @@ CORNER_ASSUMED_SPEED_CMPS = 20.0   # used only if the encoders read nothing (Dec
 CORNER_ENCODER_TIMEOUT_S = 0.4     # encoders frozen this long while driving -> use the assumed speed
 CAMERA_LIGHT_THRESHOLD = 45  # average camera luminance (0–255) that turns on the lamps
 BASE_DUTY_PCT = 60.0         # duty % both wheels share in lane following (page slider). 0 = observe: wheels off
-BEND_FEEDFORWARD = 0.5       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off).
+# 2026-12-10 23:15 (user): lane following back to the Dec 8 aim, pure pursuit on the straight lane fit.
+# White-line aim, bend path, bend aim and bend feedforward all off (set any back to its old value to undo).
+BEND_FEEDFORWARD = 0.0       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off).
                              # 2026-12-09: 0 -> 0.5, the car steered for the chord and reached curves late
-BEND_AIM = 1.0               # 2026-12-09: pure pursuit's target moves onto the visible curve at the lookahead
-FOLLOW_WHITE_LINES = 1       # 2026-12-10: 1 = lane following steers at the middle of the white lines shown on the
+BEND_AIM = 0.0               # 2026-12-09: pure pursuit's target moves onto the visible curve at the lookahead
+FOLLOW_WHITE_LINES = 0       # 2026-12-10: 1 = lane following steers at the middle of the white lines shown on the
                              # page when it can (else the pink-line aim, as before); 0 = never. Turned on 12-10
                              # evening at the user's request, after FLOOR_POSE was measured (it was off because
                              # one mapped line alone pointed the wrong way with the old camera calibration).
@@ -514,7 +516,7 @@ WHITE_LINE_LOOKAHEAD_CM = 40.0   # 2026-12-10: the white-line aim is the lane mi
                              # 28.6 (PURE_PURSUIT_LOOKAHEAD_CM) almost never had a point there.
 WHITE_LINE_GAIN = 1.0        # curvature gain while doing that (1 = the circle through the aim point)
 WHITE_LINE_MAX_AGE_S = 0.35  # ignore a middle point older than this
-BEND_PATH = 1                # 2026-12-10: 1 = in a bend, follow the lane middle laid down on the wheel-and-gyro map
+BEND_PATH = 0                # 2026-12-10: 1 = in a bend, follow the lane middle laid down on the wheel-and-gyro map
                              # (bend_path.py) and keep following it while the camera loses the lines, as a lane
                              # change follows its planned path. 0 = bends steered as before.
 BEND_PATH_LOOKAHEAD_CM = 40.0  # pure pursuit along the laid middle, this far from the rear axle, after moving the car
