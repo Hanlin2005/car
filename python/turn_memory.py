@@ -10,7 +10,7 @@ from motionmap import world_point
 
 def floor_pose(width, height):
     """Use the measured camera pose even when live lane fitting loses the horizon."""
-    focal, horizon, camera_height = config.OBSTACLE_POSE
+    focal, horizon, camera_height = config.FLOOR_POSE or config.OBSTACLE_POSE
     focal *= width / config.FRAME_WIDTH
     horizon *= height / config.FRAME_HEIGHT
     return focal, math.atan2(height / 2.0 - horizon, focal), camera_height

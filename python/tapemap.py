@@ -136,7 +136,9 @@ class TapeMap:
     def see(self, np, masks, roi_top, width, height, scale=None):
         """Add one frame's tape. masks: the lane region's two colour masks. scale: the detector's learned
         (horizon row, lane width in px), which puts the tapes LANE_WIDTH_CM apart; None uses OBSTACLE_POSE."""
-        focal, horizon, cam_h = config.OBSTACLE_POSE
+        if config.FLOOR_POSE:
+            scale = None                # a measured pose beats the horizon and width learned while driving
+        focal, horizon, cam_h = config.FLOOR_POSE or config.OBSTACLE_POSE
         focal *= width / config.FRAME_WIDTH
         horizon *= height / config.FRAME_HEIGHT
         pose = (focal, math.atan2(height / 2 - horizon, focal), cam_h)
@@ -247,7 +249,7 @@ class TapeMap:
             cv2.line(img, px(v, -BEHIND), px(v, AHEAD), (52, 52, 52), 1)
         for v in (30, 60, 90):
             cv2.putText(img, f"{v} cm", (4, px(0, v)[1] - 3), 0, 0.4, (140, 140, 140), 1, cv2.LINE_AA)
-        slope = (config.FRAME_WIDTH / 2) / config.OBSTACLE_POSE[0]
+        slope = (config.FRAME_WIDTH / 2) / (config.FLOOR_POSE or config.OBSTACLE_POSE)[0]
         for side in (-1, 1):      # what the camera can see
             cv2.line(img, px(0, 0), px(side * slope * AHEAD, AHEAD), (0, 90, 120), 1, cv2.LINE_AA)
 

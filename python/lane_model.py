@@ -193,7 +193,7 @@ class LaneModel:
 
 
 def camera_pose(width, height):
-    focal, _, cam_h = config.OBSTACLE_POSE
+    focal, _, cam_h = config.FLOOR_POSE or config.OBSTACLE_POSE
     focal *= width / config.FRAME_WIDTH
-    horizon = config.LANE_MODEL_HORIZON_ROW * height / config.FRAME_HEIGHT
+    horizon = (config.FLOOR_POSE[1] if config.FLOOR_POSE else config.LANE_MODEL_HORIZON_ROW) * height / config.FRAME_HEIGHT
     return focal, math.atan2(height / 2 - horizon, focal), cam_h

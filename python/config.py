@@ -543,6 +543,12 @@ OBSTACLE_POSE = (586.7, 107.8, 5.7)   # 2026-12-08 HBV USB camera on the new cha
 # Obstacle horizon = the lane detector's learned horizon row + this. None = use the fixed row above.
 # 2026-12-06: fitted from the box at 80 cm reading 83 with the lane horizon at 122 (fixed row 123.9).
 # The lane horizon moved to 117.4 after a reboot and the fixed row then read 140 cm as 235.
+# The camera's pose for placing TAPE on the floor (the tape map, white lines and bend memory):
+# (focal_px at 320 wide, horizon row of 240, lens height cm). Fitted 2026-12-10 to a photo of blue strips at
+# 12-40 in and the two lane tapes 7.5 in apart (calibration/floor_640x480.png). Roll -1.1 deg is not modelled.
+# Obstacle ranging still uses OBSTACLE_POSE: check it with the box before changing it. None = the old way
+# (horizon and scale learned by the lane detector).
+FLOOR_POSE = (694.0, 138.0, 4.6)
 OBSTACLE_HORIZON_OFFSET = None   # None = range from the fitted row in OBSTACLE_POSE. 2026-12-08: the tracked-line detector's learned
                                  # horizon wandered 99-110 with the car parked (fit noise, not pitch), so following it moved a 98 cm
                                  # box between 77 and 98. A slow median of the learned horizon would be the way to track real pitch drift.
