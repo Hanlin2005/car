@@ -53,6 +53,16 @@ def _aim_point(offset, heading, target_offset):
             -err * sin_h + ld * cos_h)
 
 
+def middle_usable(middle, now):
+    """Whether the middle of the white lines (vision.latest_middle) can be steered at."""
+    if not config.FOLLOW_WHITE_LINES or middle is None or now is None or middle["look"] is None:
+        return False
+    x, z = middle["look"]
+    return (middle["quality"] in (("two lines", "one line") if config.WHITE_LINE_MIN_LINES < 2 else ("two lines",))
+            and now - middle["time"] <= config.WHITE_LINE_MAX_AGE_S
+            and z >= 10.0 and abs(x) <= config.WHITE_LINE_MAX_SIDE_CM)
+
+
 def _curvature(aim):
     """Circle through the car's origin, tangent to its heading, that reaches
     the aim point: kappa = 2x / (x^2 + z^2). + = the point is to the right."""
@@ -99,6 +109,7 @@ class LaneFollower:
         # (after trim), the aim point (x, z) and the curvature to reach it.
         self.target = 0.0
         self.aim = None
+        self.middle_used = False
         self.kappa = 0.0
         # Last accepted camera offset, for rejecting one-frame jumps.
         self._offset = None
@@ -184,7 +195,8 @@ class LaneFollower:
 
     def update(self, lane, speed, target_offset, telemetry=None, now=None, relock=False,
                gain_scale=1.0, merge_blend=0.0, base_duty=0.0,
-               merge_lane=None, relock_shift=None, forward_speed=0.0, gyro_yaw_rate=None, mapped=None, path=None):
+               merge_lane=None, relock_shift=None, forward_speed=0.0, gyro_yaw_rate=None, mapped=None, path=None,
+               middle=None):
         """Return (left, right) wheel DUTY CYCLES in percent, and set self.kappa_cmd.
 
         speed is the nominal forward speed in cm/s, which the tuning's turn-rate limits are written
@@ -321,6 +333,7 @@ class LaneFollower:
             self.lane_lost = True
             self._omega = self.omega = 0.0
             self.aim = None
+            self.middle_used = False
             latest["aim"] = None
             return self.steer(0.0, 0.0)
 
@@ -352,6 +365,13 @@ class LaneFollower:
         if aim_gain and bend is not None and merge_lane is None:
             self.target += aim_gain * float(getattr(bend, 'bend_offset_cm', 0.0) or 0.0)
         self.aim = _aim_point(self.pose.x, self.pose.theta, self.target)
+        # 2026-12-10: steer along the middle of the white (tape-map) lines when that curve is usable.
+        # Otherwise everything stays as before.
+        self.middle_used = False
+        if merge_lane is None and not target_offset and middle_usable(middle, now):
+            self.aim = (float(middle["look"][0]), float(middle["look"][1]))
+            self.middle_used = True
+            bend = None             # the curve is in the aim point already; no extra bend steering
         latest["aim"] = self.aim
         self.kappa = _curvature(self.aim)
         if config.LANE_CHANGE_STANLEY and map_tracking and path is not None:
@@ -362,7 +382,9 @@ class LaneFollower:
             self._omega = self.omega = _clamp(kappa * speed, config.MAX_OMEGA)
             self._prev_theta, self._theta_rate = self.pose.theta, 0.0
             return self.steer(kappa, base_duty)
-        target_omega = -config.VISION_GAIN * config.PURSUIT_GAIN_SCALE * gain_scale * speed * self.kappa
+        # PURSUIT_GAIN_SCALE tunes straight-lane corrections. On a real curve the point's own curvature is wanted.
+        scale = config.WHITE_LINE_GAIN if self.middle_used else config.PURSUIT_GAIN_SCALE
+        target_omega = -config.VISION_GAIN * scale * gain_scale * speed * self.kappa
         # Bend feed-forward: steer into a curve the tape shows ahead before the car is off line.
         # omega + is left; a tape bending right (direction +1) needs a right turn (2026-12-08).
         ff = getattr(config, "BEND_FEEDFORWARD", 0.0)

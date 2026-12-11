@@ -127,6 +127,16 @@ def heartbeat():
     _heartbeat = time.monotonic()
 
 
+def _middle_for(planner):
+    """The middle of the white lines, only while plainly following the lane it was worked out for."""
+    import vision
+    from planner import FOLLOW_LANE, SLOW
+    if planner.state not in (FOLLOW_LANE, SLOW) or planner.cornering:
+        return None
+    middle = vision.latest_middle()
+    return middle if middle is not None and middle["lane"] == planner.lane_index else None
+
+
 def set_lane_availability(left, right):
     global _lane_left, _lane_right
     with _lock:
@@ -518,6 +528,7 @@ def _run_drive(stop_event, script=None):
             relock_shift=planner.relock_shift,
             path=planner.follow_path(),
             mapped=mapped, forward_speed=max(0.0, min(config.WEB_MAX_SPEED, forward_speed)),
+            middle=_middle_for(planner),
             gyro_yaw_rate=measured if turn_rate.source == "imu" else None)
         sharp = planner.turn_wheels(follower.steer, 0.0 if observe else base_duty,
                                      measured if turn_rate.source == "imu" else None)
@@ -641,6 +652,8 @@ def _run_drive(stop_event, script=None):
         rates = f"turn want {follower.turn_target:+.2f} got {got} rad/s"
         if planner.avoiding:
             changing += f" avoiding (home lane {planner.home_lane})"
+        if getattr(follower, "middle_used", False):
+            changing += " [white-line aim]"
         detail = (f"lane {planner.lane_index} | {state}{changing} | {seen} | "
                   f"{pose_txt} | {rates} trim {follower.trim:+.1f} | "
                   f"rejected {follower.rejected} | "

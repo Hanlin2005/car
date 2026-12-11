@@ -444,6 +444,14 @@ BASE_DUTY_PCT = 60.0         # duty % both wheels share in lane following (page 
 BEND_FEEDFORWARD = 0.5       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off).
                              # 2026-12-09: 0 -> 0.5, the car steered for the chord and reached curves late
 BEND_AIM = 1.0               # 2026-12-09: pure pursuit's target moves onto the visible curve at the lookahead
+FOLLOW_WHITE_LINES = 0       # 2026-12-10: 1 = lane following steers at the middle of the white (tape-map) lines
+                             # when it can; 0 = as before. Off: in replays of the 12-08 turns one line alone
+                             # pointed the wrong way (the camera calibration tilts the mapped lines).
+WHITE_LINE_MIN_LINES = 2     # 2 = needs a line each side that agree; 1 = one line will do (unsafe until calibrated)
+WHITE_LINE_GAIN = 1.0        # curvature gain while doing that (1 = the circle through the aim point)
+WHITE_LINE_MAX_AGE_S = 0.35  # ignore a middle point older than this
+WHITE_LINE_MAX_SIDE_CM = 20.0   # ignore a middle point farther to the side than this
+TAPE_LINES_SPLINE = 1        # keep the white lines between frames as splines
 BEND_BLIND_HOLD_CM = 40.0    # 2026-12-09: keep the last seen bend (aim shift + feedforward) this far with no camera
                              # (lane_detector bend_offset_cm). 1 = on the curve, 0 = aim at the straight fit as before
 BEND_LOOKAHEAD_CM = 65.0     # only use visible tape samples within this distance

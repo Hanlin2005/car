@@ -23,6 +23,13 @@ _lock = threading.Lock()
 _lane_hint = {"pos": None, "lane": None, "t": 0.0}  # position in lane widths and the planner's lane ID
 
 
+def latest_middle():
+    """The middle of the white lines for the planner's lane: {time, lane, quality, look}, or None.
+    look is the point to steer at, (cm right, cm ahead) of the camera, or None."""
+    with _lock:
+        return _state.get("middle")
+
+
 def set_lane_hint(pos, tracking_lane=None):
     """Tell the detector where the car is across the course (lane widths from the left edge), or
     None. Fresh for 0.5 s. Used to break the tie when only one tape colour is in view."""
@@ -249,6 +256,8 @@ def _loop():
                              # cores; OpenCV's worker threads just queue behind it (relative-colour step 20 -> 8 ms)
     from birdseye import BirdsEye
     from lane_tracker import LaneTracker
+    from middle_line import MiddleLine
+    middle_line = MiddleLine()
     from turn_memory import TurnMemory, floor_pose
     import corner
     import numpy as np
@@ -260,6 +269,8 @@ def _loop():
     map_failed = False
     last_map = 0.0
     from lane_model import LaneModel
+    from tape_lines import TapeLines
+    tape_lines, lines_failed = TapeLines(), False
     model, model_failed = LaneModel(), False
     detector = LaneDetector()
     obstacles = ObstacleDetector()
@@ -336,11 +347,13 @@ def _loop():
                         tapes.clear()
                         lane_tracker.clear()
                         turn_memory.clear()
+                        tape_lines.clear()
                         _map_clear = False
                     map_watched = now - _map_wanted < 2.0
                 if do_reset:
                     lane_tracker.clear()
                     turn_memory.clear()
+                    tape_lines.clear()
                 tapes.move(car_link.telemetry, inertial.yaw(now), now)
                 debug = detector.debug
                 if debug is not None:
@@ -350,6 +363,13 @@ def _loop():
                     tapes.now_seen.clear()
                 if scene is not None:
                     traces = tapes.traces(cv2, np)
+                    # The white lines, kept between frames as splines. A failure falls back to the raw traces.
+                    if config.TAPE_LINES_SPLINE and not tapes.note and not lines_failed:
+                        try:
+                            traces = tape_lines.update(traces, tapes.camera(), tapes.driven)
+                        except Exception as exc:
+                            lines_failed = True
+                            print(f"Spline tape lines stopped working: {exc!r}")
                     if config.LANE_MODEL_SHOW:
                         scene["tape_traces"] = traces
                     geometry = lane.lane_map.get(tracking_lane) if lane else None
@@ -358,6 +378,14 @@ def _loop():
                     scene["tracked_lane"] = lane_tracker.update(
                         tracking_lane, pose, traces,
                         tapes.fresh_points() if tracking_lane is not None else (), seed, now, tapes.driven)
+                    if tracking_lane is None or pose is None:
+                        middle_line.clear()
+                        middle = None
+                    else:
+                        middle = middle_line.update(traces, tapes.fresh_points(), config.LANE_WIDTH_TRUE_CM,
+                                                    config.PURE_PURSUIT_LOOKAHEAD_CM)
+                    with _lock:
+                        _state["middle"] = None if middle is None else {**middle, "time": now, "lane": tracking_lane}
                     sight = None
                     if tracking_lane is not None and pose is not None and debug is not None:
                         h, w = frame.shape[:2]
