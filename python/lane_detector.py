@@ -97,6 +97,8 @@ class _Line:
 class LaneDetector:
     def __init__(self):
         self.expected_pos = None    # the drive loop's idea of the car's position in lane widths, or None
+        self.box_regions = []       # obstacle boxes erased from the tape masks on the last frame (_box_regions)
+        self._box_kernel = None
         self._cv2 = None
         self._np = None
         try:
@@ -108,7 +110,12 @@ class LaneDetector:
                   "Install python3-opencv on the Uno Q.")
         # The trained tape finder (lane_net.py). None: use the colour ranges.
         self._net = None
-        if self._cv2 is not None and config.LANE_USE_NET:
+        self._ridge = None
+        if self._cv2 is not None and getattr(config, "LANE_RIDGE", 0):
+            import ridge_tape
+            self._ridge = ridge_tape.RidgeTape()
+            print("Lane tape is found by local contrast (ridge_tape.py).")
+        elif self._cv2 is not None and config.LANE_USE_NET:
             try:
                 import lane_net
                 self._net = lane_net.LaneNet()
@@ -180,7 +187,9 @@ class LaneDetector:
         roi_top = int(h * config.LANE_ROI_TOP)
         roi = frame[roi_top:, :]
 
-        if self._net is not None:
+        if self._ridge is not None:
+            red_mask, yellow_mask = self._ridge.masks(roi, roi_top, h)
+        elif self._net is not None:
             red_mask, yellow_mask = self._net.masks(roi)    # first and second tape colour
         else:
             # Blur before converting: red's hue wraps from 179 to 0, so blurring
@@ -209,6 +218,12 @@ class LaneDetector:
                 elif cv2.countNonZero(rel_yellow) < limit:
                     yellow_mask = cv2.bitwise_or(yellow_mask, rel_yellow)
 
+        self.box_regions = self._box_regions(frame, roi_top) if getattr(config, "LANE_ERASE_BOXES", 0) else []
+        for x0, y0, x1, y1 in self.box_regions:
+            # No tape shows through a box: its red body and its bottom edge are not lines.
+            y0, y1 = max(y0 - roi_top, 0), max(y1 - roi_top, 0)
+            red_mask[y0:y1, x0:x1] = 0
+            yellow_mask[y0:y1, x0:x1] = 0
         red_mask = self._drop_solid(red_mask)
         yellow_mask = self._drop_solid(yellow_mask)
         reds = self._tape_lines(red_mask, roi_top)
@@ -258,6 +273,7 @@ class LaneDetector:
                       "right_extra": [line for line in yellows
                                       if line is not left and line is not right],
                       "left_mask": red_mask, "right_mask": yellow_mask,
+                      "course": self._course_view(floor, located),
                       "info": None}
         if left is None and right is None:
             now = time.monotonic()
@@ -337,6 +353,9 @@ class LaneDetector:
                                   birdseye.camera_pose(w, h, y_vp, lane_px))
             if near is not None:
                 offset -= near[1] * math.tan(heading)
+        # 2026-12-10: the camera reads ~4.6 deg further left than the car points (CAMERA_HEADING_TRIM_RAD).
+        # Added after the offset step above, which works along the camera's own view and needs its raw angle.
+        heading += getattr(config, "CAMERA_HEADING_TRIM_RAD", 0.0)
         cx_look = cx_bot + (x_vp - cx_bot) * (y_bot - roi_top) / max(y_bot - y_vp, 1)
 
         if left is not None:
@@ -559,8 +578,79 @@ class LaneDetector:
                 d = near[0] * dz - near[1] * dx
                 d -= config.LANE_REF_BEHIND_CAMERA_CM * dx
                 d += config.CAMERA_LATERAL_OFFSET_CM     # from the lens to the car's centreline
-                out.append((line, color, d / config.LANE_WIDTH_CM, math.atan2(dx, dz)))
+                # Line direction relative to the car: the camera's ~4.6 deg turn taken out (opposite sign to heading).
+                phi = math.atan2(dx, dz) - getattr(config, "CAMERA_HEADING_TRIM_RAD", 0.0)
+                out.append((line, color, d / config.LANE_WIDTH_CM, phi))
         return out or None
+
+    @staticmethod
+    def _course_view(floor, located):
+        """2026-12-10: what the camera overlay needs to draw every course tape: (position in lane widths
+        from the left edge tape, {tape index: fitted image line}) or None. From this frame alone, so it
+        works standing still."""
+        if not floor or located is None or located[3] is None or not located[5]:
+            return None
+        return located[3], dict(located[5])
+
+    def _draw_course(self, out, w, h, course, disp, lane):
+        """Every tape of config.COURSE_TAPES on the picture: thin solid where this frame placed it, dashed
+        where it only follows from the others. Drawn in the image itself: on a flat floor, parallel tapes
+        an equal distance apart cross any image row at equal spacing and meet at one vanishing point, so
+        the placed tapes give the rest without the (approximate) floor geometry. Lane numbers L0.. ahead,
+        the car's own lane in white."""
+        cv2, np = self._cv2, self._np
+        _pos, placed = course
+        y_bot = h - 1
+        horizon = self._horizon if self._horizon is not None else config.LANE_HORIZON_FRAC * h
+        ks = sorted(placed)
+        bottoms = np.array([placed[k].x_at(y_bot) for k in ks], float)
+        vp = None
+        if len(ks) >= 2:
+            spacing = np.polyfit(np.array(ks, float), bottoms, 1)        # x at the bottom row = a*k + b
+            # vanishing point: least-squares meeting point of the placed lines (x = m*y + c each)
+            m = np.array([placed[k].slope for k in ks]); c = np.array([placed[k].x_at(0) for k in ks])
+            if np.ptp(m) > 0.05:
+                A = np.column_stack([np.ones(len(ks)), -m])                # x - m*y = c
+                (vx, vy), *_ = np.linalg.lstsq(A, c, rcond=None)
+                if 0.15 * h < vy < config.LANE_ROI_TOP * h + 10:
+                    vp = (float(vx), float(vy))
+        else:
+            spacing = None
+        if spacing is None:
+            if self._lane_px is None:
+                return
+            spacing = (float(self._lane_px), float(bottoms[0] - self._lane_px * ks[0]))
+        if vp is None:
+            k0 = ks[0]
+            vp = (placed[k0].x_at(horizon), float(horizon))
+        top = vp[1] + 0.12 * (y_bot - vp[1])                               # stop short of the vanishing point
+
+        def x_at(k, y):
+            xb = spacing[0] * k + spacing[1]
+            f = (y_bot - y) / max(y_bot - vp[1], 1.0)
+            return xb + (vp[0] - xb) * f
+
+        for k, name in enumerate(course_tapes()):
+            colour = disp[name][2]
+            p1 = (int(round(x_at(k, y_bot))), y_bot)
+            p2 = (int(round(x_at(k, top))), int(round(top)))
+            if k in placed:
+                cv2.line(out, p1, p2, colour, 1, cv2.LINE_AA)
+            else:
+                steps = 12
+                for i in range(0, steps, 2):                               # dashed: placed from the others
+                    ya = y_bot - (y_bot - top) * i / steps
+                    yb = y_bot - (y_bot - top) * (i + 1) / steps
+                    cv2.line(out, (int(round(x_at(k, ya))), int(round(ya))),
+                             (int(round(x_at(k, yb))), int(round(yb))), colour, 2, cv2.LINE_AA)
+        y_lab = vp[1] + 0.30 * (y_bot - vp[1])
+        for index in range(config.LANE_COUNT):
+            x = 0.5 * (x_at(index, y_lab) + x_at(index + 1, y_lab))
+            if not 8 <= x < w - 16:
+                continue
+            mine = index == lane
+            cv2.putText(out, f"L{index}", (int(x) - 8, int(y_lab)), cv2.FONT_HERSHEY_SIMPLEX, 0.4,
+                        (255, 255, 255) if mine else (190, 190, 190), 2 if mine else 1, cv2.LINE_AA)
 
     @staticmethod
     def _to_image(x, z, w, h, pose):
@@ -726,6 +816,59 @@ class LaneDetector:
             out.append(cv2.morphologyEx(m.astype(np.uint8) * 255, cv2.MORPH_OPEN, kernel))
         return out[0], out[1]
 
+    def _box_regions(self, frame, roi_top):
+        """Rectangles (x0, y0, x1, y1, frame pixels, end-exclusive) over each obstacle box, from its
+        top to a few pixels under where it meets the floor.
+
+        2026-12-10: the boxes are the same red as the red tape (hue ~5 vs ~2), so the network marked
+        a box's bottom edge as a red (once yellow) line and the colour ranges marked the whole box.
+        Boxes are found the way obstacle_detector finds them: the bright orange body
+        (OBSTACLE_HSV_RANGES) shaped like an object, then followed down through its darker red foot
+        (OBSTACLE_BASE_HSV_RANGES) to the floor."""
+        cv2, np = self._cv2, self._np
+        h, w = frame.shape[:2]
+        top = int(h * config.OBSTACLE_ROI_TOP)
+        hsv = cv2.cvtColor(cv2.GaussianBlur(frame[top:], (5, 5), 0), cv2.COLOR_BGR2HSV)
+        body = None
+        for lo, hi in config.OBSTACLE_HSV_RANGES:
+            part = cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
+            body = part if body is None else cv2.bitwise_or(body, part)
+        if self._box_kernel is None:
+            self._box_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        body = cv2.morphologyEx(body, cv2.MORPH_OPEN, self._box_kernel)
+        body = cv2.morphologyEx(body, cv2.MORPH_CLOSE, self._box_kernel, iterations=2)
+        foot = None
+        for lo, hi in config.OBSTACLE_BASE_HSV_RANGES:
+            part = cv2.inRange(hsv, np.array(lo, np.uint8), np.array(hi, np.uint8))
+            foot = part if foot is None else cv2.bitwise_or(foot, part)
+        side = int(getattr(config, "LANE_BOX_SIDE_PX", 2))
+        below = int(getattr(config, "LANE_BOX_BELOW_PX", 6))
+        min_area = config.OBSTACLE_MIN_AREA_FRAC * w * h
+        regions = []
+        contours, _ = cv2.findContours(body, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for c in contours:
+            area = float(cv2.contourArea(c))
+            x, y, bw, bh = (int(v) for v in cv2.boundingRect(c))
+            if (area < min_area or bw > config.OBSTACLE_MAX_ASPECT * bh
+                    or bw < getattr(config, "OBSTACLE_MIN_WIDTH_PX", 0)
+                    or area < config.OBSTACLE_MIN_FILL * bw * bh
+                    or (x > 0 and x + bw < w and bh > config.OBSTACLE_MAX_TALLNESS * bw)):
+                continue                      # tape, a streak, noise or a door frame: not a box
+            if y + top >= roi_top:
+                # Lying on the floor: a box is taller than the lens (4.6 cm), so its top shows above the
+                # horizon, above the lane region. Bright red tape close to the car passed the tests above.
+                continue
+            # Down through the foot while the middle of the row is still box-red. At most another
+            # box height: red tape running under the box must not drag the region down the image.
+            bottom = y + bh
+            x0, x1 = x + bw // 5, x + bw - bw // 5
+            rows = foot[bottom:bottom + bh, x0:x1]
+            if rows.size:
+                broken = np.nonzero((rows > 0).mean(axis=1) < 0.5)[0]
+                bottom += int(broken[0]) if broken.size else rows.shape[0]
+            regions.append((max(0, x - side), y + top, min(w, x + bw + side), min(h, bottom + top + below)))
+        return regions
+
     def _drop_solid(self, mask):
         """Erase solid tape-coloured objects (an orange box) so they are not fitted as lines."""
         cv2 = self._cv2
@@ -743,22 +886,42 @@ class LaneDetector:
         return out
 
     def _tape_samples(self, mask, roi_top):
-        """One sample per pixel of the tape's centreline (thinning), whichever way the tape runs.
+        """Samples along the tape's centreline, whichever way the tape runs.
 
-        2026-12-09: replaced the row-by-row 'middle of each thin run' sampling, which only saw tape
-        running away from the car (tape across the image is one wide run per row, which the width
-        limit dropped, so bends and sideways tape gave no samples). Pixels deeper than half a tape
-        width inside their blob are not tape (a box, a reflection) and are dropped the same way the
-        width limit dropped wide runs."""
-        cv2, np = self._cv2, self._np
-        m8 = (mask > 0).astype(np.uint8) * 255
-        if not m8.any():
+        2026-12-10: the middle of every tape-narrow run of mask pixels, along rows AND along columns.
+        The middle of any straight chord across a band lies on its centreline, so both sets sit on
+        the centreline; together they give at least one sample per pixel along the tape at any angle
+        (rows alone thin out on slanted tape, columns alone on steep tape), which the line search's
+        unbroken-tape check needs. Tape running across the image is one wide run per row but narrow
+        per column, so bends and sideways tape are still sampled. A blob wider and taller than tape
+        (a box, a reflection) gives no narrow runs either way and drops out.
+
+        Replaces the 2026-12-09 thinning (cv2.ximgproc.thinning plus a distance transform), which
+        found the same centreline but cost ~19 ms a frame on the Pi for the two masks; this is ~1 ms."""
+        np = self._np
+        m = mask > 0
+        if not m.any():
             return np.zeros(0), np.zeros(0)
-        skeleton = cv2.ximgproc.thinning(m8, thinningType=cv2.ximgproc.THINNING_ZHANGSUEN)
-        depth = cv2.distanceTransform(m8, cv2.DIST_L2, 3)
-        ok = (skeleton > 0) & (depth <= config.LANE_TAPE_MAX_WIDTH_PX / 2.0)
-        rows, cols = np.nonzero(ok)
-        return rows.astype(float) + roi_top, cols.astype(float)
+        h, w = m.shape
+        widest = config.LANE_TAPE_MAX_WIDTH_PX
+
+        def middles(a):
+            """(row, middle column) of each run of True in each row of a, 2..widest long."""
+            step = np.diff(np.pad(a, ((0, 0), (1, 1))).astype(np.int8), axis=1)
+            rows, starts = np.nonzero(step == 1)
+            ends = np.nonzero(step == -1)[1]
+            width = ends - starts
+            thin = (width >= 2) & (width <= widest)
+            return rows[thin], (starts[thin] + ends[thin] - 1) / 2.0
+
+        ry, rx = middles(m)
+        cx, cy = middles(m.T)          # along columns: (column, middle row)
+        ys = np.concatenate([ry.astype(float), cy])
+        xs = np.concatenate([rx, cx.astype(float)])
+        # A row run and a column run often find the same pixel: keep one sample per pixel.
+        key = np.round(ys).astype(np.int64) * (w + 1) + np.round(xs).astype(np.int64)
+        _key, first = np.unique(key, return_index=True)
+        return ys[first] + roi_top, xs[first]
 
     def _tape_lines(self, mask, roi_top):
         """Straight lines through the tape centreline samples (RANSAC).
@@ -812,7 +975,7 @@ class LaneDetector:
             ys, xs = ys[~member], xs[~member]
         for line in lines:
             line.samples = (all_ys[::2], all_xs[::2])   # traced later, only for the pair in use; every
-                                                        # other centreline pixel is plenty for a trace
+                                                        # other centreline sample is plenty for a trace
         return lines
 
     def _follow_tape(self, line, ys, xs):
@@ -1061,6 +1224,8 @@ class LaneDetector:
                 if q is not None and 0 <= q[0] < w and 0 <= q[1] < h:
                     cv2.circle(out, (int(round(q[0])), int(round(q[1]))), 6, (255, 255, 255), 2, cv2.LINE_AA)
                     cv2.circle(out, (int(round(q[0])), int(round(q[1]))), 2, (0, 0, 0), -1, cv2.LINE_AA)
+        if getattr(config, "LANE_DRAW_COURSE", 1) and d.get("course") is not None:
+            self._draw_course(out, w, h, d["course"], disp, lane)
         cv2.line(out, (w // 2, y_bot - 20), (w // 2, y_bot), (255, 255, 255), 2)
 
         info = d["info"]

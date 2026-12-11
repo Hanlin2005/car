@@ -185,6 +185,11 @@ class LaneMapPose:
             # the second or two a change takes.
             if camera == "check":
                 self._check(lane)
+            elif camera == "check2":
+                # 2026-12-10: second half of the crossing. Gyro and wheels over-counted the sideways
+                # travel (12-16 cm real vs 19 believed in every left change on the mat), so the curve
+                # "ended" early. Two-line readings that agree within half a lane may correct it now.
+                self._check(lane, two_lines_only=True)
             else:
                 self.fix_frames, self.candidate = 0, None
             return self
@@ -218,12 +223,15 @@ class LaneMapPose:
             self.fix_frames = 0
         return self if self.locked else None
 
-    def _check(self, lane):
+    def _check(self, lane, two_lines_only=False):
         """Correct from a reading only if it agrees with the prediction for two frames running: within
-        half a lane when both lines are seen, within LANE_JUMP_CM with one. Never a jump of a lane."""
+        half a lane when both lines are seen, within LANE_JUMP_CM with one. Never a jump of a lane.
+        two_lines_only: one-line readings are ignored."""
         agrees = False
+        both = False
         if lane is not None and lane.lane_pos is not None:
             both = lane.left_lane_exists and lane.right_lane_exists
+        if lane is not None and lane.lane_pos is not None and (both or not two_lines_only):
             x = lane.lane_pos * config.LANE_WIDTH_TRUE_CM
             limit = config.LANE_WIDTH_TRUE_CM / 2 if both else config.LANE_JUMP_CM
             turn = math.remainder(lane.heading - self.heading, 2*math.pi)
@@ -231,7 +239,11 @@ class LaneMapPose:
         self.fix_frames = self.fix_frames+1 if agrees else 0
         if self.fix_frames >= 2:
             self.x += config.ODOM_CAMERA_BLEND*(x-self.x)
-            self.heading += config.ODOM_CAMERA_BLEND*turn
+            # 2026-12-10: arriving after a change the camera often sees one line, and its angle from
+            # one line was ~20 deg off (run 22:25:59: "pointing in" while the car stayed 5-9 cm off
+            # centre). The gyro keeps the heading then; only a two-line reading corrects it.
+            if both or not getattr(config, "MERGE_HEADING_NEEDS_TWO_LINES", 0):
+                self.heading += config.ODOM_CAMERA_BLEND*turn
             self.corrected = True
 
 

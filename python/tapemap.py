@@ -104,6 +104,11 @@ class TapeMap:
         return (*world_point(0.0, config.CAMERA_TO_REAR_AXLE_CM, (self.x, self.z, self.heading)),
                 self.heading)
 
+    def odometer(self):
+        """(wheel cm, gyro yaw) the camera pose was last moved to, either None if unknown. Lets the drive
+        loop carry something placed on the map on by how far the car has gone since (bend_path)."""
+        return self._dist, self._yaw
+
     def fresh_points(self):
         """This frame's observed tape cell centers, relative to the camera, in cm."""
         cx, cz, heading = self.camera()

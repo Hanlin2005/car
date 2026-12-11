@@ -95,6 +95,11 @@ POSE_CAMERA_GYRO_FRAMES = 2     # mid-merge, a camera fix whose heading agrees w
                                 # MERGE_POSE_HEADING_GATE) corrects the pose after this many steady
                                 # frames whatever its offset says: the gyro vouches for the fit, not
                                 # the dead-reckoned prediction (2026-12-06, see motionmap)
+MERGE_HANDOVER_AT_PATH_END = 1  # 2026-12-10: 1 = the lane change follows its planned curve to the end (the new
+                                # lane's centre) before settling; 0 = hand over at MERGE_HANDOVER_FRACTION below
+MERGE_CAMERA_LATE_SHIFT = 1     # 2026-12-10: past the middle of a lane change, readings with both lines may correct the
+                                # position (gyro + wheels over-counted the sideways travel by ~4-7 cm in left changes)
+MERGE_HEADING_NEEDS_TWO_LINES = 1  # 2026-12-10: arriving, only a reading with both lines may correct the heading
 MERGE_HANDOVER_FRACTION = 0.25  # shift -> settle when the pose is within this fraction of a lane width
                                 # of the new centre. Was 0.4 (hard-coded); the pose inherits less
                                 # error at relock when the hand-over happens closer to the centre
@@ -114,6 +119,12 @@ LAUNCH_MOVE_CM = 0.4         # each wheel must travel this far to count as movin
 LAUNCH_BLEND_S = 0.4         # then the steering is eased in over this long
 LAUNCH_GIVE_UP_S = 0.8       # at the top this long with no movement seen: steer anyway
 LAUNCH_STALL_S = 0.6         # both wheels frozen this long while driving: ramp again
+STALL_BOOST = 1              # 2026-12-10 (user): while driving the duty never drops below MOVE_DUTY_MIN_PCT (80), and when the
+                             # wheels stop turning it rises gradually until they move (launch.StallBoost), near boxes too
+STALL_DETECT_S = 0.4         # wheels frozen this long while driving = stuck
+STALL_MOVE_CM = 0.3          # wheel travel that counts as moving again
+STALL_BOOST_PCT_PER_S = 25.0 # how fast the power climbs while stuck
+STALL_BOOST_DECAY_PCT_PER_S = 10.0   # how fast the extra power eases off once moving
 DRIVE_END_LOST_S = 2.5       # no lane this long while following -> the run is over (end of the tape, or picked up)
 DRIVE_RESEEN_FRAMES = 3      # after the lane was gone > LANE_LOST_TIMEOUT_S, it must hold this many frames to count again
 DRIVE_RAMP_S = 1.5           # reach cruise speed over this long after GO, so the caster lines up at low speed
@@ -127,19 +138,26 @@ SIDE_CLEAR_DISTANCE_CM = 100   # side must be clear this far to change lanes
 # "red" inside the code), Y = the second (RIGHT_LINE_HSV_RANGES, "yellow"). The original course was
 # "RYYR" (red | yellow | yellow | red, three lanes). 2026-12-06: a two-lane course on the tile floor,
 # GREEN | PINK | PINK: pink is the first colour (its hue sits where red was), green the second.
-COURSE_TAPES = "YRR"         # 2026-12-08 hallway course: NEON | PINK | PINK = two lanes (user confirmed)
+COURSE_TAPES = "RYYR"        # 2026-12-10 22:25: red | yellow | yellow | red on the black mat, three lanes (user)
+# COURSE_TAPES = "YRR"       # 2026-12-08 hallway course: NEON | PINK | PINK = two lanes
 # How each tape channel is shown: display name, page colour (CSS), overlay colour (BGR).
 # "red" is the first colour channel (LEFT_LINE_HSV_RANGES), "yellow" the second.
-TAPE_DISPLAY = {"red": ("pink", "#ff48a5", (165, 72, 255)),
-                "yellow": ("neon", "#c6ff3a", (60, 255, 200))}
+TAPE_DISPLAY = {"red": ("red", "#ff4040", (40, 40, 255)),          # 2026-12-10 22:47: mat course red|yellow|yellow|red
+                "yellow": ("yellow", "#ffe030", (0, 225, 255))}   # (was pink/neon for the hallway course)
+LANE_DRAW_COURSE = 1         # 2026-12-10: every course tape on the camera and top-down views, even standing still: thin solid =
+                             # placed this frame, dashed = following from the placed ones (equal spacing, one vanishing point;
+                             # top-down: parallel, LANE_WIDTH_CM apart); lane numbers L0.. ahead (the car's own in white). 0 = off
 LANE_COUNT = len(COURSE_TAPES) - 1   # marked lanes on the course
 LANE_TAPE_COLORS = tuple("red" if c == "R" else "yellow" for c in COURSE_TAPES)   # code names per tape, left to right (controller, lanepath)
 START_LANE = 1               # the car starts here (0 = leftmost). 2026-12-08: the pink|pink lane.
 LANE_CHANGE_TIMEOUT_S = 8.0  # stop if a lane change has not finished by then (was 4; too short at these speeds)
 LANE_CHANGE_RAMP_S = 0.6     # the target slides over to the next lane over this long. 1.0 crossed at ~20 deg in
                              # 4 s / 100 cm of track; 0.6 aims for ~25-30 deg, the most the camera reads cleanly.
-LANE_CHANGE_SPEED_FRAC = 0.85 # lane changes run at this fraction of cruise. Pure pursuit's turn rate scales
+LANE_CHANGE_SPEED_FRAC = 1.0  # 2026-12-10 22:45: was 0.85; full cruise duty so a change is quicker (user: too slow). lane changes run at this fraction of cruise. Pure pursuit's turn rate scales
                              # with speed, so at half speed the car only crabbed ~3 cm/s and timed out.
+LANE_CHANGE_HANDOVER_CM = 30.0  # 2026-12-10 22:50: back to 30 (15 handed over still 9 cm off centre). in the new lane this far but not centred (a bend): finish the change anyway
+AVOID_SAME_RANGE_CM = 25.0      # a second box is remembered once two sightings agree this closely ...
+AVOID_SAME_SIDE_CM = 10.0       # ... in range and sideways
 LANE_CHANGE_SETTLE_S = 0.2   # stay centered and nearly straight for this long
 LANE_CHANGE_MAX_PATH_HEADING = 0.45   # maximum planned heading across the lane, radians
 LANE_CHANGE_DONE_YAW_RATE = 0.15      # rad/s; finish only after rotation settles
@@ -202,10 +220,15 @@ CAMERA_WHITE_BALANCE = True
 # S 25-35 (!), V 185-230; green H 80-95, S 27-40, V 110-130; the grey tile S 8-23, V 120-150 with
 # bright spots to V 220. Pink is told from the floor by saturation AND brightness together.
 # The pink tape can have a blue cast under the hallway lights.
-LEFT_LINE_HSV_RANGES = [((110, 22, 185), (175, 160, 255))]
+# 2026-12-10 22:25: red | yellow course again (user): the red/yellow ranges used until 12-06 (commit 8811a2e).
+# Checked on live frames of the black mat: both yellow lines and both red lines found, lane middle steady.
+LEFT_LINE_HSV_RANGES = [((0, 50, 80), (19, 255, 255)), ((165, 50, 80), (179, 255, 255))]   # red
+RIGHT_LINE_HSV_RANGES = [((26, 50, 100), (45, 255, 255))]                                 # yellow
+# The pink | neon hallway course (12-08 to 12-10):
+# LEFT_LINE_HSV_RANGES = [((110, 22, 185), (175, 160, 255))]
 # The outer tape channel covers green, neon yellow and bright amber strips.
-RIGHT_LINE_HSV_RANGES = [((40, 40, 90), (95, 255, 255)),
-                         ((20, 75, 180), (39, 255, 255))]
+# RIGHT_LINE_HSV_RANGES = [((40, 40, 90), (95, 255, 255)),
+#                          ((20, 75, 180), (39, 255, 255))]
 LANE_SECOND_FROM_REL = True  # second colour = HSV gate AND local-contrast mask (not OR)
 # The red | yellow course, for reference:
 # LEFT_LINE_HSV_RANGES = [((0, 50, 80), (19, 255, 255)), ((165, 50, 80), (179, 255, 255))]   # red
@@ -218,6 +241,12 @@ LANE_SECOND_FROM_REL = True  # second colour = HSV gate AND local-contrast mask 
 LANE_SOLID_MIN_W_PX = 40
 LANE_SOLID_MIN_H_PX = 25
 LANE_SOLID_MIN_FILL = 0.45
+# 2026-12-10: the obstacle boxes are the same red as the red tape. 1 = before lines are fitted, erase the
+# tape masks over each box (found with the OBSTACLE_* colours and shape tests) from its top to a little under
+# where it meets the floor. The network had marked box bottoms as red (once yellow) lines.
+LANE_ERASE_BOXES = 1
+LANE_BOX_SIDE_PX = 2         # also erase this far left and right of the box (4 cut tape coming out from behind it)
+LANE_BOX_BELOW_PX = 6        # and this far below its foot (the bottom edge the network marked as tape)
 # Second way to find the tape, for dim or washed-out light where the fixed
 # ranges above miss it: tape whose colour differs enough from the floor next to
 # it (Lab units, floor noise is about 2-3). Used together with the ranges above.
@@ -248,6 +277,10 @@ LANE_PRIOR_TOL = 0.6         # lane widths: a floor-fit position farther than th
                              # only believed when both tape colours support it (lane_detector._locate)
 LANE_SWITCH_HYST = 0.15      # lane widths past a line before the detector calls it the next lane (no flip-flop on the line)
 LANE_REF_BEHIND_CAMERA_CM = 0  # judge the lane at this point behind the camera (0 = camera; set to the camera-to-axle distance to judge at the wheels)
+CAMERA_HEADING_TRIM_RAD = 0.08   # 2026-12-10 22:50: added to the camera's heading. On 8 straight stretches of the mat runs
+                                 # (558 cm) the camera read 0.080 rad (4.6 deg) further left than the car drove (camera
+                                 # turned on its mount?). It parked lane following ~3-9 cm right and made left changes end
+                                 # 6-9 cm short (the gyro pose starts from this heading). 0 = off.
 OFFSET_HEADING_CORRECTION = True  # bring the bottom-row offset back from the floor ~26 cm ahead to the camera
                                   # using the heading. Off, a car running with its nose a few degrees left
                                   # reads ~2 cm less offset than it has and the follower parks it that far
@@ -262,10 +295,27 @@ TRAIN_PHOTO_PERIOD_S = 0.5   # at most one photo this often
 TRAIN_PHOTO_MIN_CHANGE = 3.0 # mean pixel change (32x24 thumbnail) below which a frame is a repeat and skipped
 TRAIN_PHOTO_QUALITY = 85     # JPEG quality
 TRAIN_PHOTO_MAX_MB = 500     # stop saving when the folder reaches this
-LANE_USE_NET = True          # use the original HSV tape detector
+LANE_USE_NET = True          # 2026-12-10 22:38: mat network (red/yellow, yolo/mat1210) for the black-mat course (user). False = HSV colour finder. Hallway pink/neon model: lane_net_hallway_v2.onnx
+LANE_NET_THREADS = 2         # 2026-12-10: OpenCV threads for the lane network only (Pi 4: 1 = 62 ms, 2 = 44 ms)
 LANE_NET_YELLOW_HUES = (40, 95)   # lane_net.py: tape pixels with this hue are the second (neon yellow-green) colour;
                                   # everything else the network marks as tape is the first (pink). Same hues as RIGHT_LINE_HSV_RANGES.
-LANE_ROI_TOP = 0.48          # ignore the top 48% of the image (above the road)
+# 2026-12-10: ridge_tape.py finds tape as a strip brighter than the floor on both sides, scanning along rows
+# and along columns (tape running across the image in a bend). Tried offline only; 1 = use it instead of the
+# network and the colour ranges.
+LANE_RIDGE = 0
+RIDGE_TAPE_WIDTH_CM = 2.5         # tape width on the floor (photos 12-08/12-10: the network's marks are 2.5-3.2 cm)
+RIDGE_SLANT_FACTORS = (0.7, 1.0, 1.6, 2.6)   # widths tried, as multiples of the tape width (tape at a slant is wider)
+RIDGE_MIN_WIDTH_PX = 2
+RIDGE_MAX_WIDTH_PX = 90
+RIDGE_MAX_SIDE_PX = 12            # floor strip compared on each side, at most this wide
+RIDGE_HORIZON_MARGIN_PX = 3       # only rows this far below the floor horizon (FLOOR_POSE)
+RIDGE_MIN_CONTRAST = 12.0         # Lab lightness (0-255) the strip must beat the brighter side by
+RIDGE_BLUE_HUES = (95, 130)       # blue calibration strips: this hue ...
+RIDGE_BLUE_MIN_SAT = 120          # ... and at least this saturated (the pink tape's blue cast is ~40-110)
+RIDGE_MIN_BLOB_PX = 12            # tape blobs smaller than this are specks
+RIDGE_MIN_ELONGATION = 3.0        # a blob must be this many times longer than wide (ceiling-light glare is round)
+LANE_ROI_TOP = 0.6           # 2026-12-10 22:25: was 0.48. The floor starts ~row 145 of 240 now; above it the orange door
+                             # frame read as a red line in the middle of the lane.
 LANE_MAX_WIDTH_FRAC = 2.5    # widest first pair accepted (fraction of image width): the webcam sits low,
                              # so one lane is wider than the picture on the bottom row
 LANE_TAPE_MIN_ROWS = 12      # a line needs this many image rows of tape
@@ -273,8 +323,12 @@ LANE_TAPE_MAX_WIDTH_PX = 45  # a run wider than this in one row is not tape
 LANE_TAPE_TOL_PX = 3.0       # how far a run's middle may sit from a line and belong to it
 LANE_TAPE_MAX_GAP_ROWS = 8   # a bigger break than this ends a line
 LANE_TAPE_MAX_LINES = 3      # most lines looked for per colour
-LANE_LINE_MAX_SLOPE = 4.5    # 2026-12-09: a fitted line flatter than this (px across per px down, 4.5 = 77 deg
-                             # from vertical) is tape running across the image: no lane geometry from it
+LANE_LINE_MAX_SLOPE = float("inf")  # 2026-12-10 22:10: no slope check, as on Dec 8 (user). Was 9.0, before that 4.5.
+                             # 2026-12-09: a fitted line flatter than this (px across per px down, 9 = 84 deg
+                             # from vertical) is tape running across the image: no lane geometry from it.
+                             # 2026-12-10: was 4.5. A floor line X cm to the side has slope X / lens height
+                             # (4.6 cm), so 4.5 dropped all tape past ~21 cm: the next lane's far line (28.5 cm)
+                             # was never kept and lane changes lost their lines. 9 keeps tape to ~41 cm.
 LANE_TAPE_TRIES = 150        # random line guesses per search
 LANE_RELEARN_FRAMES = 12      # lines in view that the floor model cannot place for this many frames in a row: forget the
                              # learned lane width and horizon and learn them again (the car was lifted and put down).
@@ -296,6 +350,9 @@ SHOW_LANES = True            # draw the detected lines on the camera video
 # The orange box is brighter and more saturated than the wooden door in the
 # current hallway. Blob shape checks reject thin floor tape.
 OBSTACLE_HSV_RANGES = [((3, 205, 180), (16, 255, 255))]
+OBSTACLE_BASE_HSV_RANGES = [((0, 220, 100), (16, 255, 255)), ((175, 220, 100), (180, 255, 255))]  # the dark foot of a box
+OBSTACLE_MAX_TALLNESS = 3.5  # an orange blob more than this many times taller than wide is not a box (door frame)
+OBSTACLE_WOOD_BESIDE = 0.85 # a tallish blob with this much orange/brown right beside it is part of the wooden door
 OBSTACLE_MIN_WIDTH_PX = 10   # blobs thinner than this are tape or noise, not a printed obstacle
 OBSTACLE_ROI_TOP = 0.30      # ignore the top 30% of the image (tall objects still reach below it)
 OBSTACLE_MIN_AREA_FRAC = 0.002   # blobs smaller than 0.2% of the frame are noise
@@ -326,6 +383,7 @@ AVOID_YAW_PREVIEW_S = 0.4    # check footprint as measured and commanded turns d
 AVOID_CLEARANCE_CM = 2.0     # clearance beyond the outer wheel and the observed obstacle edge
 # The sharp pass, used when the smooth curve does not fit: turn on one wheel, drive straight, turn back.
 AVOID_TURN_DUTY_PCT = 74.0   # steady duty cap while executing the sharp obstacle pass
+AVOID_BLOCKED_STOP_CM = 40.0   # no free lane or no safe path: wait this far short of the obstacle
 AVOID_TURN_START_MIN_CM = 20.0  # minimum obstacle distance to start a sharp pass
 AVOID_TURN_MARGIN_CM = 4.0   # finish the shift this much earlier still (reaction delay, wheel scrub)
 AVOID_SPARE_CM = 4.0         # aim this much past the clearance when the box reaches into the next lane.
@@ -351,7 +409,8 @@ AVOID_RETURN_HEADING = 0.10  # ... and heading smaller than this (rad) for the w
 LANE_CHANGE_PATH = True      # follow a planned S-curve (lanepath.py) instead of sliding the target
                              # over LANE_CHANGE_RAMP_S. The curve is laid along the odometer when the
                              # change starts and translated when the camera locks the new lane.
-LANE_CHANGE_LENGTH_CM = 80  # track length of the S-curve at Merge 1.0x (odometer cm). Merge 2.0x
+LANE_CHANGE_LENGTH_CM = 75  # 2026-12-10 22:45: was 80. 75 = peak radius 51 cm, the right lock is 44 cm; 70 would be AT lock.
+                            # track length of the S-curve at Merge 1.0x (odometer cm). Merge 2.0x
                              # halves it. With the path on, the Merge slider only sets this length.
 PLAN_SHOW = True             # draw the followed path and the lookahead point on the video and top-down view
 PLAN_RANGE_CM = 100          # how far ahead the path is drawn (true cm)
@@ -444,13 +503,28 @@ BASE_DUTY_PCT = 60.0         # duty % both wheels share in lane following (page 
 BEND_FEEDFORWARD = 0.5       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off).
                              # 2026-12-09: 0 -> 0.5, the car steered for the chord and reached curves late
 BEND_AIM = 1.0               # 2026-12-09: pure pursuit's target moves onto the visible curve at the lookahead
-FOLLOW_WHITE_LINES = 0       # 2026-12-10: 1 = lane following steers at the middle of the white (tape-map) lines
-                             # when it can; 0 = as before. Off: in replays of the 12-08 turns one line alone
-                             # pointed the wrong way (the camera calibration tilts the mapped lines).
-WHITE_LINE_MIN_LINES = 2     # 2 = needs a line each side that agree; 1 = one line will do (unsafe until calibrated)
+FOLLOW_WHITE_LINES = 1       # 2026-12-10: 1 = lane following steers at the middle of the white lines shown on the
+                             # page when it can (else the pink-line aim, as before); 0 = never. Turned on 12-10
+                             # evening at the user's request, after FLOOR_POSE was measured (it was off because
+                             # one mapped line alone pointed the wrong way with the old camera calibration).
+WHITE_LINE_MIN_LINES = 1     # 2 = needs a line each side that agree; 1 = one line will do. 1 since 12-10: the
+                             # camera seldom has both lines in view, and one-line aims replayed onto the tape.
+WHITE_LINE_LOOKAHEAD_CM = 40.0   # 2026-12-10: the white-line aim is the lane middle this far from the camera. The
+                             # camera sees no floor under ~32 cm and a lane line only from ~41 cm, so the old
+                             # 28.6 (PURE_PURSUIT_LOOKAHEAD_CM) almost never had a point there.
 WHITE_LINE_GAIN = 1.0        # curvature gain while doing that (1 = the circle through the aim point)
 WHITE_LINE_MAX_AGE_S = 0.35  # ignore a middle point older than this
+BEND_PATH = 1                # 2026-12-10: 1 = in a bend, follow the lane middle laid down on the wheel-and-gyro map
+                             # (bend_path.py) and keep following it while the camera loses the lines, as a lane
+                             # change follows its planned path. 0 = bends steered as before.
+BEND_PATH_LOOKAHEAD_CM = 40.0  # pure pursuit along the laid middle, this far from the rear axle, after moving the car
+                             # on by STEER_DELAY_S. A closed-loop check (car turning no tighter than 44 cm right,
+                             # 0.35 s late, 45 cm/s) stayed within 7 cm of a 20 cm radius bend's middle at 40; 25 cm
+                             # went 16 cm off, and with no allowance for the delay it went 25 cm off.
+BEND_PATH_MAX_AGE_S = 2.0    # a laid middle the vision thread has not refreshed for this long is not followed
 WHITE_LINE_MAX_SIDE_CM = 20.0   # ignore a middle point farther to the side than this
+WHITE_LINES_FROM_FRAME = 1   # the page's white lines are fitted from the newest frame (tape_lines.FrameLines),
+                             # not from the 2 cm square map, which drew them about 2 s late and off the tape
 TAPE_LINES_SPLINE = 1        # keep the white lines between frames as splines
 BEND_BLIND_HOLD_CM = 40.0    # 2026-12-09: keep the last seen bend (aim shift + feedforward) this far with no camera
                              # (lane_detector bend_offset_cm). 1 = on the curve, 0 = aim at the straight fit as before
@@ -538,7 +612,10 @@ CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as no
 # rms 4.3%, worst 7% at 100 cm (one image row there is ~5 cm). The old pose read 11-40% short.
 # A box one lane to the right at 20 in sat 8 rows higher (175 vs 183): lens distortion or roll at
 # the image edge, so edge readings run ~10% long. Not corrected.
-OBSTACLE_POSE = (586.7, 107.8, 5.7)   # 2026-12-08 HBV USB camera on the new chassis, lens 5.7 cm up: fitted to the orange box at
+# 2026-12-10: the camera has tilted since the 12-08 fit below (it read a 62 cm box as 41). Same values
+# as FLOOR_POSE; on the 20:04 run, distance + wheel travel then stayed constant within 2 cm.
+# Previous: (586.7, 107.8, 5.7)
+OBSTACLE_POSE = (694.0, 138.0, 4.6)   # was fitted 2026-12-08 HBV USB camera on the new chassis, lens 5.7 cm up: fitted to the orange box at
                                       # 33/50.8/76.2/101.6 cm (rows 209/174/151/141), rms 0.9 %. Implied HFOV ~31 deg.
 # Obstacle horizon = the lane detector's learned horizon row + this. None = use the fixed row above.
 # 2026-12-06: fitted from the box at 80 cm reading 83 with the lane horizon at 122 (fixed row 123.9).
@@ -546,7 +623,7 @@ OBSTACLE_POSE = (586.7, 107.8, 5.7)   # 2026-12-08 HBV USB camera on the new cha
 # The camera's pose for placing TAPE on the floor (the tape map, white lines and bend memory):
 # (focal_px at 320 wide, horizon row of 240, lens height cm). Fitted 2026-12-10 to a photo of blue strips at
 # 12-40 in and the two lane tapes 7.5 in apart (calibration/floor_640x480.png). Roll -1.1 deg is not modelled.
-# Obstacle ranging still uses OBSTACLE_POSE: check it with the box before changing it. None = the old way
+# OBSTACLE_POSE now holds the same values. None = the old way
 # (horizon and scale learned by the lane detector).
 FLOOR_POSE = (694.0, 138.0, 4.6)
 OBSTACLE_HORIZON_OFFSET = None   # None = range from the fitted row in OBSTACLE_POSE. 2026-12-08: the tracked-line detector's learned

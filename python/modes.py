@@ -137,6 +137,16 @@ def _middle_for(planner):
     return middle if middle is not None and middle["lane"] == planner.lane_index else None
 
 
+def _bend_for(planner):
+    """The lane middle laid down for a bend (vision.latest_bend), on the same terms as _middle_for."""
+    import vision
+    from planner import FOLLOW_LANE, SLOW
+    if planner.state not in (FOLLOW_LANE, SLOW) or planner.cornering:
+        return None
+    bend = vision.latest_bend()
+    return bend if bend is not None and bend["lane"] == planner.lane_index else None
+
+
 def set_lane_availability(left, right):
     global _lane_left, _lane_right
     with _lock:
@@ -344,7 +354,7 @@ def _run_drive(stop_event, script=None):
     from controller import LaneFollower
     from corner import CornerTurn
     from ackermann import GyroTrim, angle_for_kappa, clamp_angle
-    from launch import Launcher, ObstacleThrottle
+    from launch import Launcher, ObstacleThrottle, StallBoost
     from lidar import Lidar
     from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, Planner
     from startup_view import StartupView
@@ -359,6 +369,7 @@ def _run_drive(stop_event, script=None):
     cornering = CornerTurn()
     launcher = Launcher()
     obstacle_throttle = ObstacleThrottle()
+    stall_boost = StallBoost()
     startup_view = StartupView()
     trim = GyroTrim()
     turn_rate = TurnRate()      # the turn rate the car is really making: gyro, camera as backup
@@ -529,6 +540,7 @@ def _run_drive(stop_event, script=None):
             path=planner.follow_path(),
             mapped=mapped, forward_speed=max(0.0, min(config.WEB_MAX_SPEED, forward_speed)),
             middle=_middle_for(planner),
+            bend=_bend_for(planner), odometer=(wheel_cm if wheel_fresh else None, inertial.yaw(now)),
             gyro_yaw_rate=measured if turn_rate.source == "imu" else None)
         sharp = planner.turn_wheels(follower.steer, 0.0 if observe else base_duty,
                                      measured if turn_rate.source == "imu" else None)
@@ -543,6 +555,11 @@ def _run_drive(stop_event, script=None):
             if launcher.holding:
                 follower.hold_turn()
                 cornering.hold_turn()
+        if observe or base_duty <= 0.0 or planner.stop_reason or launcher.holding:
+            stall_boost.reset()
+        else:
+            # 2026-12-10 (user): at least MOVE_DUTY_MIN_PCT while driving; if stuck, push harder until it moves.
+            left, right = stall_boost.apply(left, right, car_link.telemetry, elapsed)
         if planner.stop_reason:
             left = right = level = 0.0
         # While ramping up from rest the car is not travelling yet.
@@ -567,6 +584,8 @@ def _run_drive(stop_event, script=None):
                 pose.theta if pose.locked else 0.0, config.PURE_PURSUIT_LOOKAHEAD_CM)
             if follower.aim is not None:
                 look = list(follower.aim)       # exactly what the controller steers at
+            if follower.bend_used and follower.bend_points is not None:
+                pts = [[float(x), float(z)] for x, z in follower.bend_points if z > -5.0]
             tracking_lane = None
             if planner.state in (FOLLOW_LANE, SLOW):
                 tracking_lane = planner.lane_index
@@ -612,7 +631,9 @@ def _run_drive(stop_event, script=None):
 
         # The run ends when the lane stays gone: the tape ran out, or the car
         # was picked up. Otherwise it would sit and resume when lines reappear.
-        if planner.state != IDLE and lane is None and not cornering.active and not (mapped and merge_lane is not None):
+        # Not while a bend is followed along its laid-down middle: the lines go out of view there.
+        if (planner.state != IDLE and lane is None and not cornering.active and not follower.bend_used
+                and not (mapped and merge_lane is not None)):
             if lost_since is None:
                 lost_since = now
             elif now - lost_since > config.DRIVE_END_LOST_S:
@@ -654,6 +675,8 @@ def _run_drive(stop_event, script=None):
             changing += f" avoiding (home lane {planner.home_lane})"
         if getattr(follower, "middle_used", False):
             changing += " [white-line aim]"
+        if follower.bend_used:
+            changing += f" [bend path {'right' if follower.bend_direction > 0 else 'left'}]"
         detail = (f"lane {planner.lane_index} | {state}{changing} | {seen} | "
                   f"{pose_txt} | {rates} trim {follower.trim:+.1f} | "
                   f"rejected {follower.rejected} | "
@@ -689,6 +712,8 @@ def _run_drive(stop_event, script=None):
             stage_name = "waiting"
         elif follower.lane_lost and speed > 0:
             stage_name = "LANE LOST"
+        elif follower.bend_used:
+            stage_name = f"BEND {'RIGHT' if follower.bend_direction > 0 else 'LEFT'}: following the laid path"
         else:
             stage_name = f"FOLLOWING lane {planner.lane_index}"
         stage.update(name=stage_name, turning=cornering.phase if cornering.active else None, lane=planner.lane_index,
@@ -736,7 +761,7 @@ class _Recorder:
                        "state,turn,rejected,duty_left,duty_right,"
                        "turn_wanted,turn_measured,turn_source,turn_gyro,turn_camera,gyro_bias,duty_diff,"
                        "left_dist,right_dist,corner_phase,corner_to_turn,corner_turned_deg,"
-                       "corner_seen_cm,corner_seen_dir\n")
+                       "corner_seen_cm,corner_seen_dir,white_aim,bend_path\n")
         self.t0 = time.monotonic()
         self.count = 0
         self.last_saved = None
@@ -772,7 +797,8 @@ class _Recorder:
                        f"{car_link.telemetry['left_dist']:.1f},{car_link.telemetry['right_dist']:.1f},"
                        f"{cornering.phase or ''},{cornering.to_turn:.1f},{cornering.turned * 57.2958:.1f},"
                        f"{'' if sight is None else format(sight.distance_cm, '.1f')},"
-                       f"{'' if sight is None else sight.direction}\n")
+                       f"{'' if sight is None else sight.direction},"
+                       f"{int(follower.middle_used)},{follower.bend_direction if follower.bend_used else ''}\n")
         self.csv.flush()
 
 

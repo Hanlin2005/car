@@ -566,6 +566,18 @@ function drawScene(ctx, scene, perspective) {
       ctx.stroke();
     }
   }
+  if (scene?.bend_path) {
+    // the lane middle laid down on the map (bend_path.py): solid where it was sighted, dashed where a
+    // bend is carried on past the last sighting; bright orange while the car follows it
+    const {points, observed, active} = scene.bend_path;
+    const color = active ? "#ff8c1a" : "rgba(255, 170, 90, 0.55)";
+    path(points.slice(0, observed), color, active ? 4 : 2);
+    if (points.length > observed) {
+      ctx.setLineDash([6, 4]);
+      path(points.slice(Math.max(0, observed - 1)), color, 3);
+      ctx.setLineDash([]);
+    }
+  }
   if (scene?.plan) {
     const {points, look, merge} = scene.plan;
     const color = merge ? "#d39cff" : "#55e0f3";
@@ -600,7 +612,10 @@ async function refreshScene() {
     sceneTarget = scene;
     sceneStarted = now;
     const turn = scene?.mapped_turn;
-    sceneStatus.textContent = turn
+    const bendPath = scene?.bend_path;
+    sceneStatus.textContent = bendPath?.active
+      ? `Bend ${bendPath.direction > 0 ? "right" : "left"}: following the laid path (orange)`
+      : turn
       ? `${turn.remembered ? "Remembered" : "Detected"} ${turn.direction} turn · ${Math.max(0, Math.round(turn.point[1]))} cm ahead (preview)`
       : scene?.tracked_lane ? `Mapped aim preview (${scene.tracked_lane.quality})`
       : scene?.t ? "" : "Waiting for camera…";
