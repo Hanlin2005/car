@@ -566,8 +566,6 @@ function drawScene(ctx, scene, perspective) {
       ctx.stroke();
     }
   }
-  // The 2D lane model: blue where it is sure, grey where it is not. Nothing steers by it yet.
-  for (const line of scene?.model?.lines ?? []) path(line, scene.model.sure ? "#8ab4ff" : "#7b8894", 3);
   if (scene?.plan) {
     const {points, look, merge} = scene.plan;
     const color = merge ? "#d39cff" : "#55e0f3";

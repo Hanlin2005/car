@@ -262,7 +262,7 @@ TRAIN_PHOTO_PERIOD_S = 0.5   # at most one photo this often
 TRAIN_PHOTO_MIN_CHANGE = 3.0 # mean pixel change (32x24 thumbnail) below which a frame is a repeat and skipped
 TRAIN_PHOTO_QUALITY = 85     # JPEG quality
 TRAIN_PHOTO_MAX_MB = 500     # stop saving when the folder reaches this
-LANE_USE_NET = False         # use the original HSV tape detector
+LANE_USE_NET = True          # use the original HSV tape detector
 LANE_NET_YELLOW_HUES = (40, 95)   # lane_net.py: tape pixels with this hue are the second (neon yellow-green) colour;
                                   # everything else the network marks as tape is the first (pink). Same hues as RIGHT_LINE_HSV_RANGES.
 LANE_ROI_TOP = 0.48          # ignore the top 48% of the image (above the road)
@@ -273,6 +273,8 @@ LANE_TAPE_MAX_WIDTH_PX = 45  # a run wider than this in one row is not tape
 LANE_TAPE_TOL_PX = 3.0       # how far a run's middle may sit from a line and belong to it
 LANE_TAPE_MAX_GAP_ROWS = 8   # a bigger break than this ends a line
 LANE_TAPE_MAX_LINES = 3      # most lines looked for per colour
+LANE_LINE_MAX_SLOPE = 4.5    # 2026-12-09: a fitted line flatter than this (px across per px down, 4.5 = 77 deg
+                             # from vertical) is tape running across the image: no lane geometry from it
 LANE_TAPE_TRIES = 150        # random line guesses per search
 LANE_RELEARN_FRAMES = 12      # lines in view that the floor model cannot place for this many frames in a row: forget the
                              # learned lane width and horizon and learn them again (the car was lifted and put down).
@@ -311,7 +313,7 @@ SHOW_OBSTACLES = True        # draw obstacle boxes on the camera video
 # car is past where the obstacle was.
 AUTO_AVOID = True            # change lanes on our own around an obstacle in this lane
 AVOID_FORWARD_CLEARANCE_CM = 30  # forward clearance used to plan a pass around an obstacle
-AVOID_DISTANCE_CM = 100      # start the lane change when the obstacle is this close ahead
+AVOID_DISTANCE_CM = 140      # start the lane change when the obstacle is this close ahead
                              # (a change takes ~40 cm of track at cruise; STOP is at 30 cm)
 AVOID_LANE_BLOCKED_CM = 120   # a lane with an obstacle closer than this ahead is not a destination
 AVOID_RETURN = False         # merge back into the lane the car left. Off since 2026-12-07 (user): after a pass
@@ -439,7 +441,11 @@ CORNER_ASSUMED_SPEED_CMPS = 20.0   # used only if the encoders read nothing (Dec
 CORNER_ENCODER_TIMEOUT_S = 0.4     # encoders frozen this long while driving -> use the assumed speed
 CAMERA_LIGHT_THRESHOLD = 45  # average camera luminance (0–255) that turns on the lamps
 BASE_DUTY_PCT = 60.0         # duty % both wheels share in lane following (page slider). 0 = observe: wheels off
-BEND_FEEDFORWARD = 0.0       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off)
+BEND_FEEDFORWARD = 0.5       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off).
+                             # 2026-12-09: 0 -> 0.5, the car steered for the chord and reached curves late
+BEND_AIM = 1.0               # 2026-12-09: pure pursuit's target moves onto the visible curve at the lookahead
+BEND_BLIND_HOLD_CM = 40.0    # 2026-12-09: keep the last seen bend (aim shift + feedforward) this far with no camera
+                             # (lane_detector bend_offset_cm). 1 = on the curve, 0 = aim at the straight fit as before
 BEND_LOOKAHEAD_CM = 65.0     # only use visible tape samples within this distance
 BEND_SLOW_RADIUS_CM = 85.0   # start reducing duty at this radius
 BEND_TIGHT_RADIUS_CM = 30.0  # give the full reduction at or below this radius
@@ -593,6 +599,3 @@ GYRO_TRIM_MIN_SPEED_CMPS = 8.0     # off below this speed
 LANE_MODEL_SHOW = 1
 LANE_MODEL_ON_CAMERA = 0         # 1 also draws it over the camera video
 LANE_MODEL_HORIZON_ROW = 128.0   # horizon row of a 240-high frame, fitted to the tape on the 2026-12-08 evening drives
-
-# The page's white tape lines kept between frames as splines (tape_lines.py). 0 = rebuild them every frame.
-TAPE_LINES_SPLINE = 1

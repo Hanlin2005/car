@@ -132,7 +132,8 @@ def _scene_geometry(detector, obstacles, frame, captured_at):
             if line is None or id(line) in seen:
                 continue
             seen.add(id(line))
-            samples = line.points or ((line.y_bottom, line.x_at(line.y_bottom)),
+            # 2026-12-09: the traced bend beyond the straight fit, when there is one
+            samples = getattr(line, 'curve_points', ()) or line.points or ((line.y_bottom, line.x_at(line.y_bottom)),
                                       (line.y_top, line.x_at(line.y_top)))
             points = [point for y, x in samples
                       if (point := detector._to_floor(x, y, w, h, pose)) is not None
@@ -260,8 +261,6 @@ def _loop():
     last_map = 0.0
     from lane_model import LaneModel
     model, model_failed = LaneModel(), False
-    from tape_lines import TapeLines
-    tape_lines, lines_failed = TapeLines(), False
     detector = LaneDetector()
     obstacles = ObstacleDetector()
     birdseye = BirdsEye()
@@ -310,8 +309,6 @@ def _loop():
             scene = None
             if t_read - last_scene >= 0.10:
                 scene = _scene_geometry(detector, found, frame, t_read)
-                if config.LANE_MODEL_SHOW and not model_failed:
-                    scene["model"] = model.scene()          # as of the previous frame
                 last_scene = t_read
 
             # Publish what the controller needs NOW, before any drawing or JPEG
@@ -339,13 +336,11 @@ def _loop():
                         tapes.clear()
                         lane_tracker.clear()
                         turn_memory.clear()
-                        tape_lines.clear()
                         _map_clear = False
                     map_watched = now - _map_wanted < 2.0
                 if do_reset:
                     lane_tracker.clear()
                     turn_memory.clear()
-                    tape_lines.clear()
                 tapes.move(car_link.telemetry, inertial.yaw(now), now)
                 debug = detector.debug
                 if debug is not None:
@@ -355,13 +350,8 @@ def _loop():
                     tapes.now_seen.clear()
                 if scene is not None:
                     traces = tapes.traces(cv2, np)
-                    scene["tape_traces"] = traces
-                    if config.TAPE_LINES_SPLINE and not lines_failed and not tapes.note:
-                        try:      # the same white lines, kept between frames as splines
-                            scene["tape_traces"] = tape_lines.update(traces, tapes.camera(), tapes.driven)
-                        except Exception as exc:
-                            lines_failed = True
-                            print(f"Tape lines stopped working: {exc!r}")
+                    if config.LANE_MODEL_SHOW:
+                        scene["tape_traces"] = traces
                     geometry = lane.lane_map.get(tracking_lane) if lane else None
                     seed = (-geometry.center_cm, -geometry.angle) if geometry and geometry.observed else None
                     pose = None if tapes.note else tapes.camera()
@@ -384,18 +374,18 @@ def _loop():
                     map_failed = True
                     print(f"Tape map stopped working: {exc!r}")
 
-            # The 2D lane model, for now only drawn on the page: nothing steers by it.
-            if config.LANE_MODEL_SHOW and not model_failed:
+            if scene is not None:
+                with _lock:
+                    _state["scene"] = scene
+
+            # The original Kalman overlay can still be drawn on the raw camera view.
+            if config.LANE_MODEL_SHOW and config.LANE_MODEL_ON_CAMERA and not model_failed:
                 try:
                     model.update(car_link.telemetry, inertial.yaw(time.monotonic()), time.monotonic(),
                                  detector.debug, frame.shape[1], frame.shape[0], lane)
                 except Exception as exc:
                     model_failed = True
                     print(f"Lane model stopped working: {exc!r}")
-
-            if scene is not None:
-                with _lock:
-                    _state["scene"] = scene
 
             # The overlay and JPEGs are only for the page. Skip them when
             # nothing is watching (the first one is always made, so

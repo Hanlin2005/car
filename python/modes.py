@@ -556,8 +556,14 @@ def _run_drive(stop_event, script=None):
                 pose.theta if pose.locked else 0.0, config.PURE_PURSUIT_LOOKAHEAD_CM)
             if follower.aim is not None:
                 look = list(follower.aim)       # exactly what the controller steers at
+            tracking_lane = None
+            if planner.state in (FOLLOW_LANE, SLOW):
+                tracking_lane = planner.lane_index
+            elif planner.phase == "settle":
+                tracking_lane = planner.merge_tracking_lane()
             lanepath.publish({"t": time.monotonic(), "pts": pts, "look": look, "edges": edges,
                               "state": planner.state, "phase": planner.phase,
+                              "tracking_lane": tracking_lane,
                               "length_cm": planner.path.length if planner.path else 0.0,
                               "observe": observe,
                               "hud": {"pose_x": pose.x, "pose_theta": pose.theta,

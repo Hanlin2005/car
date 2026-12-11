@@ -45,6 +45,9 @@ class LaneInfo:
                               # the left red line (0..3), from the floor fit
     bend_curvature: float = 0.0  # peak visible tape curvature, in 1/cm
     bend_direction: int = 0      # +1 the tape bends to the right ahead, -1 left, 0 straight/unknown
+    bend_offset_cm: float = 0.0  # 2026-12-09: where the tape really is at the pursuit lookahead, cm to the
+                                 # right (+) of the straight-line fit. Pure pursuit adds it to its target so
+                                 # the aim point sits on the curve, not on the chord through it.
     lane_map: dict = field(default_factory=dict)
     tape_observations: tuple = ()  # (color, signed distance in cm, lane angle) for each robust fit
     corner: object = None     # corner.CornerSight for a corner coming up, or None
@@ -82,6 +85,10 @@ class _Line:
     points: tuple = ()       # original (row, column) tape samples, near to far
     fitted: int = 0          # how many of them, from the near end, the straight fit used
                              # (fewer than len(points) when the tape bends away ahead)
+    samples: object = None   # (ys, xs) of every centreline sample of this colour, for _follow_tape
+    curve_points: tuple = () # 2026-12-09: points plus the tape samples that continue past the far end of
+                             # the straight fit, followed row by row round a bend. Only the bend estimate
+                             # (_bend_curvature) reads these; everything else keeps the straight fit.
 
     def x_at(self, y):
         return self.slope * y + self.intercept
@@ -344,6 +351,9 @@ class LaneDetector:
             self._lane = lane_kind
         if pos is not None:
             self._pos = pos
+        for line in (left, right):
+            if line is not None and not line.curve_points and line.samples is not None:
+                line.curve_points = self._follow_tape(line, *line.samples)
         ahead_cm = self._ahead_cm(left, right, w, h)
         info = LaneInfo(offset=offset, heading=heading,
                         left_lane_exists=left is not None,
@@ -355,6 +365,7 @@ class LaneDetector:
                         lane_pos=pos,
                         bend_curvature=self._bend_curvature(left, right, w, h),
                         bend_direction=self._bend_direction,
+                        bend_offset_cm=getattr(self, '_bend_offset', 0.0),
                         ahead_cm=ahead_cm,
                         lane_map=lane_map,
                         corner=self._corner(red_mask, yellow_mask, roi_top, w, h,
@@ -484,23 +495,32 @@ class LaneDetector:
             return 0.0
         peak = 0.0
         self._bend_direction = 0
+        deviations = []
+        look = float(getattr(config, 'PURE_PURSUIT_LOOKAHEAD_CM', 40.0))
         for line in (left, right):
             if line is None or len(line.points) < 4:
                 continue
-            points = [p for y, x in line.points
+            points = [p for y, x in (line.curve_points or line.points)
                       if (p := self._to_floor(x, y, w, h, pose)) is not None
                       and 0 < p[1] <= config.BEND_LOOKAHEAD_CM]
             if len(points) < 4 or points[-1][1] - points[0][1] < 15.0:
                 continue
             xs, zs = self._np.asarray(points).T
+            z_first = zs[0]
             zs = zs - zs[0]
-            a, b, _ = self._np.polyfit(zs, xs, 2)
+            a, b, c = self._np.polyfit(zs, xs, 2)
+            # The curve against the chord the straight fit sees, at the pursuit lookahead (never
+            # extrapolated past a quarter beyond the last sample).
+            m, k = self._np.polyfit(zs, xs, 1)
+            z_eval = min(max(look - z_first, 0.0), 1.25 * zs[-1])
+            deviations.append((a * z_eval * z_eval + b * z_eval + c) - (m * z_eval + k))
             near_slope, far_slope = b, 2 * a * zs[-1] + b
             min_slope = 0.0 if near_slope * far_slope <= 0 else min(abs(near_slope), abs(far_slope))
             k = abs(2 * a) / (1 + min_slope**2)**1.5
             if k > peak:
                 peak = k
                 self._bend_direction = 1 if a > 0 else -1      # x grows to the right: a > 0 bends right
+        self._bend_offset = float(sum(deviations) / len(deviations)) if deviations else 0.0
         return peak
 
     def _floor_lines(self, reds, yellows, w, h, roi_top):
@@ -541,6 +561,20 @@ class LaneDetector:
                 d += config.CAMERA_LATERAL_OFFSET_CM     # from the lens to the car's centreline
                 out.append((line, color, d / config.LANE_WIDTH_CM, math.atan2(dx, dz)))
         return out or None
+
+    @staticmethod
+    def _to_image(x, z, w, h, pose):
+        """Floor point (cm right, cm ahead of the camera) -> image pixel, or None behind the camera."""
+        focal, tilt, cam_h = pose
+        sn, cs = math.sin(tilt), math.cos(tilt)
+        denom = z * cs + cam_h * sn
+        if denom <= 1e-6:
+            return None
+        b = (cam_h * cs - z * sn) / denom
+        k = cam_h / (b * cs + sn)
+        if k <= 1e-6:
+            return None
+        return w / 2 + (x / k) * focal, h / 2 + b * focal
 
     @staticmethod
     def _to_floor(u, v, w, h, pose):
@@ -708,50 +742,131 @@ class LaneDetector:
         out[drop] = 0
         return out
 
-    def _tape_lines(self, mask, roi_top):
-        """Straight lines through the tape-narrow runs of colour (RANSAC).
+    def _tape_samples(self, mask, roi_top):
+        """One sample per pixel of the tape's centreline (thinning), whichever way the tape runs.
 
-        Each image row gives the middle of every run no wider than tape. Straight
-        lines are then picked out of those points one at a time, so a reflection
-        or door touching the tape is outvoted instead of bending or hiding it.
+        2026-12-09: replaced the row-by-row 'middle of each thin run' sampling, which only saw tape
+        running away from the car (tape across the image is one wide run per row, which the width
+        limit dropped, so bends and sideways tape gave no samples). Pixels deeper than half a tape
+        width inside their blob are not tape (a box, a reflection) and are dropped the same way the
+        width limit dropped wide runs."""
+        cv2, np = self._cv2, self._np
+        m8 = (mask > 0).astype(np.uint8) * 255
+        if not m8.any():
+            return np.zeros(0), np.zeros(0)
+        skeleton = cv2.ximgproc.thinning(m8, thinningType=cv2.ximgproc.THINNING_ZHANGSUEN)
+        depth = cv2.distanceTransform(m8, cv2.DIST_L2, 3)
+        ok = (skeleton > 0) & (depth <= config.LANE_TAPE_MAX_WIDTH_PX / 2.0)
+        rows, cols = np.nonzero(ok)
+        return rows.astype(float) + roi_top, cols.astype(float)
+
+    def _tape_lines(self, mask, roi_top):
+        """Straight lines through the tape centreline samples (RANSAC).
+
+        Straight lines are picked out of the samples one at a time, so a reflection or door
+        touching the tape is outvoted instead of bending or hiding it. A line is only kept where
+        the tape is unbroken along it. Lines flatter than LANE_LINE_MAX_SLOPE (tape running across
+        the image) are not returned: the lane geometry (bottom-row crossing, vanishing point)
+        has no meaning for them. Their samples still feed the bend tracer (curve_points).
         """
         np = self._np
-        # Where each run of colour starts and ends, row by row.
-        padded = np.pad(mask > 0, ((0, 0), (1, 1))).astype(np.int8)
-        step = np.diff(padded, axis=1)
-        rows, starts = np.nonzero(step == 1)
-        ends = np.nonzero(step == -1)[1]
-        width = ends - starts
-        thin = (width >= 2) & (width <= config.LANE_TAPE_MAX_WIDTH_PX)
-        ys = rows[thin].astype(float) + roi_top
-        xs = (starts[thin] + ends[thin] - 1) / 2.0
+        ys, xs = self._tape_samples(mask, roi_top)
+        all_ys, all_xs = ys, xs
         rng = np.random.default_rng(1)             # same picture, same answer
         lines = []
+        max_slope = getattr(config, "LANE_LINE_MAX_SLOPE", 3.0)
         while len(lines) < config.LANE_TAPE_MAX_LINES and len(ys) >= config.LANE_TAPE_MIN_ROWS:
             a, b = rng.integers(0, len(ys), (2, config.LANE_TAPE_TRIES))
-            use = np.abs(ys[a] - ys[b]) >= 6
+            length = np.hypot(ys[a] - ys[b], xs[a] - xs[b])
+            use = length >= 6
             if not use.any():
                 break
-            a, b = a[use], b[use]
-            slope = (xs[a] - xs[b]) / (ys[a] - ys[b])
-            icept = xs[a] - slope * ys[a]
-            off = np.abs(xs[None, :] - slope[:, None] * ys[None, :] - icept[:, None])
-            close = off <= config.LANE_TAPE_TOL_PX * np.sqrt(1 + slope[:, None] ** 2)
+            a, b, length = a[use], b[use], length[use]
+            dy, dx = (ys[a] - ys[b]) / length, (xs[a] - xs[b]) / length      # unit direction per guess
+            # Distance of every sample from every guessed line.
+            off = np.abs((ys[None, :] - ys[a][:, None]) * dx[:, None]
+                         - (xs[None, :] - xs[a][:, None]) * dy[:, None])
+            close = off <= config.LANE_TAPE_TOL_PX
             best = int(close.sum(axis=1).argmax())
             member = close[best]
-            # Tape is unbroken: keep the longest stretch of rows without a big gap.
-            on = np.unique(ys[member])
+            # Tape is unbroken: keep the longest stretch along the line without a big gap.
+            t = (ys - ys[a][best]) * dy[best] + (xs - xs[a][best]) * dx[best]
+            on = np.unique(np.round(t[member]).astype(int))
             parts = np.split(on, np.nonzero(np.diff(on) > config.LANE_TAPE_MAX_GAP_ROWS)[0] + 1)
             run = max(parts, key=len)
             if len(run) >= config.LANE_TAPE_MIN_ROWS and len(run) >= 0.6 * (run[-1] - run[0] + 1):
-                kept = member & (ys >= run[0]) & (ys <= run[-1])
-                m, c = np.polyfit(ys[kept], xs[kept], 1)
-                order = np.argsort(-ys[kept])
-                lines.append(_Line(float(m), float(c), int(run[0]), int(run[-1]),
-                                   tuple(zip(ys[kept][order].tolist(), xs[kept][order].tolist())),
-                                   int(kept.sum())))
+                kept = member & (t >= run[0] - 0.5) & (t <= run[-1] + 0.5)
+                py, px = ys[kept], xs[kept]
+                # Total-least-squares direction of the kept samples (works at any angle).
+                cy, cx = py.mean(), px.mean()
+                cov = np.cov(np.vstack([py - cy, px - cx]))
+                _vals, vecs = np.linalg.eigh(cov)
+                vy, vx = vecs[:, -1]
+                if abs(vy) > 1e-6 and abs(vx / vy) <= max_slope:
+                    m = float(vx / vy)
+                    c = float(cx - m * cy)
+                    order = np.argsort(-py)
+                    lines.append(_Line(m, c, int(py.min()), int(py.max()),
+                                       tuple(zip(py[order].tolist(), px[order].tolist())),
+                                       int(kept.sum())))
             ys, xs = ys[~member], xs[~member]
+        for line in lines:
+            line.samples = (all_ys[::2], all_xs[::2])   # traced later, only for the pair in use; every
+                                                        # other centreline pixel is plenty for a trace
         return lines
+
+    def _follow_tape(self, line, ys, xs):
+        """The line's samples plus the tape that continues beyond its far end, followed sample to
+        sample as it bends (the straight fit stops where the tape leaves its tolerance). Near to far.
+        ys/xs hold every tape sample (row-run middles and column-run middles) in frame pixels.
+        Plain Python on a per-row index: a few hundred samples, under 2 ms (numpy per step was 9 ms)."""
+        points = list(line.points)
+        if len(points) < 2 or len(ys) == 0:
+            return tuple(points)
+        reach = float(config.LANE_TAPE_MAX_GAP_ROWS + 2)
+        far_y = points[-1][0]
+        # Samples beyond the straight part's far end, bucketed by row. Each is [y, x, used].
+        rows = {}
+        for y, x in zip(ys.tolist(), xs.tolist()):
+            if y < far_y + reach:
+                rows.setdefault(int(y), []).append([y, x, False])
+        if not rows:
+            return tuple(points)
+        for y, x in points:
+            if y < far_y + reach:
+                for r in range(int(y) - 1, int(y) + 2):
+                    for sample in rows.get(r, ()):
+                        if abs(sample[0] - y) <= 1.0 and abs(sample[1] - x) <= 2.0:
+                            sample[2] = True
+        cy, cx = float(points[-1][0]), float(points[-1][1])
+        # Direction the straight part runs in (towards the far end): one row up, slope columns across.
+        dy, dx = -1.0, -float(line.slope)
+        norm = (dy * dy + dx * dx) ** 0.5
+        dy, dx = dy / norm, dx / norm
+        span = int(reach) + 1
+        for _ in range(100):
+            best, best_dist = None, reach + 1.0
+            for r in range(int(cy) - span, int(cy) + span + 1):
+                for sample in rows.get(r, ()):
+                    if sample[2]:
+                        continue
+                    wy, wx = sample[0] - cy, sample[1] - cx
+                    dist = (wy * wy + wx * wx) ** 0.5
+                    if 3.0 <= dist < best_dist and wy * dy + wx * dx >= 0.3 * dist:
+                        best, best_dist = sample, dist
+            if best is None:
+                break
+            wy, wx = best[0] - cy, best[1] - cx
+            dy, dx = 0.6 * dy + 0.4 * wy / best_dist, 0.6 * dx + 0.4 * wx / best_dist
+            norm = (dy * dy + dx * dx) ** 0.5
+            dy, dx = dy / norm, dx / norm
+            cy, cx = best[0], best[1]
+            for r in range(int(cy) - 1, int(cy) + 2):
+                for sample in rows.get(r, ()):
+                    if abs(sample[0] - cy) <= 1.0 and abs(sample[1] - cx) <= 2.0:
+                        sample[2] = True
+            points.append((cy, cx))
+        return tuple(points)
 
     def _width_bounds(self, width):
         if self._lane_px is None:
@@ -907,9 +1022,45 @@ class LaneDetector:
             if line:
                 cv2.line(out, (round(line.x_at(line.y_top)), line.y_top),
                          (round(line.x_at(line.y_bottom)), line.y_bottom), color, 3, cv2.LINE_AA)
+                # 2026-12-09: the tape traced on past the straight fit, round the bend (dotted)
+                extra = getattr(line, 'curve_points', ())[line.fitted or len(line.points):]
+                for i in range(0, len(extra), 2):
+                    y, x = extra[i]
+                    cv2.circle(out, (int(round(x)), int(round(y))), 2, color, -1, cv2.LINE_AA)
         if "center_bot" in d:
             cv2.line(out, (int(d["center_look"]), d["y_look"]),
                      (int(d["center_bot"]), y_bot), (0, 255, 0), 2)
+        # 2026-12-09: the lane centre along the traced tape (bright green), and the point pure
+        # pursuit is steering at right now (white ring), both from the floor frame.
+        horizon = self._horizon if self._horizon is not None else config.LANE_HORIZON_FRAC * h
+        lane_px = self._lane_px or config.LANE_DEFAULT_WIDTH_FRAC * w
+        pose = birdseye.camera_pose(w, h, horizon, lane_px)
+        if pose is not None:
+            for line, sign in ((d["left"], 1.0), (d["right"], -1.0)):
+                extra = getattr(line, 'curve_points', ()) if line else ()
+                if not line or len(extra) <= (line.fitted or len(line.points)) + 3:
+                    continue
+                centre = []
+                for y, x in extra[::3]:
+                    p = self._to_floor(x, y, w, h, pose)
+                    if p is None or p[1] <= 0:
+                        continue
+                    q = self._to_image(p[0] + sign * config.LANE_WIDTH_CM / 2.0, p[1], w, h, pose)
+                    if q is not None:
+                        centre.append((int(round(q[0])), int(round(q[1]))))
+                if len(centre) >= 2:
+                    cv2.polylines(out, [self._np.array(centre, self._np.int32)], False, (80, 255, 80), 2, cv2.LINE_AA)
+                break
+            try:
+                import controller
+                aim = controller.latest.get("aim")
+            except Exception:
+                aim = None
+            if aim is not None:
+                q = self._to_image(aim[0], aim[1], w, h, pose)
+                if q is not None and 0 <= q[0] < w and 0 <= q[1] < h:
+                    cv2.circle(out, (int(round(q[0])), int(round(q[1]))), 6, (255, 255, 255), 2, cv2.LINE_AA)
+                    cv2.circle(out, (int(round(q[0])), int(round(q[1]))), 2, (0, 0, 0), -1, cv2.LINE_AA)
         cv2.line(out, (w // 2, y_bot - 20), (w // 2, y_bot), (255, 255, 255), 2)
 
         info = d["info"]

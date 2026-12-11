@@ -33,6 +33,10 @@ def _clamp(x, limit):
     return max(-limit, min(limit, x))
 
 
+# For the page: the point pure pursuit is steering at, vehicle frame (cm right, cm ahead), or None.
+latest = {"aim": None}
+
+
 def _aim_point(offset, heading, target_offset):
     """The point pure pursuit steers at, in the vehicle frame (x right, z
     ahead of the camera, real cm): the path point one lookahead
@@ -317,6 +321,7 @@ class LaneFollower:
             self.lane_lost = True
             self._omega = self.omega = 0.0
             self.aim = None
+            latest["aim"] = None
             return self.steer(0.0, 0.0)
 
         # Follow x = target_offset using the fused pose (encoders bridge camera gaps).
@@ -334,7 +339,20 @@ class LaneFollower:
                 lim = getattr(config, "TRIM_MAX_CM", 5)
                 self.trim = _clamp(self.trim + ki * err * dt, lim)
         self.target = target_offset - self.trim
+        # 2026-12-09: aim at the tape's real position at the lookahead, not at the chord the straight
+        # fit draws through a bend (BEND_AIM 1 = fully on the curve, 0 = old behaviour).
+        # 2026-12-09: with no camera this frame, keep the last seen bend for BEND_BLIND_HOLD_CM of
+        # travel (a bend fills the view and the fits drop out right where the steering matters).
+        bend = lane
+        if lane is not None:
+            self._held_bend = lane
+        elif getattr(self, '_held_bend', None) is not None and blind_cm <= getattr(config, 'BEND_BLIND_HOLD_CM', 0.0):
+            bend = self._held_bend
+        aim_gain = getattr(config, 'BEND_AIM', 0.0)
+        if aim_gain and bend is not None and merge_lane is None:
+            self.target += aim_gain * float(getattr(bend, 'bend_offset_cm', 0.0) or 0.0)
         self.aim = _aim_point(self.pose.x, self.pose.theta, self.target)
+        latest["aim"] = self.aim
         self.kappa = _curvature(self.aim)
         if config.LANE_CHANGE_STANLEY and map_tracking and path is not None:
             kappa = ackermann.clamp_kappa(
@@ -348,8 +366,8 @@ class LaneFollower:
         # Bend feed-forward: steer into a curve the tape shows ahead before the car is off line.
         # omega + is left; a tape bending right (direction +1) needs a right turn (2026-12-08).
         ff = getattr(config, "BEND_FEEDFORWARD", 0.0)
-        if ff and lane is not None and merge_lane is None and getattr(lane, "bend_direction", 0):
-            target_omega += -ff * speed * min(lane.bend_curvature, 1.0 / 25.0) * lane.bend_direction
+        if ff and bend is not None and merge_lane is None and getattr(bend, "bend_direction", 0):
+            target_omega += -ff * speed * min(bend.bend_curvature, 1.0 / 25.0) * bend.bend_direction
         # Damping: oppose the heading's rate of change. theta + is nose right;
         # omega + turns left (theta down). A swing to the right (rate > 0)
         # gets a left turn added, which also softens the controller's own turns.
