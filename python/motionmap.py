@@ -157,7 +157,9 @@ class LaneMapPose:
         self.fix_frames = 0
         self.corrected = False
 
-    def update(self, lane, yaw, wheel, fresh, merging):
+    def update(self, lane, yaw, wheel, fresh, merging, camera=None):
+        """camera limits what the camera may do during a lane change: "off" (crossing) ignores it,
+        "check" (arriving) takes only readings that agree with the prediction. None = normal."""
         self.corrected = False
         if yaw is None or not fresh:
             self.__init__()
@@ -171,10 +173,32 @@ class LaneMapPose:
             else:
                 old = self.heading
                 self.heading += dh
-                arm = config.CORNER_CAMERA_TO_AXLE_CM
+                # In a lane change the camera cannot cover for a missing lever arm: it sits this far
+                # ahead of the wheels that are counted, so turning swings it sideways.
+                arm = config.CORNER_CAMERA_TO_AXLE_CM if camera is None else config.CAMERA_TO_REAR_AXLE_CM
                 self.x += ds*math.sin(old+dh/2) + arm*(math.sin(self.heading)-math.sin(old))
                 self.z += ds*math.cos(old+dh/2) + arm*(math.cos(self.heading)-math.cos(old))
         self.previous = yaw,wheel
+        if camera is not None and self.locked:
+            # 2026-12-08 18:24: crossing, the camera saw one line, placed the car on the wrong side of
+            # where it was by over a lane, and it steered off the course. Gyro and wheels are good for
+            # the second or two a change takes.
+            if camera == "check":
+                self._check(lane, full_when_both=bool(getattr(config, "MERGE_SETTLE_CAMERA_FULL", 0)))
+            elif camera == "check2":
+                # 2026-12-10: second half of the crossing. Gyro and wheels over-counted the sideways
+                # travel (12-16 cm real vs 19 believed in every left change on the mat), so the curve
+                # "ended" early. Two-line readings that agree within half a lane may correct it now.
+                # 2026-12-10 23:50: with the lane horizon fixed, a one-line floor position is within ~1-3 cm of
+                # the two-line one (replays), and late in a crossing the camera sees one line 4 times as often
+                # as two. MERGE_LATE_SHIFT_ONE_LINE lets those correct x too (gate MERGE_LATE_ONE_LINE_GATE_CM,
+                # well under the ~19 cm of a line taken for the wrong boundary); heading stays the gyro's.
+                one = bool(getattr(config, "MERGE_LATE_SHIFT_ONE_LINE", 0))
+                self._check(lane, two_lines_only=not one,
+                            one_line_limit=getattr(config, "MERGE_LATE_ONE_LINE_GATE_CM", None) if one else None)
+            else:
+                self.fix_frames, self.candidate = 0, None
+            return self
         if solid(lane):
             x = lane.lane_pos * config.LANE_WIDTH_TRUE_CM
             h = lane.heading
@@ -204,6 +228,32 @@ class LaneMapPose:
         else:
             self.fix_frames = 0
         return self if self.locked else None
+
+    def _check(self, lane, two_lines_only=False, full_when_both=False, one_line_limit=None):
+        """Correct from a reading only if it agrees with the prediction for two frames running: within
+        half a lane when both lines are seen, within LANE_JUMP_CM with one. Never a jump of a lane.
+        two_lines_only: one-line readings are ignored."""
+        agrees = False
+        both = False
+        if lane is not None and lane.lane_pos is not None:
+            both = lane.left_lane_exists and lane.right_lane_exists
+        if lane is not None and lane.lane_pos is not None and (both or not two_lines_only):
+            x = lane.lane_pos * config.LANE_WIDTH_TRUE_CM
+            limit = config.LANE_WIDTH_TRUE_CM / 2 if both else (one_line_limit or config.LANE_JUMP_CM)
+            turn = math.remainder(lane.heading - self.heading, 2*math.pi)
+            agrees = abs(x - self.x) <= limit and abs(turn) <= config.MERGE_POSE_HEADING_GATE
+        self.fix_frames = self.fix_frames+1 if agrees else 0
+        if self.fix_frames >= 2:
+            # 2026-12-10: arriving, a reading with both lines is the best position there is: take it whole
+            # (MERGE_SETTLE_CAMERA_FULL). At half weight the pose lagged the camera by 2-5 cm and settling
+            # steered for the wrong spot.
+            self.x += (1.0 if (both and full_when_both) else config.ODOM_CAMERA_BLEND)*(x-self.x)
+            # 2026-12-10: arriving after a change the camera often sees one line, and its angle from
+            # one line was ~20 deg off (run 22:25:59: "pointing in" while the car stayed 5-9 cm off
+            # centre). The gyro keeps the heading then; only a two-line reading corrects it.
+            if both or not getattr(config, "MERGE_HEADING_NEEDS_TWO_LINES", 0):
+                self.heading += config.ODOM_CAMERA_BLEND*turn
+            self.corrected = True
 
 
 inertial = InertialMap()

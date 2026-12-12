@@ -1,4 +1,4 @@
-"""Turns 'go this fast, stay on the lane' into left/right wheel speeds.
+"""Turns 'go this fast, stay on the lane' into a speed and a curvature.
 
 LaneFollower tracks a straight lane-center path in 2D:
 
@@ -13,12 +13,9 @@ LaneFollower tracks a straight lane-center path in 2D:
   4. If the camera is gone longer than LANE_LOST_TIMEOUT_S, stop. Brief gaps
      keep following on odometry alone.
 
-The output is NOT a wheel speed. The path planning (steps 1-3) only decides a TURN RATE it wants,
-in rad/s. An inner loop then adjusts the two wheels' duty cycles with a PID until the turn rate the
-car is really making (BNO085 gyro, with the camera as backup, see turnrate.py) equals the wanted
-one. There is no map from duty cycle to a linear speed or to a turn rate anywhere: the base duty is
-shared by both wheels, and the PID widens the DIFFERENCE between the two wheels' duty cycles, in
-proportion to the turn-rate error, until the measured rate matches.
+The output is a drive duty and a curvature (kappa = 1 / turn radius in 1/cm, + = left), left in
+self.kappa_cmd and never tighter than the car can turn. ackermann.py makes it a steering angle, with
+an optional small gyro correction.
 
 VISION_CONTROL off drives straight. The page sets that and VISION_GAIN.
 """
@@ -26,6 +23,10 @@ VISION_CONTROL off drives straight. The page sets that and VISION_GAIN.
 import math
 import time
 
+import numpy as np
+
+import ackermann
+import bend_path
 import config
 import steering
 from odometry import LanePose
@@ -33,6 +34,10 @@ from odometry import LanePose
 
 def _clamp(x, limit):
     return max(-limit, min(limit, x))
+
+
+# For the page: the point pure pursuit is steering at, vehicle frame (cm right, cm ahead), or None.
+latest = {"aim": None}
 
 
 def _aim_point(offset, heading, target_offset):
@@ -51,6 +56,16 @@ def _aim_point(offset, heading, target_offset):
             -err * sin_h + ld * cos_h)
 
 
+def middle_usable(middle, now):
+    """Whether the middle of the white lines (vision.latest_middle) can be steered at."""
+    if not config.FOLLOW_WHITE_LINES or middle is None or now is None or middle["look"] is None:
+        return False
+    x, z = middle["look"]
+    return (middle["quality"] in (("two lines", "one line") if config.WHITE_LINE_MIN_LINES < 2 else ("two lines",))
+            and now - middle["time"] <= config.WHITE_LINE_MAX_AGE_S
+            and z >= 10.0 and abs(x) <= config.WHITE_LINE_MAX_SIDE_CM)
+
+
 def _curvature(aim):
     """Circle through the car's origin, tangent to its heading, that reaches
     the aim point: kappa = 2x / (x^2 + z^2). + = the point is to the right."""
@@ -59,11 +74,54 @@ def _curvature(aim):
     return 0.0 if dist2 < 1e-2 else 2.0 * x / dist2
 
 
+def _stanley(path, s, offset, heading, speed, pending=0.0, gain=None):
+    """Curvature (1/cm, + = left) that keeps the front of the car on a lane-change path.
+
+    offset (cm, + = right) and heading (rad, + = nose right) are the car's, at the camera, which sits
+    about over the front axle. The wheels point along the path, plus a pull back toward it. At the
+    front axle the path's direction already accounts for its bend, so there is no separate bend term.
+
+    The car answers STEER_DELAY_S late, so it is first moved on by that long: pending is the average
+    curvature (+ = left) already commanded in that time and still to take effect."""
+    delay = config.STEER_DELAY_S
+    later = heading - speed * pending * delay
+    offset += speed * math.sin((heading + later) / 2) * delay
+    heading, s = later, s + speed * delay
+    error = offset - path.offset_at(s)
+    angle = (path.heading_at(s) - heading
+             - math.atan((config.STANLEY_GAIN if gain is None else gain) * error / (speed + config.STANLEY_SOFT_CMPS)))
+    limit = math.radians(60)                    # steer() clamps to the real lock; this keeps tan() sane
+    return -math.tan(max(-limit, min(limit, angle))) / steering.WHEELBASE_CM
+
+
+def _merge_aim(offset, heading, target):
+    """2026-12-10 (user): the point a lane change steers at with MERGE_PURSUIT: on the new lane's middle
+    (x = target), MERGE_PURSUIT_LOOKAHEAD_CM ahead of the camera. Returned in the rear axle's frame
+    (x right, z ahead of the rear axle, cm): the circle of the commanded curvature starts there."""
+    back = config.CAMERA_TO_REAR_AXLE_CM
+    err = offset - back * math.sin(heading) - target
+    ld = config.MERGE_PURSUIT_LOOKAHEAD_CM + back
+    cos_h, sin_h = math.cos(heading), math.sin(heading)
+    return (-err * cos_h - ld * sin_h,
+            -err * sin_h + ld * cos_h)
+
+
+def _merge_pursuit(target, offset, heading, speed, pending=0.0):
+    """Curvature (1/cm, + = left) for a lane change by pure pursuit (MERGE_PURSUIT), from the remembered
+    position: no camera needed. Moved on by STEER_DELAY_S first, as in _stanley. Returns (kappa, aim)."""
+    delay = config.STEER_DELAY_S
+    later = heading - speed * pending * delay
+    offset += speed * math.sin((heading + later) / 2) * delay
+    aim = _merge_aim(offset, later, target)
+    return -_curvature(aim), aim
+
+
 class LaneFollower:
     def __init__(self):
         self.reset()
 
     def reset(self):
+        self._sent = []           # (time, curvature) of recent steering commands
         self.pose = LanePose()
         self._omega = 0.0
         self._last_seen = None
@@ -76,6 +134,10 @@ class LaneFollower:
         # (after trim), the aim point (x, z) and the curvature to reach it.
         self.target = 0.0
         self.aim = None
+        self.middle_used = False
+        self.bend_used = False     # steering along the lane middle laid down for a bend (bend_path.py)
+        self.bend_direction = 0    # +1 right-hand bend, -1 left, while bend_used
+        self.bend_points = None    # that middle in the camera's frame now, for the page
         self.kappa = 0.0
         # Last accepted camera offset, for rejecting one-frame jumps.
         self._offset = None
@@ -91,21 +153,11 @@ class LaneFollower:
         self._cam_t = None
         self._cam_rate = 0.0
         self._cam_rate_t = None
-        # Inner turn-rate loop (see _turn_wheels). Duty percent, + = turn left.
-        self._tr_i = 0.0
-        self._tr_out = 0.0
-        self._tr_prev = None
-        self._tr_sign = 0         # which way the last clear turn demand went (+1 left, -1 right)
-        self.turn_target = 0.0    # the turn rate the planning asks for, rad/s
-        self.turn_meas = None     # the turn rate measured this tick, None = no usable reading
-        self.turn_diff = 0.0      # duty difference the PID asks for (right minus left), percent
-        self.servo = 0.0          # servo steering: -1 (full right) .. +1 (full left)
-        self.turn_p = 0.0
+        self.turn_target = 0.0    # the yaw rate that curvature makes at the nominal speed, rad/s
+        self.kappa_cmd = 0.0      # the commanded curvature, 1/cm, + = left
 
     def hold_turn(self):
         """The wheels are not obeying the steering (starting from rest): build nothing up."""
-        self._tr_i = self._tr_out = 0.0
-        self._tr_prev = None
         self._omega = self.omega = 0.0
         self.trim = 0.0
 
@@ -133,64 +185,52 @@ class LaneFollower:
             return None
         return self._cam_rate
 
-    def _turn_wheels(self, wanted, measured, base, dt):
-        """The inner loop. wanted and measured are turn rates in rad/s (+ = left). Returns the left
-        and right duty cycles in percent.
+    def steer(self, kappa, base):
+        """Command a curvature (1/cm, + = left) at a drive duty. Returns the (left, right) duty, which
+        are equal: the front wheels do the turning and the Arduino splits the rear wheels."""
+        self.kappa_cmd = ackermann.clamp_kappa(kappa)
+        self.turn_target = self.kappa_cmd * config.NOMINAL_SPEED_CMPS
+        duty = max(0.0, min(config.DUTY_MAX_PCT, base))
+        return duty, duty
 
-        A PID on (wanted - measured) gives the duty DIFFERENCE D = right - left (+ = turn left). The
-        wheels sit either side of the base duty: left = base - D/2, right = base + D/2, so the more
-        the car is short of the wanted rate the wider the gap gets. A wheel cannot go below 0 or above
-        DUTY_MAX_PCT; what does not fit is moved onto the other wheel so the difference is kept, and a
-        wheel asked for less than DUTY_MIN_PCT (the motor would not turn) is sent as 0.
-        Without a measurement the last PID output is held."""
-        self.turn_target = wanted
-        self.turn_meas = measured
-        # With servo steering the PID's output is the steering angle, so its limit (and the
-        # anti-windup) is full lock rather than the largest duty.
-        top = steering.PID_FULL_LOCK if steering.STEERING_SERVO else config.DUTY_MAX_PCT
-        # The turn changed direction: what the integral built up for the old direction is wrong now.
-        sign = 1 if wanted > config.TURN_SIGN_DEADBAND else -1 if wanted < -config.TURN_SIGN_DEADBAND else 0
-        if sign != 0:
-            if self._tr_sign != 0 and sign != self._tr_sign:
-                self._tr_i = 0.0
-            self._tr_sign = sign
-        if measured is not None:
-            err = wanted - measured
-            slope = 0.0
-            if self._tr_prev is not None and dt > 0:
-                slope = -(measured - self._tr_prev) / dt       # d(error)/dt while the wanted rate is steady
-            self._tr_prev = measured
-            self.turn_p = config.TURN_KP * err
-            out = self.turn_p + self._tr_i + config.TURN_KD * slope
-            # anti-windup: no integrating while the output is already at its limit and the error pushes further
-            if not (abs(out) >= top and out * err > 0):
-                self._tr_i = _clamp(self._tr_i + config.TURN_KI * err * dt, config.TURN_I_MAX)
-            self._tr_out = self.turn_p + self._tr_i + config.TURN_KD * slope
-        else:
-            self._tr_prev = None
-        diff = _clamp(self._tr_out, top)
-        self.turn_diff = diff
-        if steering.STEERING_SERVO:
-            self.servo = diff / steering.PID_FULL_LOCK
-            duty = max(0.0, min(config.DUTY_MAX_PCT, base))
-            return duty, duty
-        left = base - 0.5 * diff
-        right = base + 0.5 * diff
-        # keep both inside 0..top without losing the difference
-        if left < 0.0:
-            right, left = min(top, right - left), 0.0
-        elif right < 0.0:
-            left, right = min(top, left - right), 0.0
-        if left > top:
-            right, left = max(0.0, right - (left - top)), top
-        elif right > top:
-            left, right = max(0.0, left - (right - top)), top
-        floor = config.DUTY_MIN_PCT
-        if 0.0 < left < floor:
-            left = 0.0
-        if 0.0 < right < floor:
-            right = 0.0
-        return left, right
+    def _pending_curvature(self, now):
+        """Average curvature commanded over the last STEER_DELAY_S: what the car has yet to do."""
+        total, end = 0.0, now
+        for sent, kappa in reversed(self._sent):
+            start = max(sent, now - config.STEER_DELAY_S)
+            if start >= end:
+                break
+            total += kappa * (end - start)
+            end = start
+        return total / config.STEER_DELAY_S if config.STEER_DELAY_S > 0 else 0.0
+
+    def _bend_aim(self, bend, odometer, speed, now):
+        """Pure pursuit along the lane middle laid down for a bend (vision.latest_bend()): (point steered
+        at, camera frame now; curvature 1/cm, + = right; the middle in the camera frame now), or None.
+
+        The vision thread placed the middle for its frame's (wheel cm, gyro yaw). It is carried on by how
+        far the car has gone and turned since, then once more by what the car will do before a command
+        sent now takes effect (STEER_DELAY_S at the measured speed, along the curvature already sent)."""
+        if not config.BEND_PATH or bend is None or not bend.get("active") or now - bend["time"] > config.BEND_PATH_MAX_AGE_S:
+            return None
+        then = bend.get("odometer") or (None, None)
+        if odometer is None or None in odometer or None in then:
+            return None
+        travelled = odometer[0] - then[0]
+        turned = math.remainder(odometer[1] - then[1], math.tau)
+        if abs(travelled) > 100.0:
+            return None
+        points = bend_path.moved(bend["points"], travelled, turned)
+        ahead = max(0.0, speed) * config.STEER_DELAY_S
+        later = bend_path.moved(points, ahead, -self._pending_curvature(now) * ahead)
+        out = bend_path.pursue(later, config.BEND_PATH_LOOKAHEAD_CM, steering.WHEELBASE_CM)
+        if out is None:
+            return None
+        # the point steered at, back in the camera's frame now (for the aim dot)
+        (x, z), kappa = out
+        turn = -self._pending_curvature(now) * ahead
+        x, z = bend_path.to_world(np.array([[x, z]]), (ahead * math.sin(turn / 2), ahead * math.cos(turn / 2), turn))[0]
+        return (float(x), float(z)), kappa, points
 
     def _match_merge_tape(self, lane, merge_lane):
         """Associate one visible tape with the predicted boundaries of this lane."""
@@ -210,22 +250,29 @@ class LaneFollower:
         return best
 
     def update(self, lane, speed, target_offset, telemetry=None, now=None, relock=False,
-               gain_scale=1.0, merge_blend=0.0, turn_meas=None, base_duty=0.0,
-               merge_lane=None, relock_shift=None, forward_speed=0.0, gyro_yaw_rate=None, mapped=None):
-        """Return (left, right) wheel DUTY CYCLES in percent.
+               gain_scale=1.0, merge_blend=0.0, base_duty=0.0,
+               merge_lane=None, relock_shift=None, forward_speed=0.0, gyro_yaw_rate=None, mapped=None, path=None,
+               middle=None, bend=None, odometer=None):
+        """Return (left, right) wheel DUTY CYCLES in percent, and set self.kappa_cmd.
 
-        speed is the nominal forward speed in cm/s and is used ONLY to turn the path's curvature
-        into a wanted turn rate (omega = v * kappa). turn_meas is the turn rate the car is really
-        making (turnrate.py), base_duty the duty both wheels share.
+        speed is the nominal forward speed in cm/s, which the tuning's turn-rate limits are written
+        against. base_duty is the drive duty.
 
         telemetry is car_link.telemetry (encoder distances). relock clears the
         pose so the next good camera frame re-locks the lane path. gain_scale
         multiplies the steering gain for this update (lane changes use
         MERGE_SHARPNESS).
+
+        path is (LanePath, distance along the road) during a lane change, from Planner.follow_path().
+
+        bend is vision.latest_bend() while plainly following a lane, and odometer the (wheel cm, gyro
+        yaw) now: in a bend the car follows the lane middle laid down on the map (bend_path.py) instead.
         """
         now = time.monotonic() if now is None else now
         dt = 0.05 if self._last_time is None else min(max(now - self._last_time, 0.001), 0.5)
-        self._last_time = now
+        previous, self._last_time = self._last_time, now
+        if previous is not None:
+            self._sent = [c for c in self._sent if now - c[0] < 1.0] + [(previous, self.kappa_cmd)]
 
         if speed == 0.0:
             self.reset()
@@ -235,7 +282,6 @@ class LaneFollower:
         if relock:
             if relock_shift is None:
                 self.pose.reset()
-                self._tr_i = self._tr_out = 0.0
             else:
                 # Change coordinate frames without losing the predicted pose or yaw.
                 self.pose.x -= relock_shift
@@ -243,6 +289,22 @@ class LaneFollower:
             self._offset = None
             self.trim = 0.0
             self._cam_t = self._cam_rate_t = None
+        # 2026-12-10: in a bend, follow the laid-down lane middle, whatever the camera does this frame.
+        bend_aim = None
+        if merge_lane is None and not target_offset:
+            bend_aim = self._bend_aim(bend, odometer, forward_speed, now)
+        if self.bend_used and bend_aim is None:
+            # Out of the bend. The lane pose was left to the straight-lane camera fits, which jump about
+            # in a bend: start it over from the next camera frame (this one, if it has the lane).
+            self.pose.reset()
+            self._offset = None
+            self._rejects = 0
+            self.trim = 0.0
+            self._prev_theta = None
+            self._cam_t = self._cam_rate_t = None
+        self.bend_used = bend_aim is not None
+        self.bend_direction = int(bend.get("direction", 0)) if self.bend_used else 0
+        self.bend_points = bend_aim[2] if self.bend_used else None
         # A new lane-change target: start the trim over.
         if self._last_target is not None and abs(target_offset - self._last_target) > config.LANE_WIDTH_CM / 6:      # cm (a sixth of a lane)
             self.trim = 0.0
@@ -261,9 +323,8 @@ class LaneFollower:
 
         if not config.VISION_CONTROL:
             self._omega = self.omega = 0.0
-            self._tr_i = self._tr_out = 0.0
             self.lane_lost = False
-            return base_duty, base_duty
+            return self.steer(0.0, base_duty)
 
         usable = False          # this frame's heading is a real heading (see _camera_turn_rate)
         accepted = False
@@ -341,17 +402,18 @@ class LaneFollower:
         if telemetry is not None and self._seen_odom is not None:
             blind_cm = abs(0.5 * (float(telemetry.get("left_dist", 0.0))
                                  + float(telemetry.get("right_dist", 0.0))) - self._seen_odom)
-        if not map_tracking and (not self.pose.locked or cam_age is None or \
+        if not map_tracking and not self.bend_used and (not self.pose.locked or cam_age is None or \
                 cam_age > config.ODOM_BLIND_TIMEOUT_S or \
                 blind_cm > getattr(config, "ODOM_BLIND_DISTANCE_CM", float("inf"))):
             self.lane_lost = True
             self._omega = self.omega = 0.0
-            self._tr_i = self._tr_out = 0.0
             self.aim = None
-            return 0.0, 0.0
+            self.middle_used = False
+            latest["aim"] = None
+            return self.steer(0.0, 0.0)
 
         # Follow x = target_offset using the fused pose (encoders bridge camera gaps).
-        self.lane_lost = not map_tracking and (cam_age is None or cam_age > config.LANE_LOST_TIMEOUT_S)
+        self.lane_lost = not map_tracking and not self.bend_used and (cam_age is None or cam_age > config.LANE_LOST_TIMEOUT_S)
         # Integral trim: a small error that persists shifts the target the
         # other way until the car actually sits on it. Only inside TRIM_BAND_CM
         # (not while crossing lanes) and only on a fresh camera frame, so
@@ -359,20 +421,75 @@ class LaneFollower:
         ki = getattr(config, "TRIM_KI", 0.0)
         if merge_lane is not None:
             self.trim = 0.0
-        elif ki > 0 and accepted:
+        elif ki > 0 and accepted and not self.bend_used:
             err = self.pose.x - target_offset
             if abs(err) < getattr(config, "TRIM_BAND_CM", 10):
                 lim = getattr(config, "TRIM_MAX_CM", 5)
                 self.trim = _clamp(self.trim + ki * err * dt, lim)
         self.target = target_offset - self.trim
+        # 2026-12-09: aim at the tape's real position at the lookahead, not at the chord the straight
+        # fit draws through a bend (BEND_AIM 1 = fully on the curve, 0 = old behaviour).
+        # 2026-12-09: with no camera this frame, keep the last seen bend for BEND_BLIND_HOLD_CM of
+        # travel (a bend fills the view and the fits drop out right where the steering matters).
+        bend = lane
+        if lane is not None:
+            self._held_bend = lane
+        elif getattr(self, '_held_bend', None) is not None and blind_cm <= getattr(config, 'BEND_BLIND_HOLD_CM', 0.0):
+            bend = self._held_bend
+        aim_gain = getattr(config, 'BEND_AIM', 0.0)
+        if aim_gain and bend is not None and merge_lane is None:
+            self.target += aim_gain * float(getattr(bend, 'bend_offset_cm', 0.0) or 0.0)
         self.aim = _aim_point(self.pose.x, self.pose.theta, self.target)
+        # 2026-12-10: steer along the middle of the white (tape-map) lines when that curve is usable.
+        # Otherwise everything stays as before.
+        self.middle_used = False
+        if merge_lane is None and not target_offset and middle_usable(middle, now):
+            self.aim = (float(middle["look"][0]), float(middle["look"][1]))
+            self.middle_used = True
+            bend = None             # the curve is in the aim point already; no extra bend steering
+        if bend_aim is not None:
+            # Along the laid-down middle: its own curvature, no gain, no extra bend terms. The front wheels'
+            # limit is applied in steer(); MAX_OMEGA (the straight-lane cap) is not.
+            self.aim, self.kappa = bend_aim[0], bend_aim[1]
+            self.middle_used = False
+            latest["aim"] = self.aim
+            target_omega = -speed * self.kappa
+            self._omega += _clamp(target_omega - self._omega, config.MAX_OMEGA_RATE * dt)
+            self.omega = self._omega
+            self._prev_theta = None
+            return self.steer(self._omega / max(abs(speed), 1.0), base_duty)
+        latest["aim"] = self.aim
         self.kappa = _curvature(self.aim)
-        target_omega = -config.VISION_GAIN * config.PURSUIT_GAIN_SCALE * gain_scale * speed * self.kappa
+        if (config.LANE_CHANGE_STANLEY and map_tracking and path is not None
+                and getattr(config, "MERGE_PURSUIT", 0) and not getattr(path[0], "settling", False)):
+            # 2026-12-10 (user): merge by aiming pure pursuit at a close point in the new lane's middle.
+            kappa, aim = _merge_pursuit(path[0].x1, self.pose.x, self.pose.theta, max(0.0, forward_speed),
+                                        self._pending_curvature(now))
+            kappa = ackermann.clamp_kappa(kappa)
+            self.aim = (aim[0], aim[1] - config.CAMERA_TO_REAR_AXLE_CM)      # shown from the camera on the page
+            latest["aim"] = self.aim
+            self._omega = self.omega = _clamp(kappa * speed, config.MAX_OMEGA)
+            self._prev_theta, self._theta_rate = self.pose.theta, 0.0
+            return self.steer(kappa, base_duty)
+        if config.LANE_CHANGE_STANLEY and map_tracking and path is not None:
+            kappa = ackermann.clamp_kappa(
+                _stanley(path[0], path[1], self.pose.x, self.pose.theta, max(0.0, forward_speed),
+                         self._pending_curvature(now),
+                         # 2026-12-10: arriving in the new lane, pull in harder (MERGE_SETTLE_STANLEY_GAIN)
+                         gain=(getattr(config, "MERGE_SETTLE_STANLEY_GAIN", None)
+                               if getattr(path[0], "settling", False) else None)))
+            # Kept up to date so lane following takes over from the same turn rate.
+            self._omega = self.omega = _clamp(kappa * speed, config.MAX_OMEGA)
+            self._prev_theta, self._theta_rate = self.pose.theta, 0.0
+            return self.steer(kappa, base_duty)
+        # PURSUIT_GAIN_SCALE tunes straight-lane corrections. On a real curve the point's own curvature is wanted.
+        scale = config.WHITE_LINE_GAIN if self.middle_used else config.PURSUIT_GAIN_SCALE
+        target_omega = -config.VISION_GAIN * scale * gain_scale * speed * self.kappa
         # Bend feed-forward: steer into a curve the tape shows ahead before the car is off line.
         # omega + is left; a tape bending right (direction +1) needs a right turn (2026-12-08).
         ff = getattr(config, "BEND_FEEDFORWARD", 0.0)
-        if ff and lane is not None and merge_lane is None and getattr(lane, "bend_direction", 0):
-            target_omega += -ff * speed * min(lane.bend_curvature, 1.0 / 25.0) * lane.bend_direction
+        if ff and bend is not None and merge_lane is None and getattr(bend, "bend_direction", 0):
+            target_omega += -ff * speed * min(bend.bend_curvature, 1.0 / 25.0) * bend.bend_direction
         # Damping: oppose the heading's rate of change. theta + is nose right;
         # omega + turns left (theta down). A swing to the right (rate > 0)
         # gets a left turn added, which also softens the controller's own turns.
@@ -382,11 +499,12 @@ class LaneFollower:
             self._theta_rate = (1.0 - a) * self._theta_rate + a * raw_rate
             target_omega += config.HEADING_DAMPING * self._theta_rate
         self._prev_theta = self.pose.theta
-        # The wanted turn rate: what pure pursuit asks for (a lane change asks for more, within its
-        # own cap), eased in at MAX_OMEGA_RATE. The inner loop makes the car actually turn at it.
+        # What pure pursuit asks for (a lane change asks for more, within its own cap), eased in at
+        # MAX_OMEGA_RATE. Those limits are written as yaw rates at the nominal speed; the command is
+        # the curvature, omega / speed, clamped in steer() to what the front wheels can do.
         gain = 1.0 + merge_blend * (config.CHANGE_GAIN - 1.0)
         cap = config.MAX_OMEGA + merge_blend * (config.CHANGE_MAX_OMEGA - config.MAX_OMEGA)
         target_omega = _clamp(target_omega * gain, cap)
         self._omega += _clamp(target_omega - self._omega, config.MAX_OMEGA_RATE * dt)
         self.omega = self._omega
-        return self._turn_wheels(self._omega, turn_meas, base_duty, dt)
+        return self.steer(self._omega / max(abs(speed), 1.0), base_duty)

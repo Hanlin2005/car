@@ -13,6 +13,33 @@ import config
 STOPPED, RAMP, BLEND, RUN = "stopped", "ramp", "blend", "run"
 
 
+class ObstacleThrottle:
+    """Use measured speed to reduce motor duty as the available distance closes."""
+
+    def __init__(self):
+        self.duty = None
+
+    def apply(self, cap, distance, speed, dt):
+        if cap <= 0.0 or distance >= config.SLOW_DISTANCE_CM:
+            self.duty = None
+            return None
+
+        creep_distance = 2.0 * config.ESTOP_DISTANCE_CM
+        span = max(1.0, config.SLOW_DISTANCE_CM - creep_distance)
+        room = max(0.0, min(1.0, (distance - creep_distance) / span))
+        cruise = config.NOMINAL_SPEED_CMPS
+        creep = min(16.0, cruise * config.SLOW_FRACTION)
+        target = creep + (cruise - creep) * room
+        # The launch floor removes nearly all slowdown at an 85% cruise duty.
+        # Start lower and let wheel feedback raise duty if the motors bog down.
+        if self.duty is None:
+            self.duty = cap * (0.75 + 0.25 * room)
+        floor = min(cap, max(config.DUTY_MIN_PCT, config.LEFT_DUTY_FLOOR_PCT, config.RIGHT_DUTY_FLOOR_PCT))
+        elapsed = max(0.0, min(dt, 0.2))
+        self.duty = max(floor, min(cap, self.duty + 2.5 * (target - speed) * elapsed))
+        return self.duty
+
+
 class Launcher:
     def __init__(self):
         self.encoders_ok = True    # False after a ramp that saw no movement: stop looking for stalls
@@ -69,11 +96,13 @@ class Launcher:
                 return self.duty, self.duty
 
         # Moving. Both wheels frozen for a while means it stalled: ramp again.
+        # 2026-12-10: with STALL_BOOST on, StallBoost pushes harder instead (dropping back to the ramp's
+        # start made a stuck car hesitate at 25-35% before building up again).
         if max(abs(now - then) for now, then in zip(dist, self._ref)) > 0.05:
             self._ref, self._still = dist, 0.0
         else:
             self._still += dt
-            if self.encoders_ok and self._still >= config.LAUNCH_STALL_S:
+            if self.encoders_ok and self._still >= config.LAUNCH_STALL_S and not getattr(config, "STALL_BOOST", 0):
                 self._start_ramp(dist)
                 return self.duty, self.duty
 
@@ -88,7 +117,8 @@ class Launcher:
 
     def _start_ramp(self, dist):
         self.state = RAMP
-        self.duty = config.LAUNCH_START_PCT
+        # 2026-12-10 (user): never start below the least driving duty (80%), then climb until it moves.
+        self.duty = max(config.LAUNCH_START_PCT, getattr(config, "MOVE_DUTY_MIN_PCT", 0.0))
         self._time = self._still = 0.0
         self._ref = dist
 
@@ -96,3 +126,52 @@ class Launcher:
         self.state = BLEND
         self._time = self._still = 0.0
         self._ref = dist
+
+
+class StallBoost:
+    """2026-12-10 (user): while driving, never send less than MOVE_DUTY_MIN_PCT, and if the wheels stop
+    turning, raise the duty gradually until they move again (up to DUTY_MAX_PCT). Works everywhere:
+    near a box, in a sharp pass and in a turn, where the old stall check was skipped or capped (run
+    22:44: 8 s at full lock and 74% without moving, then the lane-change timeout stopped it)."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.boost = 0.0
+        self._still = 0.0
+        self._ref = None
+        self.active = False
+
+    def apply(self, left, right, telemetry, dt):
+        if left <= 0.0 and right <= 0.0:
+            self.reset()
+            return left, right
+        floor = getattr(config, "MOVE_DUTY_MIN_PCT", 0.0)
+        left = max(left, floor) if left > 0.0 else left
+        right = max(right, floor) if right > 0.0 else right
+        if not getattr(config, "STALL_BOOST", 0):
+            return left, right
+        dt = max(0.0, min(dt, 0.2))
+        dist = tuple(float(telemetry.get(k, 0.0)) for k in car_link.trusted_wheels())
+        if not dist:
+            return left, right
+        if self._ref is None:
+            self._ref = dist
+        if max(abs(now - then) for now, then in zip(dist, self._ref)) >= config.STALL_MOVE_CM:
+            # moving: keep the push for a moment, then ease it off slowly
+            self._ref, self._still = dist, 0.0
+            self.boost = max(0.0, self.boost - config.STALL_BOOST_DECAY_PCT_PER_S * dt)
+            if self.active and self.boost <= 0.0:
+                self.active = False
+        else:
+            self._still += dt
+            if self._still >= config.STALL_DETECT_S:
+                if not self.active:
+                    print(f"Wheels not turning for {self._still:.1f} s: raising the power until they do.")
+                self.active = True
+                self.boost += config.STALL_BOOST_PCT_PER_S * dt
+        top = config.DUTY_MAX_PCT
+        self.boost = min(self.boost, max(0.0, top - max(left, right)))   # never more than it takes to reach the top
+        return (min(top, left + self.boost) if left > 0.0 else left,
+                min(top, right + self.boost) if right > 0.0 else right)

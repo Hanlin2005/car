@@ -19,6 +19,7 @@ direction +1 = right-hand corner, -1 = left-hand corner.
 import math
 from dataclasses import dataclass
 
+import ackermann
 import car_link
 import config
 
@@ -34,69 +35,41 @@ class CornerSight:
 
 # ----- seeing it -----
 
-def find(cv2, np, mask, roi_top, width, height, pose):
-    """CornerSight for the nearest corner in a tape mask (the lane ROI), or None.
+def find(cv2, np, masks, roi_top, width, height, pose, *, range_cm=None):
+    """CornerSight for the nearest corner in the tape masks (the lane ROI, one per tape colour), or None.
 
-    Each connected piece of tape that reaches the bottom of the view is mapped to
-    the floor. A straight line is fitted to its nearest part; a corner is where
-    the rest of it leaves that line sideways, far enough and at a steep enough angle.
+    The tape pixels are laid out on the floor, in cm. Each tape that starts close to the car is
+    then followed outward a short step at a time, so only tape that really continues belongs to
+    it: another tape one lane over is never picked up, even if the two meet far ahead. A corner
+    is where a followed tape stops being straight and runs off to one side.
     """
     focal, tilt, cam_h = pose
-    grown = cv2.dilate(mask, np.ones((3, 3), np.uint8))
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(grown)
-    rows, cols = np.nonzero(mask)
-    if len(rows) == 0:
-        return None
-    owner = labels[rows, cols]
-    a = (cols - width / 2) / focal
-    b = (rows + roi_top - height / 2) / focal
     s, c = math.sin(tilt), math.cos(tilt)
-    down = b * c + s
-    ground = down > 0.03
-    owner, a, b, down = owner[ground], a[ground], b[ground], down[ground]
-    k = cam_h / down
-    xs, zs = a * k, (c - b * s) * k
-    nearest = cam_h * (c - s * ((height - 1 - height / 2) / focal)) / (((height - 1 - height / 2) / focal) * c + s)
+    low = (height - 1 - height / 2) / focal
+    nearest = cam_h * (c - s * low) / (low * c + s)
 
     found = []
-    for label in range(1, count):
-        if stats[label, cv2.CC_STAT_AREA] < config.CORNER_MIN_PIXELS:
+    for mask in masks:
+        points = _floor_points(np, mask, roi_top, width, height, pose, range_cm=range_cm)
+        if len(points) < config.CORNER_MIN_POINTS:
             continue
-        pick = (owner == label) & (zs > 0) & (zs <= config.CORNER_RANGE_CM) & (np.abs(xs) <= 50)
-        if np.count_nonzero(pick) < 30:
-            continue
-        x, z = xs[pick], zs[pick]
-        z0 = float(z.min())
-        if z0 > nearest + config.CORNER_NEAR_GAP_CM:
-            continue                       # does not reach the near edge of the view
-        near = z <= z0 + config.CORNER_FIT_CM
-        if np.count_nonzero(near) < 15 or float(np.ptp(z[near])) < 0.6 * config.CORNER_FIT_CM:
-            continue
-        slope, start = np.polyfit(z[near], x[near], 1)
-        if abs(slope) > 0.8 or abs(start + slope * z0) > 1.3 * config.LANE_WIDTH_CM:
-            continue                       # not a boundary running along the car
-        dev = x - (start + slope * z)      # sideways departure from the straight part
-        far = np.abs(dev) >= config.CORNER_ONSET_CM
-        if np.count_nonzero(far) < 15:
-            continue
-        direction = 1 if float(np.median(dev[far])) > 0 else -1
-        far &= dev * direction > 0
-        if np.count_nonzero(far) < 15:
-            continue
-        if float(np.percentile(dev[far] * direction, 95)) < config.CORNER_MIN_DEV_CM:
-            continue
-        # Direction the departing part runs, against the straight part.
-        points = np.stack([x[far], z[far]], axis=1)
-        points = points - points.mean(axis=0)
-        _, vectors = np.linalg.eigh(points.T @ points)
-        vx, vz = vectors[:, -1]
-        if vx * direction < 0:
-            vx, vz = -vx, -vz
-        angle = (math.atan2(vx, vz) - math.atan(slope)) * direction
-        if angle < math.radians(config.CORNER_MIN_ANGLE_DEG):
-            continue
-        onset = float(np.percentile(z[far], 5))
-        found.append((direction, onset, float(slope), float(start), float(angle)))
+        # Follow every tape that begins near the car. The view is narrow, so a tape often enters
+        # from the side a little way out rather than at the bottom edge.
+        loose = points.copy()
+        for _ in range(4):
+            begin = loose[(loose[:, 1] <= nearest + config.CORNER_NEAR_GAP_CM)
+                          & (np.abs(loose[:, 0]) <= 1.3 * config.LANE_WIDTH_CM)]
+            if len(begin) < 4:
+                break
+            low_point = begin[np.argmin(begin[:, 1])]
+            start = begin[(begin[:, 1] <= low_point[1] + 3.0) & (np.abs(begin[:, 0] - low_point[0]) <= 4.0)].mean(axis=0)
+            path = _trace(np, points, start)
+            corner_here = _corner_of(np, path)
+            if corner_here is not None:
+                found.append(corner_here)
+            # Tape already followed does not start another trace.
+            gap = np.hypot(loose[:, None, 0] - path[None, :, 0], loose[:, None, 1] - path[None, :, 1]).min(axis=1)
+            loose = loose[(gap > 4.0) & (np.hypot(loose[:, 0] - low_point[0], loose[:, 1] - low_point[1]) > 4.0)]
 
     if not found or len({f[0] for f in found}) != 1:
         return None
@@ -112,6 +85,77 @@ def find(cv2, np, mask, roi_top, width, height, pose):
     onset = min(f[1] for f in (inner or found))
     angles = sorted(f[4] for f in found)
     return CornerSight(onset, direction, offset, heading, angles[len(angles) // 2])
+
+
+def _floor_points(np, mask, roi_top, width, height, pose, *, range_cm=None):
+    """The tape pixels as (x right, z ahead) cm, one point per square cm, out to CORNER_RANGE_CM."""
+    focal, tilt, cam_h = pose
+    rows, cols = np.nonzero(mask)
+    a = (cols - width / 2) / focal
+    b = (rows + roi_top - height / 2) / focal
+    s, c = math.sin(tilt), math.cos(tilt)
+    down = b * c + s
+    ground = down > 0.03
+    k = cam_h / down[ground]
+    x, z = a[ground] * k, (c - b[ground] * s) * k
+    far = config.CORNER_RANGE_CM if range_cm is None else range_cm
+    keep = (z > 0) & (z <= far) & (np.abs(x) <= 60)
+    cells = np.unique(np.round(np.stack([x[keep], z[keep]], axis=1)).astype(np.int32), axis=0)
+    return cells.astype(np.float64)
+
+
+def _trace(np, points, start):
+    """Follow one tape from start, a few cm at a time. Returns its path as an (n, 2) array."""
+    path = [np.asarray(start, dtype=np.float64)]
+    heading = np.array([0.0, 1.0])
+    for _ in range(40):
+        here = path[-1]
+        away = points - here
+        dist = np.hypot(away[:, 0], away[:, 1])
+        cos = (away @ heading) / np.maximum(dist, 1e-6)
+        step = None
+        # Straight on first; then across a small gap; only then round a bend.
+        for near, far, min_cos in ((3.0, 6.0, 0.82), (6.0, 11.0, 0.93), (3.0, 6.0, -0.1)):
+            pick = (dist >= near) & (dist < far) & (cos >= min_cos)
+            if np.count_nonzero(pick) >= 3:
+                step = points[pick].mean(axis=0)
+                break
+        if step is None:
+            break
+        ahead = step - here
+        length = math.hypot(ahead[0], ahead[1])
+        if length < 1.5:
+            break
+        heading = ahead / length
+        path.append(step)
+    return np.asarray(path)
+
+
+def _corner_of(np, path):
+    """(direction, onset cm, slope, x at z=0, angle rad) where a traced tape leaves straight, or None."""
+    x, z = path[:, 0], path[:, 1]
+    reach = np.nonzero(z - z[0] >= config.CORNER_FIT_CM)[0]
+    first = int(reach[0]) + 1 if len(reach) else 0
+    if first < 3 or first >= len(path):
+        return None
+    end = first
+    slope, start = np.polyfit(z[:end], x[:end], 1)
+    # Take in more of the tape for as long as it stays on the line, so a small error in the
+    # first few cm does not read as a bend farther out.
+    while end < len(path) and abs(x[end] - (start + slope * z[end])) / math.hypot(1.0, slope) < config.CORNER_ONSET_CM:
+        end += 1
+        slope, start = np.polyfit(z[:end], x[:end], 1)
+    if abs(slope) > 0.8 or len(path) - end < 2:
+        return None                        # not a boundary running along the car, or it just ends
+    dev = x[end:] - (start + slope * z[end:])
+    if float(np.max(np.abs(dev))) < config.CORNER_MIN_DEV_CM:
+        return None
+    direction = 1 if dev[int(np.argmax(np.abs(dev)))] > 0 else -1
+    run = path[-1] - path[max(end - 1, len(path) - 4)]
+    angle = (math.atan2(run[0], run[1]) - math.atan(slope)) * direction
+    if angle < math.radians(config.CORNER_MIN_ANGLE_DEG):
+        return None
+    return direction, float(z[end - 1]), float(slope), float(start), float(angle)
 
 
 # ----- driving it -----
@@ -149,8 +193,6 @@ class CornerTurn:
         self._phase_start = 0.0
         self._no_gyro = 0.0
         self._good = 0
-        self._integral = 0.0
-        self._rotation_rate = 0.0
         self._aims = []              # camera estimates of how far to rotate, from consecutive frames
         self._aim_offset = None      # where the camera last put the car in the new lane
         self.camera_target = False   # the rotation now ends where the camera says the new lane is
@@ -193,8 +235,7 @@ class CornerTurn:
         return self.phase == TURN
 
     def hold_turn(self):
-        """The wheels are not obeying the steering (starting from rest): build nothing up."""
-        self._integral = 0.0
+        """The wheels are not obeying the steering (starting from rest). Nothing here builds up."""
 
     @property
     def active(self):
@@ -252,8 +293,8 @@ class CornerTurn:
 
         rate / source: turn rate (+ = left) and where it came from. moving: the
         wheels were commanded last tick. allowed: a new corner may start now.
-        base_duty: 0 pauses the corner (obstacle, e-stop). steer(wanted_rate,
-        rate, base, dt) -> (left, right) is the normal turn-rate loop.
+        base_duty: 0 pauses the corner (obstacle, e-stop). steer(kappa, duty) ->
+        (left, right) is LaneFollower.steer.
         """
         dt = max(0.0, min(dt, 0.2))
         self._last_rate = float(rate) if (source == "imu" and rate is not None) else 0.0
@@ -264,9 +305,13 @@ class CornerTurn:
         if not self.active:
             if self.failed:
                 return 0.0, 0.0
-            if not (allowed and gyro and config.CORNER_TURN) or self._odom < self._cooldown_until:
+            if not (allowed and gyro and config.CORNER_TURN):
                 self._seen = []
                 return None
+            # Just after a turn the bend already driven can still be in view, so another one the
+            # same way waits out the cooldown. A bend the other way is a new one (an S-bend).
+            if self._odom < self._cooldown_until and sight is not None and sight.direction == self.direction:
+                sight = None
             if not self._confirm(sight):
                 return None
             self._lane_index = lane_index
@@ -305,10 +350,9 @@ class CornerTurn:
             if self.to_turn > 0.0:
                 if self._phase_time > config.CORNER_APPROACH_TIMEOUT_S:
                     return self._fail("never reached the turn point")
-                return self._hold_lane(rate, min(base_duty, config.CORNER_DUTY_PCT), dt, steer)
+                return self._hold_lane(self._corner_duty(base_duty), steer)
             self._next(TURN)
             self.turned = 0.0
-            self._integral = 0.0
             turn_deg = config.CORNER_ANGLE_DEG
             if getattr(config, "CORNER_ANGLE_FROM_SIGHT", True) and self._sight_angle:
                 # Rotate by the angle the tape was seen to turn, not a fixed 90: a 45 deg kink
@@ -318,7 +362,7 @@ class CornerTurn:
             self.turn_deg = turn_deg
             self.target = math.radians(turn_deg) - self.direction * self.theta
             self._exit_angle = self.direction * math.radians(turn_deg)
-            self._z = -(self.to_turn + config.CORNER_RADIUS_CM)
+            self._z = -(self.to_turn + self._radius(self.direction))
 
         if self.phase == TURN:
             self._aim_by_camera(lane)
@@ -331,7 +375,7 @@ class CornerTurn:
             if left_to_go - max(0.0, got) * config.CORNER_COAST_S > 0.0:
                 if self._phase_time > config.CORNER_TURN_TIMEOUT_S:
                     return self._fail("turn did not finish")
-                return self._rotate(left_to_go, got, dt, min(base_duty, config.CORNER_DUTY_PCT))
+                return self._rotate(self._corner_duty(base_duty), steer)
             # Finishing the rotation says which way we face. It does not put
             # the axle on the new centerline. Project its displacement onto
             # the outgoing lane's right axis to preserve any shortfall or overrun.
@@ -364,7 +408,7 @@ class CornerTurn:
             return None
         if self._odom - self._phase_start > config.CORNER_EXIT_MAX_CM:
             return self._fail("no lane after the turn")
-        return self._hold_lane(rate, min(base_duty, config.CORNER_DUTY_PCT), dt, steer)
+        return self._hold_lane(self._corner_duty(base_duty), steer)
 
     def _confirm(self, sight):
         """Start a corner once several sightings agree. A few missed frames between them are fine."""
@@ -397,11 +441,14 @@ class CornerTurn:
         return True
 
     @staticmethod
-    def _to_turn_from(sight):
+    def _radius(direction):
+        return config.CORNER_RADIUS_RIGHT_CM if direction > 0 else config.CORNER_RADIUS_LEFT_CM
+
+    def _to_turn_from(self, sight):
         # The new lane's center is half a lane past the inside corner. A turn of
-        # radius R has to start R before that, measured at the axle.
-        return (sight.distance_cm + config.CORNER_CAMERA_TO_AXLE_CM
-                + 0.5 * config.LANE_WIDTH_CM - config.CORNER_RADIUS_CM)
+        # radius R has to start R before that, measured at the rear axle.
+        return (sight.distance_cm + config.CAMERA_TO_REAR_AXLE_CM + 0.5 * config.LANE_WIDTH_CM
+                - self._radius(sight.direction) + config.CORNER_START_LATER_CM)
 
     def _correct(self, offset, heading, blend):
         if offset is None or heading is None or abs(heading - self.theta) > config.CORNER_EXIT_HEADING:
@@ -409,42 +456,25 @@ class CornerTurn:
         self.x += blend * (offset - self.x)
         self.theta += blend * (heading - self.theta)
 
-    def _hold_lane(self, rate, duty, dt, steer):
+    @staticmethod
+    def _corner_duty(base_duty):
+        """2026-12-10 (user): corners keep the drive duty when TURN_KEEP_SPEED is on, else CORNER_DUTY_PCT caps it."""
+        if getattr(config, "TURN_KEEP_SPEED", 0):
+            return base_duty
+        return min(base_duty, config.CORNER_DUTY_PCT)
+
+    def _hold_lane(self, duty, steer):
         # A remembered position can be far out after a wide turn. It may lean the car toward the
         # centre, never swing it round.
         across = max(-config.CORNER_EXIT_OFFSET_CM, min(config.CORNER_EXIT_OFFSET_CM, self.x))
         wanted = config.CORNER_HEADING_GAIN * self.theta + config.CORNER_OFFSET_GAIN * across
         wanted = max(-config.MAX_OMEGA, min(config.MAX_OMEGA, wanted))
-        return steer(wanted, rate, duty, dt)     # may push one wheel past duty: it stalls otherwise
+        return steer(wanted / max(config.NOMINAL_SPEED_CMPS, 1.0), duty)
 
-    def _rotate(self, left_to_go, got, dt, duty):
-        """Inside wheel first: it slows and reverses while the outside wheel keeps the corner duty.
-        Only what that cannot deliver (the gyro still short of the wanted rate) goes onto the
-        outside wheel. The tyres scrub hard in a turn, and a car held to the corner duty on both
-        wheels may not rotate at all."""
-        cruise = config.CORNER_RATE * duty / max(config.CORNER_DUTY_PCT, 1.0)
-        remaining = max(0.0, left_to_go - max(0.0, got) * config.CORNER_COAST_S)
-        target = min(cruise, max(config.CORNER_MIN_RATE, config.CORNER_TAPER_GAIN * remaining))
-        self._rotation_rate = min(target, self._rotation_rate + config.CORNER_YAW_ACCEL * dt)
-        error = self._rotation_rate - got
-        reverse = min(duty, config.CORNER_MAX_REVERSE_PCT)
-        limit = duty + reverse                            # all the inside wheel can give
-        headroom = max(0.0, config.DUTY_MAX_PCT - duty)   # what the outside wheel can add
-        feedback = config.CORNER_FF * self._rotation_rate + config.TURN_KP * error
-        if error < 0 or feedback + self._integral < limit + headroom:
-            self._integral = max(0.0, min(config.TURN_I_MAX, self._integral + config.TURN_KI * error * dt))
-        asked = max(0.0, feedback + self._integral)
-        inner = duty - min(limit, asked)
-        outer = duty + min(headroom, max(0.0, asked - limit))
-        # The drive loop raises a small duty on a wheel to that wheel's floor (the right wheel's is
-        # 55 %): an inside wheel asked for 5 % then creeps forward at 55 % and the "pivot" becomes a
-        # wide arc that lands the car a lane toward the inside (2026-12-07, right turns from lane 0).
-        # Below the floor the inside wheel stops instead.
-        inner_floor = max(config.DUTY_MIN_PCT,
-                          config.RIGHT_DUTY_FLOOR_PCT if self.direction > 0 else config.LEFT_DUTY_FLOOR_PCT)
-        if 0.0 < inner < inner_floor:
-            inner = 0.0
-        return (outer, inner) if self.direction > 0 else (inner, outer)
+    def _rotate(self, duty, steer):
+        """Full lock: the circle is then the car's own (CORNER_RADIUS_*), whatever the speed, and
+        the turn point is planned for it. The gyro says when to straighten."""
+        return steer(-ackermann.max_kappa(False) if self.direction > 0 else ackermann.max_kappa(True), duty)
 
     def _next(self, phase):
         self.phase = phase

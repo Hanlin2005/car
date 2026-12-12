@@ -24,6 +24,7 @@ overrides the count kept here.
 
 import math
 import time
+from copy import copy
 
 import config
 import lanepath
@@ -68,6 +69,10 @@ class PassObstacle:
     def _along_lane(obj, heading):
         return obj.forward_cm * math.cos(heading) - obj.lateral_cm * math.sin(heading)
 
+    def matches(self, across, along):
+        return (abs(across - self.center) <= config.LANE_JUMP_CM
+                and abs(along - self.remaining) <= max(config.LANE_JUMP_CM, 0.15 * abs(self.remaining)))
+
     def update(self, lane, objects, wheel_cm, mapped=None, turn_rates=()):
         # The planner also has an odometer based on commanded speed. Only measured
         # travel can carry this obstacle past the rear of the car.
@@ -95,8 +100,7 @@ class PassObstacle:
                 if mapped is not None:
                     across = mapped.x + obj.lateral_cm*math.cos(heading) + obj.forward_cm*math.sin(heading)
                 along = self._along_lane(obj, heading)
-                if (abs(across - self.center) <= config.LANE_JUMP_CM
-                        and abs(along-self.remaining) <= max(config.LANE_JUMP_CM, 0.15*abs(self.remaining))):
+                if self.matches(across, along):
                     self.half_width = max(self.half_width, obj.half_width_cm)
                     self.center += 0.2*(across-self.center)
                     self.remaining += 0.35*(along-self.remaining)
@@ -128,7 +132,7 @@ class PassObstacle:
             car_x = lane.lane_pos * config.LANE_WIDTH_TRUE_CM
             sin_h = math.sin(heading)
             rear_x = car_x - config.CAR_LENGTH_CM * sin_h
-            ahead_x = car_x + config.STOP_DISTANCE_CM * sin_h
+            ahead_x = car_x + config.AVOID_FORWARD_CLEARANCE_CM * sin_h
             margin = _half_car_width() * abs(math.cos(heading)) + config.AVOID_CLEARANCE_CM
             separated = (max(rear_x, car_x, ahead_x) + margin < self.center - self.half_width
                          or min(rear_x, car_x, ahead_x) - margin > self.center + self.half_width)
@@ -136,7 +140,7 @@ class PassObstacle:
         clear = self.side_clear_frames >= config.LANE_JUMP_FRAMES
         if clear and self.remaining <= -max(config.CAR_LENGTH_CM, config.AVOID_RETURN_MARGIN_CM):
             self.passed = True
-        if self.passed or (clear and self.remaining <= config.STOP_DISTANCE_CM
+        if self.passed or (clear and self.remaining <= config.ESTOP_DISTANCE_CM
                                      + _half_car_width() * abs(math.sin(heading))):
             return INF
         return max(0.0, self.remaining - _half_car_width() * abs(math.sin(heading)))
@@ -178,11 +182,11 @@ class PassObstacle:
         return not self.clear_of_pose(axle_x, axle_z, mapped.heading, config.AVOID_TOUCH_CM)
 
     def _corridor_clear(self, car_x, heading, car_z=0.0):
-        """Separating axes of the car swept one stop distance along its current heading,
+        """Separating axes of the car swept through the passing clearance along its current heading,
         and the remembered obstacle in the lane frame. Include the entire rear and wheels."""
         s, c = math.sin(heading), math.cos(heading)
         rear = config.CAR_LENGTH_CM
-        front = config.STOP_DISTANCE_CM
+        front = config.AVOID_FORWARD_CLEARANCE_CM
         mid = (front - rear) / 2
         half_length = (front + rear) / 2
         return self._rectangle_clear(car_x + mid*s, car_z + mid*c, s, c,
@@ -212,6 +216,7 @@ class Planner:
         self.relock = False            # camera switched to the destination lane
         self.relock_shift = None       # translate the pose for a planned merge
         self.front = INF               # nearest thing ahead in this lane's path (lidar or camera)
+        self.approach_distance = INF   # obstacle range for speed control, including a box being passed
         self.avoiding = False          # left the home lane because of an obstacle
         self.home_lane = None          # lane to return to while avoiding
         self.ahead = {}                # lane_index -> (forward_cm, lane_pos) of the nearest camera obstacle
@@ -219,16 +224,21 @@ class Planner:
         self._auto = False             # the pending request came from AUTO_AVOID
         self._phase_t0 = 0.0
         self._settle_since = None
+        self._settle_from = None
         self._last_offset = None
         self.short_pass = False
         self.turn = None               # lanepath.TurnPath while turning sharply past an obstacle
+        self._turn_odom = None         # (wheel cm, time) at the last sharp-pass step, for its speed
         self.tight = False             # passing on a TurnPath: only actual contact stops the car
         self.hold_offset = 0.0         # cm from the lane centre to hold until the obstacle is behind
         self.turn_command = 0.0        # rad/s asked for by the sharp pass, + = left
-        self._turn_boost = 0.0         # extra duty when a one-wheel turn does not get going
         self.mapped = None
         self._hold = False             # a lane change that did not finish: stay stopped
         self.pass_obstacle = None
+        self._next_obstacle = None     # (camera observation, wheel position) in the destination lane
+        self._maybe_next = None        # last frame's candidate, waiting for a second sighting
+        self._blocked = False          # stopped short of a box with no way round
+        self._obstacle_frame = None
         self.stop_reason = ""
         self._return_since = None      # when the car first became eligible to return
         self._centred_since = None     # how long the car has sat centred in the new lane
@@ -253,9 +263,11 @@ class Planner:
         self.relock = False
         self._last_offset = None
         self._settle_since = None
+        self._settle_from = None
         self.avoiding = False
         self.home_lane = None
         self.pass_obstacle = None
+        self._next_obstacle = self._obstacle_frame = self._maybe_next = None
         self.stop_reason = ""
         self._return_since = None
         self._request = None
@@ -268,7 +280,8 @@ class Planner:
             self._request = direction
             self._auto = False
 
-    def update(self, lane, obstacles, telemetry, ahead=None, yaw_rate=None, objects=(), wheel_cm=None, mapped=None, turn_command=None):
+    def update(self, lane, obstacles, telemetry, ahead=None, yaw_rate=None, objects=(), wheel_cm=None,
+               mapped=None, turn_command=None, obstacle_frame=None):
         """Return (state, drive_level, target_offset) for the controller. drive_level is a fraction of the
         base duty (1 = full, SLOW_FRACTION near an obstacle).
 
@@ -300,7 +313,7 @@ class Planner:
             pass_front = self.pass_obstacle.update(lane, objects, wheel_cm, mapped, (yaw_rate, turn_command))
             if self.tight:
                 # The path past this box was checked to clear it, and the car is still crossing
-                # when it comes inside STOP_DISTANCE. Only a car really about to touch it stops.
+                # when it comes within the close-range stop distance. Only a car really about to touch it stops.
                 touching = mapped is not None and self.pass_obstacle.touching(mapped)
                 pass_front = 0.0 if touching else INF
                 # The remembered box is ignored while the path clears it; others are in
@@ -310,6 +323,10 @@ class Planner:
                 visible_front = min((o.forward_cm for o in objects if o.forward_cm is not None
                                      and abs(o.lateral_cm) <= _half_car_width()), default=INF)
         self.front = min(self.front, visible_front, pass_front)
+        self.approach_distance = self.front
+        if (self.pass_obstacle is not None and not self.pass_obstacle.passed
+                and self.pass_obstacle.side_clear_frames < config.LANE_JUMP_FRAMES):
+            self.approach_distance = min(self.approach_distance, max(0.0, self.pass_obstacle.remaining))
         if self.turn is not None:
             self.front = pass_front        # the camera and lidar see the very box being turned around
         self._set_available(lane, obstacles)
@@ -321,25 +338,22 @@ class Planner:
         if self.state == IDLE:
             return self.state, 0.0, 0.0
 
-        # A box first seen inside the stop distance: turn around it rather than sit in front of it.
-        if (self.state in (FOLLOW_LANE, SLOW, STOP) and not self.cornering and not self.avoiding
-                and self.front <= config.STOP_DISTANCE_CM and obstacles.front > config.STOP_DISTANCE_CM
-                and mapped is not None and not telemetry.get("estop")):
-            self._consider_avoid(objects, wheel_cm)
-            self._consider_request(now, objects)
-            if self.state == CHANGE_LANE:
-                return self._changing(lane, obstacles, now, yaw_rate)
-            if self._hold:
+        if self.avoiding or self._next_obstacle is not None:
+            secondary = self._secondary_front(objects, corridor, wheel_cm, obstacle_frame)
+            self.front = min(self.front, secondary)
+            self.approach_distance = min(self.approach_distance, secondary)
+            if secondary <= config.ESTOP_DISTANCE_CM:
+                self._fail("second obstacle too close during avoidance")
                 return self.state, 0.0, 0.0
 
         if (self.pass_obstacle is not None and not self.pass_obstacle.passed
-                and self.front <= config.STOP_DISTANCE_CM):
+                and self.front <= config.ESTOP_DISTANCE_CM):
             self._fail("insufficient obstacle clearance")
             return self.state, 0.0, 0.0
 
         # Safety first. A missing lane is handled by LaneFollower: it drives
         # straight through short gaps and stops after LANE_LOST_TIMEOUT_S.
-        if telemetry.get("estop") or self.front <= (0.0 if self.turn else config.STOP_DISTANCE_CM):
+        if telemetry.get("estop") or self.front <= (0.0 if self.turn else config.ESTOP_DISTANCE_CM):
             if self.state == CHANGE_LANE and self.avoiding:
                 self._fail("obstacle stop during avoidance")
                 return self.state, 0.0, 0.0
@@ -358,11 +372,27 @@ class Planner:
             self.left_available = self.right_available = False
 
         if self.state in (FOLLOW_LANE, SLOW) and not self.cornering:
-            self._consider_avoid(objects, wheel_cm)
-            self._consider_return(lane, now)
-            self._consider_request(now, objects)
+            if (self.pass_obstacle is not None and self.pass_obstacle.passed
+                    and (not config.AVOID_RETURN or self.home_lane == self.lane_index)):
+                self._finish_avoidance()
+            self._consider_avoid(objects, obstacles, wheel_cm, now)
+            if self.state in (FOLLOW_LANE, SLOW):
+                self._consider_return(lane, now)
+                self._consider_request(now, objects)
             if self.state == CHANGE_LANE:
                 return self._changing(lane, obstacles, now, yaw_rate)
+
+        # No way round (the other lane is taken too, or no safe path): wait short of the box. The
+        # camera loses a box's base below 32 cm, so the 15 cm emergency stop alone cannot do this
+        # (2026-12-10: with both lanes blocked the car crept into the box).
+        blocked = (self.state in (FOLLOW_LANE, SLOW) and not self.avoiding and not self.cornering
+                   and self.front <= config.AVOID_BLOCKED_STOP_CM)
+        if blocked and not self._blocked:
+            print(f"Waiting: obstacle {self.front:.0f} cm ahead and no free lane to go around it.")
+        self._blocked = blocked
+        if blocked:
+            self.state = STOP
+            return self.state, 0.0, 0.0
 
         if self.state == FOLLOW_LANE:
             if self.front < config.SLOW_DISTANCE_CM:
@@ -391,18 +421,90 @@ class Planner:
         hit = self.ahead.get(self._path_lane())
         return hit[0] if hit else INF
 
+    def _secondary_front(self, objects, corridor, wheel_cm, obstacle_frame):
+        """Keep a close second obstacle in range even below the camera's view."""
+        primary = self.pass_obstacle
+        lane = self._lane
+        pose = self.mapped
+        heading = pose.heading if pose is not None else lane.heading if lane is not None else 0.0
+        front = INF
+        candidate = None
+        path_lane = self._path_lane()
+        for obj in objects:
+            if obj.forward_cm is None or obj.lateral_cm is None:
+                continue
+            if (obj.lane_index != path_lane
+                    and abs(obj.lateral_cm) > corridor + obj.half_width_cm):
+                continue
+            if primary is not None and not primary.passed:
+                if pose is not None:
+                    across = pose.x + obj.lateral_cm * math.cos(heading) + obj.forward_cm * math.sin(heading)
+                elif obj.lane_pos is not None:
+                    across = obj.lane_pos * config.LANE_WIDTH_TRUE_CM
+                else:
+                    across = INF
+                if primary.matches(across, primary._along_lane(obj, heading)):
+                    continue
+            front = min(front, obj.forward_cm)
+            if (not obj.clipped and obj.lane_index == path_lane and obj.forward_cm < config.AVOID_DISTANCE_CM
+                    and (candidate is None or obj.forward_cm < candidate.forward_cm)):
+                candidate = obj
+
+        fresh_frame = obstacle_frame is None or obstacle_frame != self._obstacle_frame
+        self._obstacle_frame = obstacle_frame
+        if self._next_obstacle is not None and self._next_obstacle[2] != path_lane:
+            self._next_obstacle = None
+        center = (path_lane + 0.5) * config.LANE_WIDTH_TRUE_CM
+        aimed_at_destination = self.phase not in (*TURN_PHASES, "shift") or (
+            pose is not None and abs(pose.x - center) < config.LANE_CHANGE_DONE_CM
+            and abs(heading) < config.LANE_CHANGE_DONE_HEADING)
+        if fresh_frame and candidate is not None and aimed_at_destination:
+            # A clipped or repeated camera frame cannot push the box farther away.
+            previous = self._next_obstacle
+            range_delta = candidate.forward_cm - self._next_distance(wheel_cm)
+            if previous is None and not self._seen_before(candidate, wheel_cm, path_lane):
+                pass                      # one sighting: wait for a second that agrees
+            elif (previous is None or range_delta < 0 or (
+                    range_delta <= config.LANE_JUMP_CM
+                    and abs(candidate.lateral_cm - previous[0].lateral_cm) <= config.LANE_JUMP_CM)):
+                self._next_obstacle = (candidate, wheel_cm, path_lane)
+        return min(front, self._next_distance(wheel_cm))
+
+    def _seen_before(self, candidate, wheel_cm, path_lane):
+        """Whether the last frame showed this same object: about the same place, allowing for travel."""
+        last, self._maybe_next = self._maybe_next, (candidate, wheel_cm, path_lane)
+        if last is None or last[2] != path_lane:
+            return False
+        expected = last[0].forward_cm - max(0.0, wheel_cm - last[1])
+        return (abs(candidate.forward_cm - expected) <= config.AVOID_SAME_RANGE_CM
+                and abs(candidate.lateral_cm - last[0].lateral_cm) <= config.AVOID_SAME_SIDE_CM)
+
+    def _next_distance(self, wheel_cm):
+        if self._next_obstacle is None:
+            return INF
+        obj, seen_at, _ = self._next_obstacle
+        return max(0.0, obj.forward_cm - max(0.0, wheel_cm - seen_at))
+
     def _lane_clear(self, index):
         """No camera obstacle close ahead in that lane."""
         hit = self.ahead.get(index)
         return hit is None or hit[0] > config.AVOID_LANE_BLOCKED_CM
 
-    def _consider_avoid(self, objects, wheel_cm):
+    def _consider_avoid(self, objects, obstacles, wheel_cm, now):
         """An obstacle in this lane closer than AVOID_DISTANCE_CM: pick a side."""
-        if not config.AUTO_AVOID or self._request is not None or self.avoiding:
+        if not config.AUTO_AVOID or self._request is not None:
             return
-        hit = self.ahead.get(self.lane_index)
+        next_obstacle = self._next_obstacle
+        if next_obstacle is not None:
+            forward = self._next_distance(wheel_cm)
+            obj = next_obstacle[0]
+            hit = forward, obj.lane_pos
+        elif self.avoiding:
+            return
+        else:
+            hit = self.ahead.get(self.lane_index)
         requested = config.LANE_CHANGE_LENGTH_CM / max(config.MERGE_SHARPNESS, 0.1)
-        horizon = max(config.AVOID_DISTANCE_CM, requested + config.STOP_DISTANCE_CM)
+        horizon = max(config.AVOID_DISTANCE_CM, requested + config.AVOID_FORWARD_CLEARANCE_CM)
         if hit is None or hit[0] >= horizon:
             return
         forward, lane_pos = hit
@@ -411,24 +513,35 @@ class Planner:
             sides.append("left")
         if self.right_available:
             sides.append("right")
-        if not sides:
-            return                     # boxed in: SLOW / STOP handle it
         # Choose the destination before constructing the single trajectory.
         # It must also be open alongside and immediately beyond the target.
         # A box in the destination lane must leave room to get past mine and come back:
         # the rear clearing my box plus most of the return curve (the weave, 2026-12-06).
         clear_until = forward + getattr(config, "AVOID_WEAVE_GAP_CM", config.AVOID_RETURN_MARGIN_CM)
-        sides = [side for side in sides
+        ordinary_sides = sides
+        sides = [side for side in ordinary_sides
                  if self.ahead.get(self.lane_index + (-1 if side == "left" else 1), (INF,))[0] > clear_until]
-        if not sides:
-            self._fail("neighbouring lanes blocked alongside obstacle")
+        if next_obstacle is None:
+            obj = next((o for o in objects if o.lane_index == self.lane_index
+                        and o.forward_cm == forward and o.lane_pos is not None), None)
+        if obj is None or obj.lane_pos is None or (self._lane is None and self.mapped is None):
             return
-        obj = next((o for o in objects if o.lane_index == self.lane_index
-                    and o.forward_cm == forward and o.lane_pos is not None), None)
-        if obj is None or self._lane is None:
+        heading = self._lane.heading if self._lane is not None else self.mapped.heading
+        box = PassObstacle(obj, heading, wheel_cm)
+        if next_obstacle is not None:
+            box.remaining -= obj.forward_cm - forward
+        weave_sides = []
+        if self.mapped is not None and self._lane is not None and self._lane.lane_confirmed:
+            for side, sign, distance in (("left", -1, obstacles.left), ("right", 1, obstacles.right)):
+                destination = self.lane_index + sign
+                if (side not in sides and 0 <= destination < config.LANE_COUNT and destination in self.ahead
+                        and distance > config.SIDE_CLEAR_DISTANCE_CM):
+                    weave_sides.append(side)
+        if not sides and not weave_sides:
+            if ordinary_sides and next_obstacle is None:
+                self._fail("neighbouring lanes blocked alongside obstacle")
             return
-        box = PassObstacle(obj, self._lane.heading, wheel_cm)
-        sides = [side for side in sides if self._pass_target(side, box) is not None] or sides
+        choices = sides + weave_sides
         if len(sides) == 2:
             # Pass on the side the obstacle is not on, when it clearly sits
             # on one side; a box near the lane centre takes the preferred
@@ -442,19 +555,65 @@ class Planner:
             else:
                 direction = getattr(config, "AVOID_PREFER_SIDE", "right")
         else:
-            direction = sides[0]
-        self.home_lane = self.lane_index
+            direction = choices[0]
+        nearby = [PassObstacle(other, heading, wheel_cm) for other in objects
+                  if other.lane_pos is not None and other.forward_cm is not None and other is not obj
+                  and (next_obstacle is None or other.lane_index != self.lane_index
+                       or abs(other.lateral_cm - obj.lateral_cm) > config.LANE_JUMP_CM
+                       or (not other.clipped and abs(other.forward_cm - forward) > config.LANE_JUMP_CM))]
+        if self.pass_obstacle is not None and not self.pass_obstacle.passed:
+            nearby.append(self.pass_obstacle)
+        # Recheck the first box as well when a new avoidance starts before it is fully behind.
+        for side in (direction, *(side for side in choices if side != direction)):
+            if side in weave_sides:
+                path = None
+                turn = self._plan_weave(side, box, nearby)
+            else:
+                path = self._plan_change(side, box, nearby)
+                turn = None if path is not None else self._plan_turn(side, box, nearby)
+            if path is not None or turn is not None:
+                direction = side
+                break
+        else:
+            if next_obstacle is None and sides:
+                self._fail(f"cannot pass the obstacle {box.remaining:.0f} cm ahead: "
+                           + ("no gyro pose" if self.mapped is None else f"no clear path on the {direction}"))
+            return
+
+        if self.home_lane is None:
+            self.home_lane = self.lane_index
         self.avoiding = True
         self.pass_obstacle = box
+        self._next_obstacle = None
+        if direction in weave_sides:
+            destination = self.lane_index + int(turn.side)
+            next_box = min((other for other in objects if other.lane_index == destination
+                            and other.forward_cm is not None and not other.clipped),
+                           key=lambda other: other.forward_cm, default=None)
+            if next_box is not None:
+                self._next_obstacle = next_box, wheel_cm, destination
         self._centred_since = None
         self._return_since = None
-        self._request = direction
-        self._auto = True
+        self.path = path if turn is None else turn
+        self.turn = turn
+        self.tight = True
+        self.short_pass = turn is not None
+        self.hold_offset = self.turn_command = 0.0
+        shape = f"sharp turn of {math.degrees(turn.angle):.0f} deg" if turn else f"{path.length:.0f} cm path"
+        print(f"Avoiding {direction}: {shape}, obstacle {box.remaining:.0f} cm ahead")
+        self._begin_change(now, direction)
+
+    def _finish_avoidance(self):
+        self.avoiding = False
+        self.home_lane = None
+        self.pass_obstacle = None
+        self.tight = False
+        self.hold_offset = 0.0
 
     def _consider_return(self, lane, now):
         """Past the obstacle and settled in the new lane: go back to the home
         lane when it is clear."""
-        if not self.avoiding or self.home_lane is None or self._request is not None:
+        if not config.AVOID_RETURN or not self.avoiding or self.home_lane is None or self._request is not None:
             return
         # Settled means centred with a small heading for AVOID_RETURN_DWELL_S
         # without a break. Starting the second change while still crabbing
@@ -491,11 +650,6 @@ class Planner:
         # test straight ran off the tape mid-merge and spun; see also LANE_CHANGE_BLIND_S).
         if lane.ahead_cm is not None and lane.ahead_cm < getattr(config, "AVOID_RETURN_MIN_TAPE_CM", 0.0):
             return
-        if not config.AVOID_RETURN:
-            self.avoiding = False
-            self.home_lane = None
-            self.pass_obstacle = None
-            return
         direction = "left" if self.home_lane < self.lane_index else "right"
         available = self.left_available if direction == "left" else self.right_available
         if not available or not self._lane_clear(self.home_lane):
@@ -508,7 +662,7 @@ class Planner:
     def _set_available(self, lane, obstacles):
         self.left_available = False
         self.right_available = False
-        if lane is None or self._hold or self.state == CHANGE_LANE:
+        if self._hold or self.state == CHANGE_LANE:
             return
         # The course is known (LANE_COUNT lanes), so once the camera has
         # confirmed which lane this is, the neighbors exist whether or not
@@ -517,12 +671,17 @@ class Planner:
         # a change. Seeing the far line still counts when the lane is not
         # confirmed (one line only). A neighbour with a camera obstacle close
         # ahead is not offered either.
-        known = getattr(lane, "lane_confirmed", False)
-        if (self.lane_index - 1 >= 0 and (known or lane.neighbor_left)
+        pose = self.mapped
+        center = (self.lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
+        known = getattr(lane, "lane_confirmed", False) or (
+            self._next_obstacle is not None and pose is not None
+            and abs(pose.x - center) < config.LANE_CHANGE_DONE_CM
+            and abs(pose.heading) < config.LANE_CHANGE_DONE_HEADING)
+        if (self.lane_index - 1 >= 0 and (known or getattr(lane, "neighbor_left", False))
                 and obstacles.left > config.SIDE_CLEAR_DISTANCE_CM
                 and self._lane_clear(self.lane_index - 1)):
             self.left_available = True
-        if (self.lane_index + 1 < config.LANE_COUNT and (known or lane.neighbor_right)
+        if (self.lane_index + 1 < config.LANE_COUNT and (known or getattr(lane, "neighbor_right", False))
                 and obstacles.right > config.SIDE_CLEAR_DISTANCE_CM
                 and self._lane_clear(self.lane_index + 1)):
             self.right_available = True
@@ -540,33 +699,13 @@ class Planner:
             return
         if not auto:
             # A button press overrides any avoidance plan.
-            self.avoiding = False
-            self.home_lane = None
+            self._finish_avoidance()
+            self._next_obstacle = None
         self.short_pass = False
-        outbound = auto and self.pass_obstacle is not None and not self.pass_obstacle.passed
         self.path = self.turn = None
         self.tight = False
-        self.hold_offset = self.turn_command = self._turn_boost = 0.0
-        if outbound:
-            target_distance = self.ahead[self.lane_index][0]
-            nearby = [PassObstacle(obj, self._lane.heading, self.pass_obstacle.wheel_cm)
-                      for obj in objects if obj.lane_pos is not None and obj.forward_cm is not None
-                      and (obj.lane_index != self.lane_index or obj.forward_cm != target_distance)]
-            self.path = self._plan_change(direction, self.pass_obstacle, nearby)
-            if self.path is None:
-                # The smooth curve does not fit: take the sharper one.
-                self.path = self.turn = self._plan_turn(direction, self.pass_obstacle, nearby)
-                self.short_pass = self.turn is not None
-            if self.path is None:
-                self._fail(f"cannot pass the obstacle {self.pass_obstacle.remaining:.0f} cm ahead: "
-                           + ("no gyro pose" if self.mapped is None else f"no room on the {direction}"))
-                return
-            self.tight = True
-            shape = (f"sharp turn of {math.degrees(self.turn.angle):.0f} deg" if self.turn
-                     else f"{self.path.length:.0f} cm path")
-            print(f"Avoiding {direction}: {shape}, "
-                  f"obstacle {self.pass_obstacle.remaining:.0f} cm ahead")
-        elif config.LANE_CHANGE_PATH:
+        self.hold_offset = self.turn_command = 0.0
+        if config.LANE_CHANGE_PATH:
             self.path = self._plan_change(direction)
             if auto and self.avoiding and self.path is not None and self._lane is not None:
                 # Merging back: the curve, and the straight run after it, must clear every box
@@ -582,11 +721,16 @@ class Planner:
                     self.path = None
                     return
                 self._return_blocked = False
+        self._begin_change(now, direction)
+
+    def _begin_change(self, now, direction):
         self.state = CHANGE_LANE
         self.change_direction = direction
         self.phase = "turn_out" if self.turn else "shift"
+        self._turn_odom = None
         self._phase_t0 = now
         self._settle_since = None
+        self._settle_from = None
         self._last_offset = None
         self._jump_frames = 0
         self._blind_since = None
@@ -601,7 +745,10 @@ class Planner:
         x1 = sign * config.LANE_WIDTH_CM
         heading = 0.0
         center = (self.lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
-        if lane is not None:
+        # 2026-12-10 23:55: the camera's distance to the next lane's middle read 15-20 cm (median 17) on the mat
+        # with the measured horizon, against 19.05 real (far lines sit near the image edge), so every curve was
+        # planned 2-4 cm short and the car turned in a second time. MERGE_SHIFT_FULL_LANE plans one lane width.
+        if lane is not None and not getattr(config, "MERGE_SHIFT_FULL_LANE", 0):
             current = lane.lane_map.get(self.lane_index)
             destination = lane.lane_map.get(self.lane_index + sign)
             if current and current.observed and destination and destination.observed:
@@ -629,13 +776,15 @@ class Planner:
         path = lanepath.LanePath(self._odom, x0, x1, normal_length, heading)
         return path if obstacle.fits_path(path, center, nearby) else None
 
-    def _pass_target(self, direction, obstacle):
+    def _pass_target(self, direction, obstacle, lane_index=None):
         """Where the car's centre has to end up to pass on this side, in cm across the track
         from its left edge: the next lane's centre, or farther over if the box reaches into
         that lane. None if the track has no room there."""
         sign = -1 if direction == "left" else 1
         half = _half_car_width()
-        lane = (self.lane_index + sign + 0.5) * config.LANE_WIDTH_TRUE_CM
+        if lane_index is None:
+            lane_index = self.lane_index
+        lane = (lane_index + sign + 0.5) * config.LANE_WIDTH_TRUE_CM
         widest = config.LANE_COUNT * config.LANE_WIDTH_TRUE_CM - half
         # The spare margin is a wish, not a requirement: a centred 12.6 cm box in the middle
         # lane needs the car's centre 0.3 cm past the track edge with it, and nothing stops the
@@ -647,15 +796,50 @@ class Planner:
                 return target
         return None
 
-    def _plan_turn(self, direction, obstacle, nearby=()):
-        """The sharp pass (lanepath.TurnPath), finished before the car reaches the box."""
-        target = self._pass_target(direction, obstacle)
-        if self.mapped is None or target is None:
+    def _plan_weave(self, direction, obstacle, nearby):
+        """Enter an occupied lane only if a second sharp pass also fits the known boxes."""
+        turn = self._plan_turn(direction, obstacle, nearby)
+        if turn is None:
+            return None
+
+        destination = self.lane_index + int(turn.side)
+        width = config.LANE_WIDTH_TRUE_CM
+        center = (self.lane_index + 0.5) * width
+        _, end_z, _ = turn.poses[-1]
+        axle_x = center + turn.target
+        margin = config.AVOID_TURN_MARGIN_CM
+        for d in (0.0, margin / 2, margin):
+            if any(not box.clear_of_pose(axle_x, end_z + d, 0.0) for box in (obstacle, *nearby)):
+                return None
+        end_z += config.CORNER_CAMERA_TO_AXLE_CM + margin
+        next_box = min((box for box in nearby if destination * width <= box.center < (destination + 1) * width),
+                       key=lambda box: box.remaining, default=None)
+        if next_box is None:
+            return None
+
+        def from_end(box):
+            adjusted = copy(box)
+            adjusted.remaining -= end_z
+            return adjusted
+
+        blockers = [from_end(box) for box in (obstacle, *nearby) if box is not next_box]
+        opposite = "right" if direction == "left" else "left"
+        escape = self._plan_turn(opposite, from_end(next_box), blockers, lane_index=destination,
+                                 start=(axle_x, 0.0))
+        return turn if escape is not None else None
+
+    def _plan_turn(self, direction, obstacle, nearby=(), *, lane_index=None, start=None):
+        """Plan a sharp pass, checking whether it can finish beside the box if needed."""
+        lane_index = self.lane_index if lane_index is None else lane_index
+        target = self._pass_target(direction, obstacle, lane_index)
+        if start is None and self.mapped is not None:
+            start = self.mapped.x, self.mapped.heading
+        if start is None or target is None or obstacle.remaining < config.AVOID_TURN_START_MIN_CM:
             return None
         arm = config.CORNER_CAMERA_TO_AXLE_CM
-        heading = self.mapped.heading
-        center = (self.lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
-        axle = self.mapped.x - arm * math.sin(heading)
+        x, heading = start
+        center = (lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
+        axle = x - arm * math.sin(heading)
         # The farthest any part of the car gets ahead of the axle at any angle.
         reach = max(math.hypot(arm, config.CAR_WIDTH_CM / 2),
                     math.hypot(config.CAR_WHEEL_DIAMETER_CM / 2, _half_car_width()))
@@ -663,8 +847,31 @@ class Planner:
                    - config.AVOID_CLEARANCE_CM - config.AVOID_TURN_MARGIN_CM)
         forward = min(forward, config.LANE_CHANGE_LENGTH_CM / max(config.MERGE_SHARPNESS, 0.1))
         path = lanepath.TurnPath(self._odom, axle - center, target - center, forward, heading)
-        clear = all(o.clear_of_pose(center + x, z, h) for o in nearby for x, z, h in path.poses)
-        return path if clear else None
+        if path.feasible:
+            clear = all(o.clear_of_pose(center + x, z, h) for o in nearby for x, z, h in path.poses)
+            return path if clear else None
+
+        # The car can finish straightening beside the box if its wheels and
+        # body stay clear throughout the turn and the straight run past it.
+        path = lanepath.TurnPath(self._odom, axle - center, target - center, None, heading)
+        if not path.feasible:
+            return None
+        track_width = config.LANE_COUNT * config.LANE_WIDTH_TRUE_CM
+        margin = config.AVOID_TURN_MARGIN_CM
+        end = max(0, math.ceil(obstacle.remaining + config.AVOID_RETURN_MARGIN_CM - path.poses[-1][1]))
+        poses = path.poses + [(path.target, path.poses[-1][1] + d, 0.0) for d in range(1, end + 1)]
+        for offset, z, angle in poses:
+            x = center + offset
+            sin_h, cos_h = math.sin(angle), math.cos(angle)
+            for cx, _, half_length, half_width in _footprint(x, z, sin_h, cos_h):
+                extent = half_length * abs(sin_h) + half_width * abs(cos_h)
+                if cx - extent < 0 or cx + extent > track_width:
+                    return None
+            if not obstacle.clear_of_pose(x, z + margin, angle):
+                return None
+            if any(not other.clear_of_pose(x, z, angle) for other in nearby):
+                return None
+        return path
 
     def _advance_turn(self, yaw_rate):
         """Move the sharp pass on a phase from the gyro pose. True when it is finished.
@@ -676,45 +883,48 @@ class Planner:
         center = (self.lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
         axle = self.mapped.x - config.CORNER_CAMERA_TO_AXLE_CM * math.sin(heading)
         left_to_go = turn.side * (center + turn.target - axle)
-        # What turning back from this angle will still carry the axle across.
-        carry = turn.radius * (1.0 - math.cos(max(0.0, angle)))
-        if self.phase != "turn_back" and left_to_go <= carry:
+        # The servo answers STEER_DELAY_S late (2026-12-10 21:47: with only the 0.15 s coast lead the
+        # car kept full lock 0.2 s too long on the way back and swung into the box it was passing).
+        # Switch each phase on where the car will be when the wheels actually answer.
+        lead = max(config.CORNER_COAST_S, getattr(config, "STEER_DELAY_S", 0.0))
+        now = time.monotonic()
+        speed = 0.0
+        if self._turn_odom is not None and now > self._turn_odom[1]:
+            speed = max(0.0, (self._odom - self._turn_odom[0]) / (now - self._turn_odom[1]))
+            speed = min(speed, 2.0 * config.NOMINAL_SPEED_CMPS)
+        self._turn_odom = (self._odom, now)
+        turning = rate if self.phase != "turn_back" else 0.0
+        angle_then = max(0.0, angle + max(0.0, turning) * lead)
+        drift = speed * lead * math.sin(max(0.0, 0.5 * (angle + angle_then)))
+        # What turning back from that angle will still carry the axle across.
+        carry = turn.turn_back_radius * (1.0 - math.cos(angle_then))
+        if self.phase != "turn_back" and left_to_go - drift <= carry:
             self.phase = "turn_back"
-        elif self.phase == "turn_out" and angle + max(0.0, rate) * config.CORNER_COAST_S >= turn.angle:
+        elif self.phase == "turn_out" and angle_then >= turn.angle:
             self.phase = "straight"
         return (self.phase == "turn_back"
-                and angle - max(0.0, -rate) * config.CORNER_COAST_S <= config.AVOID_TURN_DONE_RAD)
+                and angle - max(0.0, -rate) * lead <= config.AVOID_TURN_DONE_RAD)
 
-    def turn_wheels(self, steer, measured, base_duty, dt):
+    def turn_wheels(self, steer, base_duty, gyro_rate=None):
         """(left, right) duty while turning sharply past an obstacle, or None when not doing that.
-        steer is the follower's turn-rate loop, used to hold the angle on the straight part."""
+        steer is LaneFollower.steer(kappa, duty)."""
         if self.turn is None or self.state != CHANGE_LANE or self.mapped is None or base_duty <= 0:
             self.turn_command = 0.0
             return None
         turn = self.turn
+        # 2026-12-10 (user): the sharp pass keeps the drive duty when TURN_KEEP_SPEED is on.
+        duty = base_duty if getattr(config, "TURN_KEEP_SPEED", 0) else min(base_duty, config.AVOID_TURN_DUTY_PCT)
+        speed = max(config.NOMINAL_SPEED_CMPS, 1.0)
         if self.phase == "straight":
             error = turn.angle - turn.side * self.mapped.heading
             wanted = -turn.side * config.CORNER_HEADING_GAIN * error
+            wanted -= config.HEADING_DAMPING * (gyro_rate or 0.0)
             self.turn_command = max(-config.MAX_OMEGA, min(config.MAX_OMEGA, wanted))
-            return steer(self.turn_command, measured, base_duty, dt)
-        toward = turn.side if self.phase == "turn_out" else -turn.side     # + = turn right
-        self.turn_command = -toward * config.CORNER_RATE
-        # One wheel from a slow roll can stick: push harder until the gyro shows the turn.
-        got = 0.0 if measured is None else measured * -toward
-        if got < config.CORNER_MIN_RATE:
-            self._turn_boost += config.AVOID_TURN_PUSH_PCT_PER_S * dt
-        elif got > config.CORNER_RATE:
-            self._turn_boost -= config.AVOID_TURN_PUSH_PCT_PER_S * dt
-        outer = min(config.BASE_DUTY_PCT, config.CORNER_DUTY_PCT) + self._turn_boost
-        self._turn_boost = max(0.0, min(self._turn_boost, config.DUTY_MAX_PCT))
-        outer = min(outer, config.DUTY_MAX_PCT)
-        base = config.WHEEL_BASE_CM
-        inner = outer * (2 * turn.radius - base) / (2 * turn.radius + base)
-        if inner < -0.5:                                  # tighter than one-wheel: reverse it
-            inner = -min(outer, max(-inner, config.DUTY_MIN_PCT))
-        else:
-            inner = 0.0
-        return (outer, inner) if toward > 0 else (inner, outer)
+            return steer(self.turn_command / speed, duty)
+        outward = self.phase == "turn_out"
+        curve = -turn.side / turn.turn_out_radius if outward else turn.side / turn.turn_back_radius
+        self.turn_command = curve * speed
+        return steer(curve, duty)
 
     def _lane_target(self):
         """Stay out at the passing position until the obstacle is behind."""
@@ -724,7 +934,8 @@ class Planner:
     def _change_speed(self, obstacles):
         """Drive level during a lane change, as a fraction of the base duty: 1 scaled down for a
         sharp merge (Merge slider, MERGE_SLOWDOWN), or SLOW_FRACTION if something is close ahead."""
-        if self.short_pass or self.front < config.SLOW_DISTANCE_CM:
+        # 2026-12-10 (user): no slowing while merging. TURN_KEEP_SPEED 0 = slow near a box as before.
+        if not getattr(config, "TURN_KEEP_SPEED", 0) and (self.short_pass or self.front < config.SLOW_DISTANCE_CM):
             return config.SLOW_FRACTION
         merge = max(getattr(config, "MERGE_SHARPNESS", 1.0), 0.1)
         slow = merge ** -getattr(config, "MERGE_SLOWDOWN", 0.0) if merge > 1.0 else 1.0
@@ -736,14 +947,20 @@ class Planner:
         if now - self._phase_t0 > config.LANE_CHANGE_TIMEOUT_S:
             self._fail()
             return self.state, 0.0, 0.0
-        # No tape at all for a while: the car has left the course (end of a straight), and the
-        # pose alone cannot finish the change. The sharp turn phases steer by the gyro on purpose.
-        if self.phase in TURN_PHASES or lane is not None:
+        # Crossing, the camera is ignored on purpose, so the distance is limited instead. Arriving, a
+        # reading must be believable (agree with the pose); junk off the course does not count.
+        posed = self.mapped is not None and self.path is not None
+        crossing = posed and self.phase == "shift"
+        if crossing and self._odom > self.path.s_end + config.LANE_CHANGE_OVERRUN_CM:
+            self._fail("the lane change did not reach the new lane")
+            return self.state, 0.0, 0.0
+        seen = self.mapped.corrected if posed else lane is not None
+        if self.phase in TURN_PHASES or crossing or seen:
             self._blind_since = None
         elif self._blind_since is None:
             self._blind_since = now
         elif now - self._blind_since > getattr(config, "LANE_CHANGE_BLIND_S", 1.0):
-            self._fail("camera lost the tape during the lane change")
+            self._fail("no believable lane reading during the lane change")
             return self.state, 0.0, 0.0
 
         if self.phase in TURN_PHASES:
@@ -759,12 +976,15 @@ class Planner:
                 self.relock_shift = sign * config.LANE_WIDTH_CM
                 held = self.hold_offset * lanepath.lane_scale()
                 self.path = lanepath.LanePath(self._odom, held, held, 5.0)
+                self.path.settling = True
                 self.turn = None
                 self.turn_command = 0.0
                 self.short_pass = False        # straight again: full duty steers more smoothly
+                self._follow_next = False      # a sharp pass settles onto its held position as before
                 self.phase = "settle"
                 self._phase_t0 = now
                 self._settle_since = None
+                self._settle_from = None
             return self.state, self._change_speed(obstacles), self._path_target()
 
         if self.phase == "shift":
@@ -779,7 +999,24 @@ class Planner:
                         destination_seen = lane.lane_confirmed and lane.lane_index == destination
                     else:
                         center = (destination + 0.5) * config.LANE_WIDTH_TRUE_CM
-                        destination_seen = abs(self.mapped.x-center) < config.LANE_WIDTH_TRUE_CM * config.MERGE_HANDOVER_FRACTION
+                        if getattr(config, "MERGE_PURSUIT", 0):
+                            # 2026-12-10 (user): merging by pure pursuit, the change is done once the
+                            # remembered position is near the new middle and the car has turned back straight.
+                            near = (abs(self.mapped.x-center) < config.MERGE_PURSUIT_DONE_CM
+                                    and abs(self.mapped.heading) < config.MERGE_PURSUIT_DONE_HEADING)
+                            # 2026-12-11 00:02 runs: the car came in at a shallow angle 3-5 cm out and was
+                            # stopped ("did not reach the new lane"). Past the curve's length, being in the
+                            # new lane is enough: lane following takes over, as with the curve.
+                            destination_seen = near or (self._odom >= self.path.s_end
+                                                        and abs(self.mapped.x-center) < config.LANE_WIDTH_TRUE_CM / 2)
+                        elif getattr(config, "MERGE_HANDOVER_AT_PATH_END", 0):
+                            # 2026-12-10 (user: "one direct motion"): follow the planned curve to its
+                            # end, which is the new lane's centre, pointing along it. Handing over 5 cm
+                            # short left the rest to one-line camera readings and slow settling.
+                            destination_seen = (self._odom >= self.path.s_end
+                                                and abs(self.mapped.x-center) < config.LANE_WIDTH_TRUE_CM / 2)
+                        else:
+                            destination_seen = abs(self.mapped.x-center) < config.LANE_WIDTH_TRUE_CM * config.MERGE_HANDOVER_FRACTION
                 else:
                     destination_seen = (self._last_offset is not None
                                         and abs(lane.offset - self._last_offset) > config.LANE_WIDTH_CM * 0.5)
@@ -793,11 +1030,18 @@ class Planner:
                     self.phase = "settle"
                     self._phase_t0 = now
                     self._settle_since = None
+                    self._settle_from = None
                     self.relock = True
                     self._last_offset = lane.offset if lane is not None else None
                     if self.path is not None:
                         self.relock_shift = self.path.x1
                         self.path.recenter()
+                        self.path.settling = True
+                    # 2026-12-10 (user: "the moment the car turns back from merging it should start lane
+                    # following"): with MERGE_FOLLOW_AT_CURVE_END the change ends on the next frame, once the
+                    # relock above has put the steering in the new lane's frame. No settling to the middle.
+                    self._follow_next = (self.path is not None
+                                         and bool(getattr(config, "MERGE_FOLLOW_AT_CURVE_END", 0)))
                     return self.state, self._change_speed(obstacles), self._path_target()
             else:
                 self._jump_frames = 0
@@ -816,39 +1060,72 @@ class Planner:
             return self.state, self._change_speed(obstacles), sign * config.LANE_WIDTH_CM * ramp
 
         destination = self.lane_index + int(sign)
+        offset = 0.0
+        # 2026-12-10 (user: after a merge the wheel on the side it came from rides on the yellow, every
+        # time): the car is ~16.5 cm across the wheels in a 19 cm lane, so "done" within 5-6 cm left a wheel
+        # on the line. A change that ends in a lane's middle now settles until within MERGE_CENTRE_CM.
+        centre_cm = getattr(config, "MERGE_CENTRE_CM", 0.0) if abs(self.hold_offset) < 0.5 else 0.0
+        done_cm = centre_cm or config.LANE_CHANGE_DONE_CM
+        done_camera_cm = centre_cm or config.LANE_CHANGE_DONE_CAMERA_CM
         if self.mapped is not None:
             offset = self.mapped.x - (destination + 0.5) * config.LANE_WIDTH_TRUE_CM - self.hold_offset
-            centered = abs(offset) < config.LANE_CHANGE_DONE_CM and abs(self.mapped.heading) < config.LANE_CHANGE_DONE_HEADING
+            centered = abs(offset) < done_cm and abs(self.mapped.heading) < config.LANE_CHANGE_DONE_HEADING
             # 2026-12-06: the pose alone declared a left merge done with the car still on the
             # yellow boundary (slipping inside wheel ran the odometer ahead); the follower then
             # centred on whichever pair the camera fitted, sometimes the lane just left. When the
             # camera has a confirmed lane it must agree: destination lane, and centred in it.
-            if centered and lane is not None and lane.lane_confirmed:
+            if centered and self.mapped.corrected and lane is not None and lane.lane_confirmed:
                 centered = (lane.lane_index == destination
-                            and abs(lane.offset) < config.LANE_CHANGE_DONE_CAMERA_CM)
+                            and abs(lane.offset) < done_camera_cm)
         else:
             centered = (lane is not None and lane.lane_confirmed and lane.lane_index == destination
-                        and abs(lane.offset) < config.LANE_CHANGE_DONE_CM
+                        and abs(lane.offset) < done_cm
                         and abs(lane.heading) < config.LANE_CHANGE_DONE_HEADING)
-        if (centered and (self.path is None or self._odom >= self.path.s_end)
+        camera_confirmed = (lane is not None and lane.lane_confirmed and lane.lane_index == destination
+                            and lane.left_lane_exists and lane.right_lane_exists
+                            and (self.mapped is None or self.mapped.corrected))
+        path_complete = self.path is None or self._odom >= self.path.s_end
+        # The next box can use this lane as its starting point as soon as the car is in it.
+        # Its planner will check the previous box's footprint even if it has not passed yet.
+        handoff = (self.avoiding and self._next_obstacle is not None and self.mapped is not None
+                   and abs(self.mapped.x - (destination + 0.5) * config.LANE_WIDTH_TRUE_CM)
+                   < config.LANE_CHANGE_DONE_CM)
+        settled = False
+        if (centered and (path_complete or camera_confirmed)
                 and yaw_rate is not None and abs(yaw_rate) < config.LANE_CHANGE_DONE_YAW_RATE):
             if self._settle_since is None:
                 self._settle_since = now
-            elif now - self._settle_since >= config.LANE_CHANGE_SETTLE_S:
-                self.lane_index += int(sign)
-                self.change_direction = None
-                self.phase = None
-                self._last_offset = None
-                self.path = None
-                if self.avoiding and self.lane_index == self.home_lane:
-                    self.avoiding = False      # merged back
-                    self.home_lane = None
-                    self.pass_obstacle = None
-                self._return_since = None
-                self._centred_since = None
-                return self._resume(lane, obstacles)
+            settled = handoff or now - self._settle_since >= config.LANE_CHANGE_SETTLE_S
         else:
             self._settle_since = None
+        # 2026-12-10: settling holds the course the change started on, so on a bend it never gets
+        # "centred" and drives straight across the lines. Once the car has been in the new lane for a
+        # while by a camera-backed position, lane following takes over and centres it round the bend.
+        if self._settle_from is None:
+            self._settle_from = self._odom
+        in_lane = (lane is not None and self.mapped is not None and self.mapped.corrected
+                   and abs(offset) < config.LANE_WIDTH_TRUE_CM / 2)
+        # Not centred yet: keep settling. Hand over off centre only after MERGE_SETTLE_MAX_CM (a bend, where
+        # settling never centres; 30 cm handed over 5-10 cm off on the straight mat).
+        if getattr(self, "_follow_next", False):
+            self._follow_next = False
+            settled = True
+        handover_cm = config.LANE_CHANGE_HANDOVER_CM
+        if centre_cm:
+            handover_cm = max(handover_cm, getattr(config, "MERGE_SETTLE_MAX_CM", handover_cm))
+        if settled or (path_complete and in_lane
+                       and self._odom - self._settle_from >= handover_cm):
+            self.lane_index += int(sign)
+            self.change_direction = None
+            self.phase = None
+            self._last_offset = None
+            self.path = None
+            if (self.avoiding and self.lane_index == self.home_lane
+                    and self.pass_obstacle is not None and self.pass_obstacle.passed):
+                self._finish_avoidance()
+            self._return_since = None
+            self._centred_since = None
+            return self._resume(lane, obstacles)
         return self.state, self._change_speed(obstacles), self._path_target()
 
     def merge_steering_blend(self):
@@ -862,6 +1139,30 @@ class Planner:
         if self.state == CHANGE_LANE and self.path is not None:
             return self._path_lane() if self.phase == "settle" else self.lane_index
         return None
+
+    def camera_rule(self):
+        """What the camera may do to the position estimate (see motionmap.LaneMapPose.update)."""
+        if self.state != CHANGE_LANE:
+            return None
+        if self.phase == "settle":
+            return "check"
+        # 2026-12-10: past the middle of a smooth crossing, two-line readings may correct the position,
+        # so the curve keeps steering until the car is really in the new lane (MERGE_CAMERA_LATE_SHIFT).
+        if (getattr(config, "MERGE_CAMERA_LATE_SHIFT", 0) and self.phase == "shift"
+                and isinstance(self.path, lanepath.LanePath) and self.mapped is not None
+                and self.change_direction is not None):
+            sign = -1 if self.change_direction == "left" else 1
+            start = (self.lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
+            if sign * (self.mapped.x - start) > config.LANE_WIDTH_TRUE_CM / 2:
+                return "check2"
+        return "off"
+
+    def follow_path(self):
+        """(curve, distance along the road) while a lane change has a smooth curve to follow, else None.
+        The curve is in the same lane's coordinates as merge_tracking_lane()."""
+        if self.state != CHANGE_LANE or not isinstance(self.path, lanepath.LanePath):
+            return None
+        return self.path, self._odom
 
     def _path_target(self):
         """The point on the planned curve one lookahead ahead of the car (the

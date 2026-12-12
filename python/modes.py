@@ -15,7 +15,6 @@ import time
 import traceback
 
 import car_link
-import steering
 import config
 import hardware
 import training_photos
@@ -33,17 +32,6 @@ MODES = collections.OrderedDict([
     ("web", ("Manual driving",
              "Drive with the buttons or WASD / arrow keys. Releasing stops the car.",
              False)),
-    ("heading_align", ("Heading align",
-                       "Spins in place until the car faces straight along the lane lines, "
-                       "then stops. Needs both boundaries of the current lane in view. "
-                       "Starts 3 s after Run.",
-                       True)),
-    ("turn_test", ("Turn test",
-                   "Calibrates turning. Spins in place +/-20 deg three times each way, "
-                   "then arcs, comparing encoder angle with camera heading. Prints the "
-                   "effective wheel base to set as WHEEL_BASE_CM. Car on the floor in a "
-                   "lane with both lines in view. Starts 3 s after Run.",
-                   True)),
     ("straight_test", ("Straight-line test",
                        "Drives 100 cm with both wheels at the same PWM and no correction, "
                        "then prints how far each went. Car on the floor. "
@@ -137,6 +125,26 @@ def heartbeat():
     """The web page calls this while it is open."""
     global _heartbeat
     _heartbeat = time.monotonic()
+
+
+def _middle_for(planner):
+    """The middle of the white lines, only while plainly following the lane it was worked out for."""
+    import vision
+    from planner import FOLLOW_LANE, SLOW
+    if planner.state not in (FOLLOW_LANE, SLOW) or planner.cornering:
+        return None
+    middle = vision.latest_middle()
+    return middle if middle is not None and middle["lane"] == planner.lane_index else None
+
+
+def _bend_for(planner):
+    """The lane middle laid down for a bend (vision.latest_bend), on the same terms as _middle_for."""
+    import vision
+    from planner import FOLLOW_LANE, SLOW
+    if planner.state not in (FOLLOW_LANE, SLOW) or planner.cornering:
+        return None
+    bend = vision.latest_bend()
+    return bend if bend is not None and bend["lane"] == planner.lane_index else None
 
 
 def set_lane_availability(left, right):
@@ -281,13 +289,8 @@ def _run_mode(name, stop_event):
     result = "finished"
     photos_done = None
     try:
-        if steering.STEERING_SERVO and name in ("heading_align", "turn_test"):
-            print("This mode spins the car in place, which a servo-steered car cannot do. "
-                  "Set STEERING_SERVO = False in steering.py to use it.")
-            result = "not possible with servo steering"
-        else:
-            photos_done = training_photos.start(name, stop_event)
-            _RUNNERS[name](stop_event)
+        photos_done = training_photos.start(name, stop_event)
+        _RUNNERS[name](stop_event)
         if stop_event.is_set():
             result = "stopped"
     except Exception:
@@ -341,13 +344,6 @@ def _run_web(stop_event):
     stop_event.wait()
 
 
-def _bend_duty_fraction(curvature):
-    start = 1.0 / config.BEND_SLOW_RADIUS_CM
-    tight = 1.0 / config.BEND_TIGHT_RADIUS_CM
-    severity = max(0.0, min(1.0, (curvature - start) / (tight - start)))
-    return 1.0 - severity * (1.0 - config.BEND_MIN_FRACTION)
-
-
 def _run_drive(stop_event, script=None):
     """Lane following. script (see mergetest.py) may press Left/Right itself
     through request(now, planner, lane), watch every tick through
@@ -357,9 +353,11 @@ def _run_drive(stop_event, script=None):
     import vision
     from controller import LaneFollower
     from corner import CornerTurn
-    from launch import Launcher
+    from ackermann import GyroTrim, angle_for_kappa, clamp_angle
+    from launch import Launcher, ObstacleThrottle, StallBoost
     from lidar import Lidar
     from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, Planner
+    from startup_view import StartupView
 
     import hardware
     from turnrate import TurnRate
@@ -370,6 +368,10 @@ def _run_drive(stop_event, script=None):
     follower = LaneFollower()
     cornering = CornerTurn()
     launcher = Launcher()
+    obstacle_throttle = ObstacleThrottle()
+    stall_boost = StallBoost()
+    startup_view = StartupView()
+    trim = GyroTrim()
     turn_rate = TurnRate()      # the turn rate the car is really making: gyro, camera as backup
     lidar = Lidar()
     vision.reset_lane_track()
@@ -388,9 +390,6 @@ def _run_drive(stop_event, script=None):
     odom_cm = 0.0
     previous_wheel_cm = None
     odom_t = time.monotonic()
-    bend_fraction = 1.0
-    applied_bend_fraction = 1.0
-    bend_frames = 0                 # consecutive frames showing a bend/corner ahead (STOP_AT_BEND)
     advance_path = False
     rec = _Recorder() if config.RECORD_DRIVE else None
     merge_prev_phase, merge_t0, merge_dir = None, None, None   # for the page stage banner
@@ -432,7 +431,8 @@ def _run_drive(stop_event, script=None):
         wheel_cm = car_link.wheel_cm()
         wheel_fresh = now - car_link.telemetry.get("t", 0) <= config.IMU_MAX_AGE_S
         mapped = local_pose.update(lane, inertial.yaw(now), wheel_cm, wheel_fresh,
-                                   planner.state == CHANGE_LANE or planner.avoiding)
+                                   planner.state == CHANGE_LANE or planner.avoiding,
+                                   camera=planner.camera_rule())
         if config.POSE_FROM_ENCODERS:
             drive_tel = car_link.telemetry
         else:
@@ -441,7 +441,7 @@ def _run_drive(stop_event, script=None):
                 if abs(ds) <= config.CAR_LENGTH_CM:
                     odom_cm += ds * math.cos(mapped.heading)
             elif advance_path:
-                odom_cm += config.NOMINAL_SPEED_CMPS * applied_bend_fraction * elapsed
+                odom_cm += config.NOMINAL_SPEED_CMPS * elapsed
             drive_tel = {"left_dist": odom_cm, "right_dist": odom_cm,
                          "estop": car_link.telemetry.get("estop")}
         previous_wheel_cm = wheel_cm if wheel_fresh else None
@@ -456,6 +456,8 @@ def _run_drive(stop_event, script=None):
         cam_time, cam_obstacles = vision.latest_obstacles()
         if now - cam_time >= config.CAMERA_OBSTACLE_STALE_S:
             cam_obstacles = ()
+        if now <= go_at + 2.5:
+            cam_obstacles = startup_view.observe(cam_obstacles, mapped, cam_time, now)
         for o in cam_obstacles:
             if o.lane_index is None or o.forward_cm is None:
                 continue
@@ -472,7 +474,12 @@ def _run_drive(stop_event, script=None):
             hint = planner.lane_index + 0.5
         else:
             hint = None
-        vision.set_lane_hint(hint)
+        tracking_lane = None
+        if not cornering.active and planner.state in (FOLLOW_LANE, SLOW):
+            tracking_lane = planner.lane_index
+        elif not cornering.active and planner.phase == "settle":
+            tracking_lane = planner.merge_tracking_lane()
+        vision.set_lane_hint(hint, tracking_lane)
         request = take_lane_request()
         if script is not None:
             request = script.request(now, planner, lane) or request
@@ -480,11 +487,16 @@ def _run_drive(stop_event, script=None):
             planner.request(request)
         state, speed, target = planner.update(lane, obstacles, drive_tel, ahead=ahead,
                                               yaw_rate=turn_rate.rate, objects=cam_obstacles,
-                                              wheel_cm=wheel_cm, mapped=mapped, turn_command=follower.turn_target)
+                                              wheel_cm=wheel_cm, mapped=mapped, turn_command=follower.turn_target,
+                                              obstacle_frame=cam_time)
         # Duty slider at 0: observe. Everything runs as if driving, and only the wheel command
         # below is zeroed. `speed` from the planner is a drive level (1 = base duty).
         observe = config.BASE_DUTY_PCT <= 0.0
         level = speed if speed > 0 else 0.0
+        # The least duty that still moves the car. Slowing down (not stopping) stays above it.
+        move_duty = min(config.BASE_DUTY_PCT, config.MOVE_DUTY_MIN_PCT)
+        if level > 0 and config.BASE_DUTY_PCT > 0:
+            level = max(level, move_duty / config.BASE_DUTY_PCT)
         if (planner.state != IDLE and level > 0 and config.DRIVE_RAMP_S > 0
                 and not config.LAUNCH_ENABLED):     # the launch ramp replaces this one
             # Ease into the drive: the caster swings the nose hardest when the
@@ -492,32 +504,16 @@ def _run_drive(stop_event, script=None):
             ramp = min(1.0, (now - go_at) / config.DRIVE_RAMP_S)
             level *= config.DRIVE_RAMP_START + (1.0 - config.DRIVE_RAMP_START) * max(0.0, ramp)
         base_duty = config.BASE_DUTY_PCT * level
-        if lane is not None:
-            wanted_fraction = _bend_duty_fraction(lane.bend_curvature)
-            bend_fraction = min(wanted_fraction, bend_fraction + config.BEND_RELEASE_PER_S * elapsed)
-        # Stop short of a bend or corner instead of driving it (short test straights).
-        if config.STOP_AT_BEND and lane is not None and planner.state in (FOLLOW_LANE, SLOW, CHANGE_LANE) \
-                and not planner.avoiding and not cornering.active:
-            short = lane.ahead_cm is not None and lane.ahead_cm < config.STOP_AT_BEND_AHEAD_CM
-            tight = lane.bend_curvature >= 1.0 / max(config.STOP_AT_BEND_RADIUS_CM, 1.0)
-            corner_near = lane.corner is not None and lane.corner.distance_cm < config.STOP_AT_BEND_AHEAD_CM
-            bend_frames = bend_frames + 1 if (short or tight or corner_near) else 0
-            if bend_frames >= config.STOP_AT_BEND_FRAMES:
-                car_link.set_wheel_speeds(0.0, 0.0)
-                why = (f"corner {lane.corner.distance_cm:.0f} cm ahead" if corner_near
-                       else f"tape ends {lane.ahead_cm:.0f} cm ahead" if short
-                       else f"bend of radius {1.0 / max(lane.bend_curvature, 1e-6):.0f} cm ahead")
-                detail = f"stopped: {why}"
-                print(f"Lane following: stopped, {why} (STOP_AT_BEND)")
-                break
-        elif lane is not None:
-            bend_frames = 0
-        # Slow without dropping below the configured motor breakaway threshold.
-        bend_duty = max(min(base_duty, config.DUTY_MIN_PCT), base_duty * bend_fraction)
-        applied_bend_fraction = bend_duty / base_duty if base_duty > 0 else 1.0
-        base_duty = bend_duty
-        # The nominal speed only turns path curvature into a wanted turn rate.
-        nominal = config.NOMINAL_SPEED_CMPS * applied_bend_fraction if level > 0 else 0.0
+        forward_speed = 0.5 * (car_link.telemetry["left_speed"] + car_link.telemetry["right_speed"])
+        # 2026-12-10 (user): no braking for the box while changing lane round it (TURN_KEEP_SPEED);
+        # an infinite distance also resets the throttle. The planner's own too-close stops still apply.
+        keep_speed = getattr(config, "TURN_KEEP_SPEED", 0) and planner.state == CHANGE_LANE
+        close_duty = obstacle_throttle.apply(
+            base_duty if wheel_fresh else 0.0,
+            float("inf") if keep_speed else planner.approach_distance, forward_speed, elapsed)
+        if close_duty is not None:
+            base_duty = close_duty
+        nominal = config.NOMINAL_SPEED_CMPS if level > 0 else 0.0
         # Which turn rate is the car making? Gyro first, camera as backup; the gyro's rest offset
         # is learned while the wheels are stopped (before GO, or observing).
         still = planner.state == IDLE or observe or base_duty <= 0.0
@@ -530,62 +526,44 @@ def _run_drive(stop_event, script=None):
         merge_blend = planner.merge_steering_blend()
         merge_lane = planner.merge_tracking_lane()
         gain_scale = config.MERGE_SHARPNESS if merge_blend and planner.path is None else 1.0
-        forward_speed = 0.5 * (car_link.telemetry["left_speed"] + car_link.telemetry["right_speed"])
         was_cornering = cornering.active
         turn = cornering.update(
             lane, car_link.telemetry, measured, turn_rate.source, elapsed,
-            # The corner has its own duty; the bend slowdown would take it below what turns.
             base_duty=0.0 if observe else config.BASE_DUTY_PCT * level,
             moving=advance_path and not observe,
-            allowed=planner.state in (FOLLOW_LANE, SLOW) and not follower.lane_lost
-                    and not config.STOP_AT_BEND,
-            steer=follower._turn_wheels, lane_index=planner.lane_index)
+            allowed=planner.state in (FOLLOW_LANE, SLOW) and not follower.lane_lost,
+            steer=follower.steer, lane_index=planner.lane_index)
         planner.cornering = cornering.active
         if was_cornering and not cornering.active and turn is None:
             follower.reset()                # back to the camera, with a fresh lock on the new lane
-            bend_fraction = 1.0
         left, right = turn if turn is not None else follower.update(
             lane, nominal, target, telemetry=drive_tel, now=now, relock=planner.relock,
             gain_scale=gain_scale, merge_blend=merge_blend,
-            turn_meas=measured, base_duty=base_duty, merge_lane=merge_lane,
+            base_duty=base_duty, merge_lane=merge_lane,
             relock_shift=planner.relock_shift,
+            path=planner.follow_path(),
             mapped=mapped, forward_speed=max(0.0, min(config.WEB_MAX_SPEED, forward_speed)),
+            middle=_middle_for(planner),
+            bend=_bend_for(planner), odometer=(wheel_cm if wheel_fresh else None, inertial.yaw(now)),
             gyro_yaw_rate=measured if turn_rate.source == "imu" else None)
-        sharp = planner.turn_wheels(follower._turn_wheels, measured, 0.0 if observe else base_duty, elapsed)
+        sharp = planner.turn_wheels(follower.steer, 0.0 if observe else base_duty,
+                                     measured if turn_rate.source == "imu" else None)
         if sharp is not None:
             left, right = sharp
-            follower.turn_target = planner.turn_command
         if observe or base_duty <= 0.0:
             launcher.reset()
-        elif sharp is not None or (turn is not None and cornering.rotating):
-            # A turn adds its own duty when the car is stuck. The launch ramp would instead drive
-            # both wheels forward, at the box or past the corner.
+        elif close_duty is not None:
             launcher.skip(car_link.telemetry)
         else:
             left, right = launcher.apply(left, right, car_link.telemetry, elapsed)
             if launcher.holding:
                 follower.hold_turn()
                 cornering.hold_turn()
-        if steering.STEERING_SERVO:
-            # The two places that turned by driving one wheel become full-lock arcs: both wheels
-            # take the outer wheel's duty (with its stall boost) and the servo does the turning.
-            if sharp is not None and planner.turn_command and planner.phase != "straight":
-                follower.servo = 1.0 if planner.turn_command > 0 else -1.0
-                left = right = max(left, right)
-            elif sharp is None and turn is not None and cornering.rotating:
-                # Steer the corner at the wanted rotation rate, not full lock: the arc radius is then
-                # speed / rate (Ackermann: tan(delta) = omega * wheelbase / v), so a slower corner duty or a
-                # higher CORNER_RATE tightens it. The gyro shortfall adds a little more lock (2026-12-08).
-                v = max(15.0, forward_speed)
-                wanted = max(0.0, getattr(cornering, "_rotation_rate", config.CORNER_RATE))
-                delta = math.atan(wanted * steering.WHEELBASE_CM / v)
-                lock = math.radians(steering.MAX_STEER_RIGHT_DEG if cornering.direction > 0 else steering.MAX_STEER_LEFT_DEG)
-                frac = delta / max(lock, 1e-3)
-                if measured is not None:
-                    frac += steering.CORNER_SERVO_KFB * (wanted - abs(measured))
-                frac = max(0.0, min(1.0, frac))
-                follower.servo = -frac if cornering.direction > 0 else frac
-                left = right = max(left, right)
+        if observe or base_duty <= 0.0 or planner.stop_reason or launcher.holding:
+            stall_boost.reset()
+        else:
+            # 2026-12-10 (user): at least MOVE_DUTY_MIN_PCT while driving; if stuck, push harder until it moves.
+            left, right = stall_boost.apply(left, right, car_link.telemetry, elapsed)
         if planner.stop_reason:
             left = right = level = 0.0
         # While ramping up from rest the car is not travelling yet.
@@ -593,18 +571,12 @@ def _run_drive(stop_event, script=None):
         if observe or base_duty <= 0.0:
             car_link.set_duty(0.0, 0.0)             # left/right stay as "what it would send"
         else:
-            # The right motor gives nothing below ~55-60 % (PCB pin 9 path, 2026-12-05): a small
-            # positive ask is raised to a duty it can act on, so the turn-rate loop sees a response
-            # instead of a dead zone followed by a lurch. 0 stays 0 (one-wheel turns).
-            if steering.STEERING_SERVO:
-                # No per-wheel floors: they existed to keep a wheel difference honest.
-                car_link.set_steered_duty(left, right, follower.servo)
-            else:
-                if 0.0 < right < config.RIGHT_DUTY_FLOOR_PCT:
-                    right = config.RIGHT_DUTY_FLOOR_PCT
-                if 0.0 < left < config.LEFT_DUTY_FLOOR_PCT:
-                    left = config.LEFT_DUTY_FLOOR_PCT
-                car_link.set_duty(left, right)
+            # Curvature -> front wheel angle, plus the gyro's small correction once rolling.
+            # The sharp-pass controller already uses gyro feedback.
+            rolling = not launcher.holding and sharp is None and not (turn is not None and cornering.rotating)
+            correction = trim.update(forward_speed if rolling else 0.0, follower.kappa_cmd,
+                                     measured if turn_rate.source == "imu" else None, elapsed)
+            car_link.drive(max(left, right), clamp_angle(angle_for_kappa(follower.kappa_cmd) + correction))
         turn_info.update(wanted=follower.turn_target, measured=turn_rate.rate, source=turn_rate.source)
         if (config.PLAN_SHOW and planner.state != IDLE and turn is None
                 and (not follower.lane_lost or follower.aim is not None)):
@@ -616,14 +588,32 @@ def _run_drive(stop_event, script=None):
                 pose.theta if pose.locked else 0.0, config.PURE_PURSUIT_LOOKAHEAD_CM)
             if follower.aim is not None:
                 look = list(follower.aim)       # exactly what the controller steers at
+            if follower.bend_used and follower.bend_points is not None:
+                pts = [[float(x), float(z)] for x, z in follower.bend_points if z > -5.0]
+            tracking_lane = None
+            if planner.state in (FOLLOW_LANE, SLOW):
+                tracking_lane = planner.lane_index
+            elif planner.phase == "settle":
+                tracking_lane = planner.merge_tracking_lane()
             lanepath.publish({"t": time.monotonic(), "pts": pts, "look": look, "edges": edges,
                               "state": planner.state, "phase": planner.phase,
+                              "tracking_lane": tracking_lane,
                               "length_cm": planner.path.length if planner.path else 0.0,
                               "observe": observe,
                               "hud": {"pose_x": pose.x, "pose_theta": pose.theta,
                                       "target": follower.target, "trim": follower.trim,
                                       "omega": follower.omega, "kappa": follower.kappa,
                                       "left": left, "right": right}})
+        elif config.PLAN_SHOW and turn is not None and cornering.phase is not None:
+            pose = follower.pose
+            lanepath.publish({"t": time.monotonic(), "look": None, "edges": [], "observe": observe,
+                              "pts": lanepath.corner_path(cornering.phase, cornering.to_turn, cornering.direction,
+                                                          cornering.turned, cornering.target,
+                                                          cornering._radius(cornering.direction)),
+                              "state": "CORNER", "phase": cornering.phase, "length_cm": 0.0,
+                              "hud": {"pose_x": pose.x, "pose_theta": pose.theta, "target": follower.target,
+                                      "trim": follower.trim, "omega": follower.turn_target,
+                                      "kappa": follower.kappa_cmd, "left": left, "right": right}})
         elif follower.lane_lost or turn is not None:
             lanepath.publish(None)
         if rec is not None and planner.state != IDLE:
@@ -645,7 +635,9 @@ def _run_drive(stop_event, script=None):
 
         # The run ends when the lane stays gone: the tape ran out, or the car
         # was picked up. Otherwise it would sit and resume when lines reappear.
-        if planner.state != IDLE and lane is None and not cornering.active and not (mapped and merge_lane is not None):
+        # Not while a bend is followed along its laid-down middle: the lines go out of view there.
+        if (planner.state != IDLE and lane is None and not cornering.active and not follower.bend_used
+                and not (mapped and merge_lane is not None)):
             if lost_since is None:
                 lost_since = now
             elif now - lost_since > config.DRIVE_END_LOST_S:
@@ -681,12 +673,14 @@ def _run_drive(stop_event, script=None):
             changing += " [observe: wheels off]"
         if launcher.holding:
             changing += f" [starting: duty {launcher.duty:.0f}%]"
-        if applied_bend_fraction < 0.99:
-            changing += f" [bend duty {base_duty:.0f}%]"
         got = "none" if turn_rate.rate is None else f"{turn_rate.rate:+.2f} ({turn_rate.source})"
         rates = f"turn want {follower.turn_target:+.2f} got {got} rad/s"
         if planner.avoiding:
             changing += f" avoiding (home lane {planner.home_lane})"
+        if getattr(follower, "middle_used", False):
+            changing += " [white-line aim]"
+        if follower.bend_used:
+            changing += f" [bend path {'right' if follower.bend_direction > 0 else 'left'}]"
         detail = (f"lane {planner.lane_index} | {state}{changing} | {seen} | "
                   f"{pose_txt} | {rates} trim {follower.trim:+.1f} | "
                   f"rejected {follower.rejected} | "
@@ -708,16 +702,25 @@ def _run_drive(stop_event, script=None):
             merge_t0 = None
         merge_prev_phase = phase
         if cornering.active:
-            stage_name = "CORNER"
+            side = "RIGHT" if cornering.direction > 0 else "LEFT"
+            if cornering.phase == "approach":
+                stage_name = f"CORNER AHEAD {side}: turning in {max(0.0, cornering.to_turn):.0f} cm"
+            elif cornering.phase == "turn":
+                stage_name = (f"TURNING {side}: {math.degrees(cornering.turned):.0f} of "
+                              f"{math.degrees(cornering.target):.0f} deg")
+            else:
+                stage_name = f"AFTER THE {side} TURN: finding the lane"
         elif phase:
             stage_name = f"MERGE {str(planner.change_direction).upper()}: {phase}"
         elif planner.state == IDLE:
             stage_name = "waiting"
         elif follower.lane_lost and speed > 0:
             stage_name = "LANE LOST"
+        elif follower.bend_used:
+            stage_name = f"BEND {'RIGHT' if follower.bend_direction > 0 else 'LEFT'}: following the laid path"
         else:
             stage_name = f"FOLLOWING lane {planner.lane_index}"
-        stage.update(name=stage_name, lane=planner.lane_index,
+        stage.update(name=stage_name, turning=cornering.phase if cornering.active else None, lane=planner.lane_index,
                      camera_cm=None if lane is None else round(lane.offset, 1),
                      camera_lane=None if lane is None else lane.lane_index,
                      pose_cm=round(pose.x, 1) if pose.locked else None)
@@ -725,6 +728,7 @@ def _run_drive(stop_event, script=None):
             last_print = now
             print(detail)
     set_lane_availability(False, False)
+    vision.set_lane_hint(None)
     take_lane_request()
     turn_info.update(wanted=None, measured=None, source="none")
     lanepath.publish(None)
@@ -740,103 +744,6 @@ def _run_merge_test(stop_event):
         _run_drive(stop_event, script=mergetest.MergeTest(**opts))
     finally:
         config.AUTO_AVOID = auto
-
-
-def _run_heading_align(stop_event):
-    """Spin until camera heading is ~0 (nose parallel to the lane), then stop."""
-    global detail
-    import vision
-
-    vision.reset_lane_track()
-    go_at = time.monotonic() + config.DRIVE_START_DELAY_S
-    print(f"Heading align starts in {config.DRIVE_START_DELAY_S:.0f} s. "
-          "Point the camera at the red and yellow lines.")
-    last_id = None
-    last_print = 0.0
-    heading = None
-    good_since = None
-    lost_since = None
-    done = False
-
-    while not stop_event.is_set():
-        wait_until = time.monotonic() + 0.3
-        while not stop_event.is_set():
-            frame_id, frame_time, lane, _ = vision.latest()
-            if frame_id != last_id or time.monotonic() > wait_until:
-                break
-            time.sleep(0.005)
-        if stop_event.is_set():
-            break
-        now = time.monotonic()
-        if frame_id == last_id or now - frame_time > 0.3:
-            lane = None
-        last_id = frame_id
-
-        if now < go_at:
-            car_link.set_wheel_speeds(0.0, 0.0)
-            detail = f"starting in {max(0.0, go_at - now):.1f} s"
-            if now - last_print > 0.5:
-                last_print = now
-                print(detail)
-            continue
-
-        if done:
-            car_link.set_wheel_speeds(0.0, 0.0)
-            detail = (f"aligned | head {heading:+.2f} rad "
-                      f"({heading * 57.3:+.0f} deg)")
-            break
-
-        # Prefer both boundaries: vanishing-point heading is much more reliable then.
-        if lane is not None and lane.left_lane_exists and lane.right_lane_exists:
-            raw = max(-config.LANE_MAX_HEADING,
-                      min(config.LANE_MAX_HEADING, lane.heading))
-            if heading is None:
-                heading = raw
-            else:
-                a = config.HEADING_ALIGN_FILTER
-                heading = (1.0 - a) * heading + a * raw
-            lost_since = None
-        else:
-            if lost_since is None:
-                lost_since = now
-            if lost_since is not None and now - lost_since > config.HEADING_ALIGN_LOST_S:
-                car_link.set_wheel_speeds(0.0, 0.0)
-                detail = "LANE_LOST — need both red and yellow lines"
-                if now - last_print > 0.5:
-                    last_print = now
-                    print(detail)
-                # Keep waiting; user can re-aim the car. Don't exit as failed.
-            else:
-                car_link.set_wheel_speeds(0.0, 0.0)
-                detail = "waiting for both lane lines"
-            continue
-
-        if abs(heading) <= config.HEADING_ALIGN_DONE:
-            if good_since is None:
-                good_since = now
-            car_link.set_wheel_speeds(0.0, 0.0)
-            if now - good_since >= config.HEADING_ALIGN_SETTLE_S:
-                done = True
-                print(f"Heading align: done (head {heading:+.3f} rad).")
-            detail = (f"settling | head {heading:+.2f} rad "
-                      f"({heading * 57.3:+.0f} deg)")
-        else:
-            good_since = None
-            # heading > 0 (nose right of lane) -> spin left: left back, right forward.
-            spin = max(-config.HEADING_ALIGN_MAX_SPEED,
-                       min(config.HEADING_ALIGN_MAX_SPEED,
-                           config.HEADING_ALIGN_KP * heading))
-            left, right = -spin, spin
-            car_link.set_wheel_speeds(left, right)
-            detail = (f"aligning | head {heading:+.2f} rad "
-                      f"({heading * 57.3:+.0f} deg) | "
-                      f"L {left:+.1f} R {right:+.1f} cm/s")
-
-        if now - last_print > 0.5:
-            last_print = now
-            print(detail)
-
-    car_link.set_wheel_speeds(0.0, 0.0)
 
 
 class _Recorder:
@@ -858,7 +765,7 @@ class _Recorder:
                        "state,turn,rejected,duty_left,duty_right,"
                        "turn_wanted,turn_measured,turn_source,turn_gyro,turn_camera,gyro_bias,duty_diff,"
                        "left_dist,right_dist,corner_phase,corner_to_turn,corner_turned_deg,"
-                       "corner_seen_cm,corner_seen_dir\n")
+                       "corner_seen_cm,corner_seen_dir,white_aim,bend_path\n")
         self.t0 = time.monotonic()
         self.count = 0
         self.last_saved = None
@@ -890,22 +797,13 @@ class _Recorder:
                        f"{state},{follower.omega:.3f},{follower.rejected},{left:.2f},{right:.2f},"
                        f"{follower.turn_target:.3f},{num(turn_rate.rate, '.3f')},{turn_rate.source},"
                        f"{num(turn_rate.raw, '.3f')},{num(cam, '.3f')},{turn_rate.bias:.4f},"
-                       f"{follower.turn_diff:.2f},"
+                       f"{follower.kappa_cmd:.4f},"
                        f"{car_link.telemetry['left_dist']:.1f},{car_link.telemetry['right_dist']:.1f},"
                        f"{cornering.phase or ''},{cornering.to_turn:.1f},{cornering.turned * 57.2958:.1f},"
                        f"{'' if sight is None else format(sight.distance_cm, '.1f')},"
-                       f"{'' if sight is None else sight.direction}\n")
+                       f"{'' if sight is None else sight.direction},"
+                       f"{int(follower.middle_used)},{follower.bend_direction if follower.bend_used else ''}\n")
         self.csv.flush()
-
-
-def _run_turn_test(stop_event):
-    import turntest
-
-    def show(text):
-        global detail
-        detail = text
-
-    turntest.run(stop_event, on_progress=show)
 
 
 def _run_straight(stop_event):
@@ -952,7 +850,7 @@ def _run_one_motor(stop_event):
         opts = one_motor_options()
         duty = opts["duty"] * (1.0 if opts["direction"] == "forward" else -1.0)
         left, right = (duty, 0.0) if opts["wheel"] == "left" else (0.0, duty)
-        car_link.set_duty(left, right)
+        car_link.set_wheels_raw(left, right)
         now = time.monotonic()
         if (opts["wheel"], duty) != last:
             last = (opts["wheel"], duty)
@@ -972,8 +870,6 @@ _RUNNERS = {
     "web": _run_web,
     "drive": _run_drive,
     "merge_test": _run_merge_test,
-    "heading_align": _run_heading_align,
-    "turn_test": _run_turn_test,
     "straight_test": _run_straight,
     "duty_test": _run_duty,
     "lidar_test": _run_lidar,

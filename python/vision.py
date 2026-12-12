@@ -9,6 +9,8 @@ through here.
 import json
 import math
 import tempfile
+import copy
+import queue
 import threading
 import time
 from pathlib import Path
@@ -17,24 +19,43 @@ import config
 import birdseye
 import lanepath
 from motionmap import inertial
+from startup_view import lane_coverage
 
 _lock = threading.Lock()
-_lane_hint = {"pos": None, "t": 0.0}   # where the drive loop's pose says the car is, in lane widths
+_lane_hint = {"pos": None, "lane": None, "t": 0.0}  # position in lane widths and the planner's lane ID
 
 
-def set_lane_hint(pos):
+def latest_middle():
+    """The middle of the white lines for the planner's lane: {time, lane, quality, look}, or None.
+    look is the point to steer at, (cm right, cm ahead) of the camera, or None."""
+    with _lock:
+        return _state.get("middle")
+
+
+def latest_bend():
+    """The lane middle laid down on the wheel-and-gyro map (bend_path.BendPath.update) for the planner's
+    lane, plus {time, lane, odometer}: the (wheel cm, gyro yaw) its points are placed for. Or None."""
+    with _lock:
+        return _state.get("bend")
+
+
+def set_lane_hint(pos, tracking_lane=None):
     """Tell the detector where the car is across the course (lane widths from the left edge), or
     None. Fresh for 0.5 s. Used to break the tie when only one tape colour is in view."""
     with _lock:
         _lane_hint["pos"] = None if pos is None else float(pos)
+        _lane_hint["lane"] = tracking_lane
         _lane_hint["t"] = time.monotonic()
 _state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
-          "birdseye": None, "obstacles": [], "obstacle_mask": None,
-          "obstacle_debug": {}, "brightness": None, "brightness_time": 0.0,
+          "birdseye": None, "tapemap": None, "obstacles": [], "obstacle_mask": None,
+          "obstacle_debug": {}, "color_preview": None, "brightness": None, "brightness_time": 0.0,
           "scene": None}
 _stream_wanted = 0.0      # monotonic time the camera video was last asked for
 _birdseye_wanted = 0.0    # monotonic time the top-down view was last asked for
+_map_wanted = 0.0         # the same for the tape map
+_map_clear = False
 _mask_wanted = 0.0        # monotonic time the obstacle mask preview was last asked for
+_color_preview_wanted = 0.0
 _started = False
 _reset_track = False
 _calibration_lock = threading.Lock()
@@ -127,7 +148,8 @@ def _scene_geometry(detector, obstacles, frame, captured_at):
             if line is None or id(line) in seen:
                 continue
             seen.add(id(line))
-            samples = line.points or ((line.y_bottom, line.x_at(line.y_bottom)),
+            # 2026-12-09: the traced bend beyond the straight fit, when there is one
+            samples = getattr(line, 'curve_points', ()) or line.points or ((line.y_bottom, line.x_at(line.y_bottom)),
                                       (line.y_top, line.x_at(line.y_top)))
             points = [point for y, x in samples
                       if (point := detector._to_floor(x, y, w, h, pose)) is not None
@@ -149,6 +171,7 @@ def _scene_geometry(detector, obstacles, frame, captured_at):
                       if obj.lateral_cm is not None and obj.forward_cm is not None
                       and 0 < obj.forward_cm <= config.BIRDSEYE_RANGE_CM])
     return {"t": captured_at, "lines": lines, "lanes": lane_guides, "objects": objects,
+            "lane_coverage": lane_coverage(info, obstacles, w, h),
             "tape_css": {k: v[1] for k, v in getattr(config, "TAPE_DISPLAY", {}).items()},
             "range": config.BIRDSEYE_RANGE_CM,
             "car": [config.CAR_WIDTH_CM, config.CAR_LENGTH_CM]}
@@ -182,6 +205,20 @@ def latest_birdseye():
         return _state["birdseye"]
 
 
+def latest_tapemap():
+    """The newest tape-map JPEG. Asking for it keeps it being drawn."""
+    global _map_wanted
+    with _lock:
+        _map_wanted = time.monotonic()
+        return _state["tapemap"]
+
+
+def clear_tapemap():
+    global _map_clear
+    with _lock:
+        _map_clear = True
+
+
 def latest_obstacles():
     """(frame_time, obstacles nearest first) from the newest frame."""
     with _lock:
@@ -202,13 +239,79 @@ def latest_obstacle_mask():
         return _state["obstacle_mask"]
 
 
+def latest_color_preview():
+    """Keep the calibration preview active while the browser is reading it."""
+    global _color_preview_wanted
+    with _lock:
+        _color_preview_wanted = time.monotonic()
+        return _state["color_preview"]
+
+
 def camera_ok():
     with _lock:
         return _state["jpeg"] is not None
 
 
+def _draw_views(cv2, birdseye, job):
+    """The page's pictures for one frame: {_state key: JPEG bytes}."""
+    frame, detector, obstacles, lane, model, top_watched, mask_watched, color_watched = job
+    def jpeg(image, quality=None):
+        ok, buf = cv2.imencode(".jpg", image, [] if quality is None else [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        return buf.tobytes() if ok else None
+    views = {}
+    if mask_watched:
+        views["obstacle_mask"] = jpeg(obstacles.preview(frame), 60)
+    if color_watched:
+        preview = cv2.convertScaleAbs(frame, alpha=0.2)
+        if detector.debug is not None:
+            roi = preview[detector.debug["roi_top"]:]
+            for mask_name, color in (("left_mask", "red"), ("right_mask", "yellow")):
+                roi[detector.debug[mask_name] > 0] = config.TAPE_DISPLAY[color][2]
+        if obstacles.mask is not None:
+            preview[obstacles.mask > 0] = (0, 140, 255)
+        views["color_preview"] = jpeg(preview)
+    shown = detector.draw(frame) if config.SHOW_LANES else frame.copy()
+    if config.SHOW_OBSTACLES:
+        shown = obstacles.draw(shown)
+    plan = lanepath.current() if config.PLAN_SHOW else None
+    if top_watched:
+        # Warped before the camera-only overlays (path, aim, text)
+        # go on; the top-down view draws its own: the fitted lane
+        # lines carried to the car, then the planned path and aim.
+        top_img = birdseye.render(shown, detector)
+        lanepath.draw_lane_lines(top_img, detector, birdseye, frame.shape[1], frame.shape[0], lane)
+        views["birdseye"] = jpeg(lanepath.draw_birdseye(top_img, plan, birdseye), 60)
+    if plan is not None:
+        shown = lanepath.draw_camera(shown, plan, detector)
+    shown = lanepath.draw_hud(shown, plan, lane, detector)
+    shown = lanepath.draw_steer(shown, plan)
+    if config.LANE_MODEL_ON_CAMERA and model is not None:
+        shown = model.draw(cv2, shown)
+    views["jpeg"] = jpeg(shown, 60)
+    return views
+
+
+def _draw_loop(cv2, birdseye, jobs, stats):
+    """Draw the newest handed-over frame, off the camera loop."""
+    failed = False
+    while True:
+        job = jobs.get()
+        started = time.monotonic()
+        try:
+            views = _draw_views(cv2, birdseye, job)
+            with _lock:
+                _state.update({key: value for key, value in views.items() if value is not None})
+        except Exception as exc:
+            if not failed:
+                failed = True
+                import traceback
+                print(f"Drawing the video failed: {exc}\n" + traceback.format_exc().rstrip())
+        stats["drawn"] += 1
+        stats["draw"] += time.monotonic() - started
+
+
 def _loop():
-    global _reset_track
+    global _reset_track, _map_clear
     from camera import Camera
     from lane_detector import LaneDetector
     from obstacle_detector import ObstacleDetector
@@ -219,6 +322,26 @@ def _loop():
     cv2.setNumThreads(1)     # on the 4-core board the camera's own image processing already uses the
                              # cores; OpenCV's worker threads just queue behind it (relative-colour step 20 -> 8 ms)
     from birdseye import BirdsEye
+    from lane_tracker import LaneTracker
+    from middle_line import MiddleLine
+    middle_line = MiddleLine()
+    from bend_path import BendPath
+    bends, bends_failed = BendPath(), False
+    from turn_memory import TurnMemory, floor_pose
+    import corner
+    import numpy as np
+    import car_link
+    from tapemap import TapeMap
+    tapes = TapeMap()
+    lane_tracker = LaneTracker(config.LANE_WIDTH_TRUE_CM, config.PURE_PURSUIT_LOOKAHEAD_CM)
+    turn_memory = TurnMemory()
+    map_failed = False
+    last_map = 0.0
+    from lane_model import LaneModel
+    from tape_lines import TapeLines, FrameLines
+    tape_lines, lines_failed = TapeLines(), False
+    frame_lines, frame_lines_failed = FrameLines(), False
+    model, model_failed = LaneModel(), False
     detector = LaneDetector()
     obstacles = ObstacleDetector()
     birdseye = BirdsEye()
@@ -227,7 +350,9 @@ def _loop():
     last_brightness = 0.0
     last_scene = 0.0
     stats = {"n": 0, "t0": time.monotonic(), "detect": 0.0, "obst": 0.0,
-             "draw": 0.0, "since_read": 0.0}
+             "draw": 0.0, "drawn": 0, "since_read": 0.0}
+    jobs = queue.Queue(maxsize=1)
+    threading.Thread(target=_draw_loop, args=(cv2, birdseye, jobs, stats), daemon=True).start()
     while True:
         try:
             frame = camera.read()
@@ -255,11 +380,13 @@ def _loop():
             elif do_reset:
                 detector.reset_track()
             with _lock:
-                hint = _lane_hint['pos'] if time.monotonic() - _lane_hint['t'] < 0.5 else None
+                hint_fresh = time.monotonic() - _lane_hint["t"] < 0.5
+                hint = _lane_hint["pos"] if hint_fresh else None
+                tracking_lane = _lane_hint["lane"] if hint_fresh else None
             detector.expected_pos = hint
             lane = detector.detect(frame, hue_offset=offset)
             t_detect = time.monotonic()
-            found = obstacles.detect(frame, detector, lane=lane, hue_offset=offset)
+            found = obstacles.detect(frame, detector, lane=lane)
             t_obst = time.monotonic()
             inertial.observe(lane, found, t_obst)
             scene = None
@@ -277,72 +404,164 @@ def _loop():
                 _state["obstacles"] = found
                 _state["obstacle_debug"] = obstacles.debug
                 _state["frame"] = frame
-                if scene is not None:
-                    _state["scene"] = scene
                 now = time.monotonic()
                 video_watched = now - _stream_wanted < 2.0
                 top_watched = now - _birdseye_wanted < 2.0
                 mask_watched = now - _mask_wanted < 2.0
+                color_watched = now - _color_preview_wanted < 2.0
                 need_first_jpeg = _state["jpeg"] is None
 
-            # The overlay and JPEGs are only for the page. Skip them when
-            # nothing is watching (the first one is always made, so
-            # camera_ok() turns true).
-            jpeg = mask_jpeg = top = None
-            draw_due = now - last_draw >= 1.0 / config.STREAM_FPS
-            drew = need_first_jpeg or ((video_watched or top_watched or mask_watched) and draw_due)
-            if drew:
+            # The tape map is only for the page too, but it has to follow every frame to keep its memory.
+            # Its own errors must not stop the lane being published.
+            try:
+                with _lock:
+                    if _map_clear:
+                        tapes.clear()
+                        lane_tracker.clear()
+                        turn_memory.clear()
+                        tape_lines.clear()
+                        frame_lines.clear()
+                        bends.clear()
+                        _map_clear = False
+                    map_watched = now - _map_wanted < 2.0
+                if do_reset:
+                    lane_tracker.clear()
+                    turn_memory.clear()
+                    tape_lines.clear()
+                    frame_lines.clear()
+                    bends.clear()
+                tapes.move(car_link.telemetry, inertial.yaw(now), now)
+                debug = detector.debug
+                if debug is not None:
+                    tapes.see(np, (debug["left_mask"], debug["right_mask"]), debug["roi_top"],
+                              frame.shape[1], frame.shape[0], (detector.horizon_row, detector.lane_width_px))
+                else:
+                    tapes.now_seen.clear()
+                if scene is not None:
+                    # The white lines. From the newest frame when WHITE_LINES_FROM_FRAME; the map's squares and
+                    # splines (slower to appear) are then only worked out for the white-line steering.
+                    direct = config.WHITE_LINES_FROM_FRAME and config.FLOOR_POSE and not frame_lines_failed
+                    traces = []
+                    if not direct:
+                        traces = tapes.traces(cv2, np)
+                        # Kept between frames as splines. A failure falls back to the raw traces.
+                        if config.TAPE_LINES_SPLINE and not tapes.note and not lines_failed:
+                            try:
+                                traces = tape_lines.update(traces, tapes.camera(), tapes.driven)
+                            except Exception as exc:
+                                lines_failed = True
+                                print(f"Spline tape lines stopped working: {exc!r}")
+                    shown_lines = traces
+                    if direct:
+                        try:
+                            h, w = frame.shape[:2]
+                            masks = None if debug is None else (debug["left_mask"], debug["right_mask"])
+                            shown_lines = frame_lines.update(
+                                cv2, np, masks, None if debug is None else debug["roi_top"], w, h,
+                                floor_pose(w, h), tapes.camera(), tapes.driven)
+                        except Exception as exc:
+                            frame_lines_failed = True
+                            print(f"Frame tape lines stopped working: {exc!r}")
+                    if config.LANE_MODEL_SHOW:
+                        scene["tape_traces"] = shown_lines
+                    geometry = lane.lane_map.get(tracking_lane) if lane else None
+                    seed = (-geometry.center_cm, -geometry.angle) if geometry and geometry.observed else None
+                    pose = None if tapes.note else tapes.camera()
+                    scene["tracked_lane"] = lane_tracker.update(
+                        tracking_lane, pose, shown_lines,
+                        tapes.fresh_points() if tracking_lane is not None else (), seed, now, tapes.driven)
+                    bend = None
+                    if tracking_lane is None or pose is None:
+                        middle_line.clear()
+                        bends.clear()
+                        middle = None
+                    else:
+                        # 2026-12-10: the aim follows the white lines the page shows (shown_lines: from the
+                        # newest frame when direct), not the map's slower splines.
+                        fresh = frame_lines.fresh if direct else tapes.fresh_points()
+                        middle = middle_line.update(shown_lines, fresh, config.LANE_WIDTH_TRUE_CM,
+                                                    getattr(config, "WHITE_LINE_LOOKAHEAD_CM",
+                                                            config.PURE_PURSUIT_LOOKAHEAD_CM))
+                        # 2026-12-10: the lane middle laid on the map, followed through bends (bend_path.py).
+                        if config.BEND_PATH and not bends_failed:
+                            try:
+                                bend = bends.update(shown_lines, fresh, pose, config.LANE_WIDTH_TRUE_CM, tapes.driven, now)
+                            except Exception as exc:
+                                bends_failed = True
+                                bends.clear()
+                                print(f"Bend path stopped working: {exc!r}")
+                    if bend is not None:
+                        scene["bend_path"] = {key: bend[key] for key in ("points", "observed", "active", "direction")}
+                    with _lock:
+                        _state["middle"] = None if middle is None else {**middle, "time": now, "lane": tracking_lane}
+                        _state["bend"] = None if bend is None else {**bend, "time": now, "lane": tracking_lane,
+                                                                    "odometer": tapes.odometer()}
+                    sight = None
+                    if tracking_lane is not None and pose is not None and debug is not None:
+                        h, w = frame.shape[:2]
+                        sight = corner.find(cv2, np, (debug["left_mask"], debug["right_mask"]),
+                                            debug["roi_top"], w, h, floor_pose(w, h), range_cm=90.0)
+                    scene["mapped_turn"] = turn_memory.update(tracking_lane, pose, sight, seed, now, tapes.driven)
+                if map_watched and now - last_map >= 0.2:
+                    last_map = now
+                    m_ok, m_buf = cv2.imencode(".jpg", tapes.render(cv2, np), [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+                    with _lock:
+                        _state["tapemap"] = m_buf.tobytes() if m_ok else None
+            except Exception as exc:
+                if not map_failed:
+                    map_failed = True
+                    print(f"Tape map stopped working: {exc!r}")
+
+            if scene is not None:
+                with _lock:
+                    _state["scene"] = scene
+
+            # The original Kalman overlay can still be drawn on the raw camera view.
+            if config.LANE_MODEL_SHOW and config.LANE_MODEL_ON_CAMERA and not model_failed:
+                try:
+                    model.update(car_link.telemetry, inertial.yaw(time.monotonic()), time.monotonic(),
+                                 detector.debug, frame.shape[1], frame.shape[0], lane)
+                except Exception as exc:
+                    model_failed = True
+                    print(f"Lane model stopped working: {exc!r}")
+
+            # The overlay and JPEGs are only for the page, so they are made on their own thread
+            # (2026-12-10: drawing them here took up to 200 ms a frame and held the next lane
+            # reading back). A frame is handed over only when that thread is free; skipped otherwise.
+            watched = video_watched or top_watched or mask_watched or color_watched
+            if (need_first_jpeg or (watched and now - last_draw >= 1.0 / config.STREAM_FPS)) and jobs.empty():
                 last_draw = now
-                if mask_watched:
-                    m_ok, m_buf = cv2.imencode(".jpg", obstacles.preview(frame),
-                                               [int(cv2.IMWRITE_JPEG_QUALITY), 60])
-                    mask_jpeg = m_buf.tobytes() if m_ok else None
-                shown = detector.draw(frame) if config.SHOW_LANES else frame.copy()
-                if config.SHOW_OBSTACLES:
-                    shown = obstacles.draw(shown)
-                plan = lanepath.current() if config.PLAN_SHOW else None
-                if top_watched:
-                    # Warped before the camera-only overlays (path, aim, text)
-                    # go on; the top-down view draws its own: the fitted lane
-                    # lines carried to the car, then the planned path and aim.
-                    top_img = birdseye.render(shown, detector)
-                    lanepath.draw_lane_lines(top_img, detector, birdseye, frame.shape[1], frame.shape[0], lane)
-                    top_ok, top_buf = cv2.imencode(
-                        ".jpg", lanepath.draw_birdseye(top_img, plan, birdseye),
-                        [int(cv2.IMWRITE_JPEG_QUALITY), 60])
-                    top = top_buf.tobytes() if top_ok else None
-                if plan is not None:
-                    shown = lanepath.draw_camera(shown, plan, detector)
-                shown = lanepath.draw_hud(shown, plan, lane, detector)
-                shown = lanepath.draw_steer(shown, plan)
-                ok, buf = cv2.imencode(".jpg", shown, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
-                jpeg = buf.tobytes() if ok else None
-            t_draw = time.monotonic()
+                # Shallow copies: detect() gives these new masks and results each frame rather
+                # than changing the old ones, so the copies keep describing this frame.
+                jobs.put((frame, copy.copy(detector), copy.copy(obstacles), lane,
+                          None if model_failed else copy.copy(model),
+                          top_watched, mask_watched, color_watched))
             with _lock:
-                if jpeg is not None:
-                    _state["jpeg"] = jpeg
-                # A watched image keeps its last frame until the next redraw.
-                if drew or not mask_watched:
-                    _state["obstacle_mask"] = mask_jpeg
-                if drew or not top_watched:
-                    _state["birdseye"] = top
+                # A view nobody is watching is dropped, so it is never shown stale later.
+                if not mask_watched:
+                    _state["obstacle_mask"] = None
+                if not color_watched:
+                    _state["color_preview"] = None
+                if not top_watched:
+                    _state["birdseye"] = None
+            t_draw = time.monotonic()
 
             # One line every 5 s: where each frame's time goes.
             stats["n"] += 1
             stats["detect"] += t_detect - t_read
             stats["obst"] += t_obst - t_detect
-            stats["draw"] += t_draw - t_obst
             stats["since_read"] += t_obst - t_read
             if t_draw - stats["t0"] >= 5.0:
                 n = stats["n"]
                 print(f"vision: {n / (t_draw - stats['t0']):.1f} fps | per frame ms: "
                       f"lane {1000 * stats['detect'] / n:.0f}, "
                       f"obstacles {1000 * stats['obst'] / n:.0f}, "
-                      f"overlay+JPEG {1000 * stats['draw'] / n:.0f} | "
+                      f"video drawn {stats['drawn'] / (t_draw - stats['t0']):.1f}/s, "
+                      f"{1000 * stats['draw'] / max(stats['drawn'], 1):.0f} ms each on its own thread | "
                       f"frame read -> lane published {1000 * stats['since_read'] / n:.0f} ms | "
                       f"video {'watched' if video_watched else 'idle'}"
                       f"{', birdseye' if top_watched else ''}{', mask' if mask_watched else ''}")
-                stats.update(n=0, t0=t_draw, detect=0.0, obst=0.0, draw=0.0, since_read=0.0)
+                stats.update(n=0, t0=t_draw, detect=0.0, obst=0.0, draw=0.0, drawn=0, since_read=0.0)
         except Exception as exc:
             import traceback
             # One print: stdout is what the page's log shows (docker logs get NUL-corrupted).

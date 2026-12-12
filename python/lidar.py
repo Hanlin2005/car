@@ -1,6 +1,6 @@
 """STL19P / LD19 lidar -> nearest obstacle in each direction.
 
-The lidar TX pin is LIDAR_RX in sketch/pins.h. sketch.ino decodes the packets.
+The lidar TX pin is LIDAR_RX in sketch_r3/pins.h. The Uno R3 build has no lidar.
 """
 
 from dataclasses import dataclass

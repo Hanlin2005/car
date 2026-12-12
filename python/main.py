@@ -1,10 +1,5 @@
-"""Autonomous car.
-
-This program runs the camera, the lane logic, and the page at http://<host>:8080.
-A microcontroller runs the motors and encoders:
-  Raspberry Pi + Arduino Uno R3 (config.LINK = "serial"): sketch_r3/sketch_r3.ino.
-      On the Pi:  python3 python/main.py        (see pi/README.md)
-  Arduino Uno Q (config.LINK = "bridge"): sketch/sketch.ino, run from Arduino App Lab.
+"""Autonomous car on a Raspberry Pi with an Arduino Uno R3 (sketch_r3/sketch_r3.ino).
+Run: python3 main.py
 """
 
 import threading
@@ -22,17 +17,7 @@ def _app_loop():
     time.sleep(0.05)
 
 
-def _plain_loop(user_loop):
-    """Stand-in for App.run() when not on the Uno Q."""
-    while True:
-        user_loop()
-
-
 def main():
-    App = None
-    if config.LINK == "bridge":
-        from arduino.app_utils import App
-
     modes.install_log()
     tuning.load()
     hardware.start()
@@ -41,10 +26,8 @@ def main():
         modes.run()
     threading.Thread(target=web.serve, name="web", daemon=True).start()
     try:
-        if App is not None:
-            App.run(user_loop=_app_loop)
-        else:
-            _plain_loop(_app_loop)
+        while True:
+            _app_loop()
     except KeyboardInterrupt:
         print("\nStopping.")
     finally:

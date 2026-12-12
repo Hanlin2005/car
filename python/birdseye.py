@@ -18,6 +18,7 @@ splay apart or pinch together far away, the horizon (tilt) is off.
 import math
 
 import config
+import steering
 
 
 def camera_pose(width, height, horizon_row, lane_px):
@@ -48,7 +49,7 @@ class BirdsEye:
         self.scale = config.BIRDSEYE_PX_PER_CM
         self.half_w = config.BIRDSEYE_HALF_WIDTH_CM
         self.ahead = config.BIRDSEYE_RANGE_CM
-        self.behind = max(22, int(config.CAR_LENGTH_CM) + 3)    # room below the camera to draw the car
+        self.behind = max(22, int(config.CAMERA_TO_REAR_AXLE_CM + config.CAR_WHEEL_DIAMETER_CM / 2) + 3)    # room below the camera to draw the car
         self.size = (int(2 * self.half_w * self.scale),
                      int((self.ahead + self.behind) * self.scale))
 
@@ -117,43 +118,35 @@ class BirdsEye:
             z += step
 
     def _car(self, img):
-        """The car from above, front at the camera: a body CAR_LENGTH_CM long and CAR_WIDTH_CM wide
-        (7 x 4 in) with two big wheels on its sides at the front, CAR_WHEEL_DIAMETER_CM long (along the
-        car) and CAR_WHEEL_WIDTH_CM wide, their centres WHEEL_BASE_CM apart. Drawn in blue so it stands
-        out from the floor and the grid (colours are BGR)."""
+        """The car from above, front at the camera, to scale: front-wheel steering with the front axle
+        a wheelbase ahead of the rear one, the chassis between the wheels and the box outline over them.
+        Drawn in blue so it stands out from the floor and the grid (colours are BGR)."""
         cv2, np = self._cv2, self._np
-        half = config.CAR_WIDTH_CM / 2
-        length = config.CAR_LENGTH_CM
         blue, light, dark = (235, 120, 25), (255, 205, 130), (45, 38, 30)
+        rear = -config.CAMERA_TO_REAR_AXLE_CM
+        front = rear + steering.WHEELBASE_CM
+        radius, width = config.CAR_WHEEL_DIAMETER_CM / 2, config.CAR_WHEEL_WIDTH_CM / 2
 
-        # Body: translucent blue so the grid shows through, then a bright outline.
-        body0, body1 = self._to_px(-half, 0), self._to_px(half, -length)
+        half = config.CAR_CHASSIS_WIDTH_CM / 2
+        body0, body1 = self._to_px(-half, front + 1), self._to_px(half, rear - 1)
         layer = img.copy()
         cv2.rectangle(layer, body0, body1, blue, -1)
         cv2.addWeighted(layer, 0.8, img, 0.2, 0, img)
-        cv2.rectangle(img, body0, body1, light, 2, cv2.LINE_AA)
 
-        # Cabin / roof: a lighter panel in the middle of the body.
-        roof0 = self._to_px(-half * 0.62, -length * 0.30)
-        roof1 = self._to_px(half * 0.62, -length * 0.88)
-        cv2.rectangle(img, roof0, roof1, (200, 80, 10), -1)
-        cv2.rectangle(img, roof0, roof1, light, 1, cv2.LINE_AA)
+        for axle, track in ((front, config.CAR_FRONT_TRACK_CM), (rear, config.CAR_REAR_TRACK_CM)):
+            for side in (-1, 1):
+                cx = side * track / 2
+                p0 = self._to_px(cx - width, axle + radius)
+                p1 = self._to_px(cx + width, axle - radius)
+                cv2.rectangle(img, p0, p1, dark, -1)
+                cv2.rectangle(img, p0, p1, (215, 215, 215), 1, cv2.LINE_AA)
 
-        # Wheels: dark tyres with a light edge and a centre tread line.
-        cx = config.WHEEL_BASE_CM / 2
-        ww = config.CAR_WHEEL_WIDTH_CM / 2
-        diameter = config.CAR_WHEEL_DIAMETER_CM
-        for side in (-1, 1):
-            p0 = self._to_px(side * cx - ww, 0)
-            p1 = self._to_px(side * cx + ww, -diameter)
-            cv2.rectangle(img, p0, p1, dark, -1)
-            cv2.rectangle(img, p0, p1, (215, 215, 215), 1, cv2.LINE_AA)
-            cv2.line(img, self._to_px(side * cx, -0.5), self._to_px(side * cx, -diameter + 0.5),
-                     (150, 150, 150), 1, cv2.LINE_AA)
+        box = config.CAR_BOX_WIDTH_CM / 2        # the box sits over the rear part
+        cv2.rectangle(img, self._to_px(-box, rear + 12), self._to_px(box, rear - 1.5), light, 1, cv2.LINE_AA)
 
         # An arrow on the nose showing which way the car faces, and the camera as a bright dot.
-        tri = np.array([self._to_px(0, -1.0), self._to_px(-half * 0.55, -length * 0.26),
-                        self._to_px(half * 0.55, -length * 0.26)], np.int32)
+        tri = np.array([self._to_px(0, -1.0), self._to_px(-half * 0.6, -5.0),
+                        self._to_px(half * 0.6, -5.0)], np.int32)
         cv2.fillConvexPoly(img, tri, (255, 255, 255), cv2.LINE_AA)
         cv2.circle(img, self._to_px(0, 0), 4, (255, 255, 0), -1, cv2.LINE_AA)
         cv2.circle(img, self._to_px(0, 0), 4, (60, 40, 0), 1, cv2.LINE_AA)

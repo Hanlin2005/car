@@ -4,11 +4,11 @@ Same program, different boards. The Pi runs `python/main.py` (camera, lane
 logic, page on port 8080). The Uno R3 runs `sketch_r3/sketch_r3.ino` (motors,
 encoders, VL53L1X stop, BH1750 lamps, BNO085). They talk over the Uno's USB
 cable at 115200 baud; the protocol is described at the top of the sketch.
-`config.LINK = "serial"` selects this; `"bridge"` is the old Uno Q path.
+The older Arduino Uno Q build is on the `uno-q` branch.
 
 ## Wiring differences from the Uno Q
 
-Pin numbers are unchanged (`sketch_r3/pins.h` is a copy of `sketch/pins.h`),
+Pin numbers are unchanged (`sketch_r3/pins.h` kept the Uno Q map),
 so the shield plugs into the R3 the same way. Two things differ:
 
 * **The Uno R3 is 5 V logic; the Uno Q was 3.3 V.** The DRV8833 inputs and
@@ -62,6 +62,29 @@ python3 python/main.py    # page at http://<pi-ip>:8080
 ```
 
 `pi/car.service` starts it on boot if you want that.
+
+## Serial messages (115200 baud, one line each)
+
+Pi to Arduino, about 20 times a second:
+
+    D,mode,speedCtl,straightHold,allLights,camBright,camThr,rear1,rear2,head,kind,a,b
+
+| kind | a | b |
+| --- | --- | --- |
+| 0 stop | unused | unused |
+| 1 speed | cm/s at the middle of the rear axle | front wheel angle, degrees, + = left |
+| 2 duty | motor power, -100 to 100 % | front wheel angle, degrees, + = left |
+| 3 raw | left motor % | right motor % (motor tests only) |
+
+`mode`: 0 idle, 1 web, 2 drive, 4 straight test, 5 light test, 6 other. The rest are on/off
+switches and lamp states. The lane follower drives with kind 2.
+
+The steering servo is on the Pi (GPIO18), so the Pi moves it, at most 150 degrees a second. The
+Arduino uses the angle only to split the rear wheel speeds. If no valid line arrives for 250 ms the
+Arduino stops the motors. It cannot centre the steering: if the Pi program stops refreshing a
+command for 1 s the Pi stops and centres, but if the Pi itself dies the wheels stay where they are.
+
+Arduino to Pi: `T` (wheel speeds, distances, emergency stop), `S` (sensors), `E` (encoder timing).
 
 ## Checks
 

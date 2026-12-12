@@ -17,7 +17,6 @@ import config
 import hardware
 import lanepath
 import modes
-from motionmap import inertial
 import rowcal
 import vision
 from tuning import TUNE_GROUPS, TUNE_SPEC, save as save_tuning
@@ -51,6 +50,11 @@ _PAGE = r"""<!DOCTYPE html>
                   object-fit: contain; border: 1px solid #35414b;
                   border-radius: 10px; background: #10171e; }
   #scene-status:empty { display: none; }
+  .tracking { position: relative; }
+  .tracking img { display: block; box-sizing: border-box; width: 100%; height: min(33vh, 320px);
+                  object-fit: contain; border: 1px solid #35414b; border-radius: 10px; background: #1c1c1c; }
+  .tracking button { position: absolute; right: 6px; bottom: 6px; width: auto; height: auto; min-height: 0;
+                     margin: 0; padding: 3px 8px; font-size: 12px; line-height: 1.4; }
   .runcol > * { flex-shrink: 0; }
   .opt { padding: 8px 10px 10px; background: #181b12; border: 1px solid #3a3d2e; border-radius: 8px; }
   .opt h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: #c8c2b2; }
@@ -68,7 +72,7 @@ _PAGE = r"""<!DOCTYPE html>
   #livebox .bad { color: #e07a4a; }
   @media (max-width: 760px) {
     .views { grid-template-columns: 1fr; }
-    .scene canvas { height: min(24vh, 200px); }
+    .scene canvas, .tracking img { height: min(24vh, 200px); }
     .scene { grid-column: auto; }
     .runcol { order: -1; position: static; grid-column: auto; grid-row: auto; }
   }
@@ -129,6 +133,7 @@ _PAGE = r"""<!DOCTYPE html>
   #lane-text { color: #c8c2b2; font-size: 14px; min-width: 7em; }
   details { margin: 12px 0 0; }
   summary { cursor: pointer; color: #c8c2b2; font-weight: 600; font-size: 15px; }
+  #color-preview[hidden] { display: none; }
   img.birdseye { display: block; margin: 8px auto 0; max-width: 100%; height: auto;
                  image-rendering: pixelated; background: #000; }
   #help { color: #c8c2b2; margin: 10px 0 4px; min-height: 2.8em; font-size: 14px; }
@@ -139,6 +144,8 @@ _PAGE = r"""<!DOCTYPE html>
   #halt { background: #6a1f17; border-color: #b04a3a; }
   #state { margin: 10px 0; color: #c8c2b2; }
   #stage { font: 600 17px/1.3 system-ui, sans-serif; color: #ffd166; margin: 6px 0; }
+  #stage.turning { background: #ffd166; color: #14160f; font-size: 22px; padding: 10px 12px; border-radius: 10px; }
+  #stage.turning small { color: #14160f; }
   #stage small { display: block; font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; color: #9fd77a; }
   #detail, #sensors { font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; color: #9fd77a;
             min-height: 1.4em; margin: 0 0 8px; }
@@ -284,7 +291,7 @@ _PAGE = r"""<!DOCTYPE html>
       </label>
     </div>
 
-    <div class="opt" data-modes="drive merge_test web heading_align turn_test straight_test duty_test motor1_test motor2_test">
+    <div class="opt" data-modes="drive merge_test web straight_test duty_test motor1_test motor2_test">
       <h3>Encoder correction</h3>
       <label class="check">
         <input id="speed-control" type="checkbox">
@@ -373,17 +380,22 @@ _PAGE = r"""<!DOCTYPE html>
       <p class="note">The points are saved on the car (row-distance-points.json in the app folder), so I can read them. The fit keeps the camera height from config and adjusts the horizon (and the focal length with 3 or more points).</p>
     </details>
 
-    <details class="opt" data-modes="drive merge_test">
-      <summary>Hue calibration</summary>
+    <details class="opt" id="color-calibration" data-modes="drive merge_test">
+      <summary>Color calibration</summary>
       <label class="check">
         <input id="hue-enabled" type="checkbox" disabled>
         Hue calibration
       </label>
-      <label class="speed">Hue offset
+      <label class="speed">Tape hue offset
         <input id="hue-offset" type="range" min="-90" max="90" step="1" value="0" disabled>
         <span id="hue-value">0°</span>
       </label>
-      <p id="hue-status" class="note" role="status">Adjust while parked until the preview highlights both tapes.</p>
+      <label class="check">
+        <input id="color-preview-enabled" type="checkbox">
+        Strong color preview
+      </label>
+      <img id="color-preview" class="birdseye" alt="Highlighted tape and orange obstacle pixels" hidden>
+      <p id="hue-status" class="note" role="status">Adjust while parked. Orange highlights show pixels used to find obstacles.</p>
     </details>
 
     <details class="opt" id="obstacle-panel" data-modes="drive merge_test">
@@ -394,12 +406,15 @@ _PAGE = r"""<!DOCTYPE html>
   </div>
   <section class="scene" aria-label="Live track views">
     <div class="scene-panes">
-      <canvas id="scene-top" width="500" height="340" role="img"
-              aria-label="IMU-only position and heading on the remembered lane and obstacle map"></canvas>
+      <div class="tracking">
+        <img id="tapemap" src="/tapemap.mjpg" alt="Line tracking: the tape around the car, including tape no longer in view">
+        <button type="button" id="map-clear">Clear map</button>
+      </div>
       <canvas id="scene-perspective" width="500" height="340" role="img"
               aria-label="Perspective view of detected tape, objects, and planned path"></canvas>
     </div>
     <p class="note" id="scene-status">Waiting for camera…</p>
+    <p class="note" id="lane-coverage" hidden></p>
   </section>
   </div>
 
@@ -426,9 +441,9 @@ _PAGE = r"""<!DOCTYPE html>
   <p class="hint">Space bar or Esc = Stop. Closing this page stops a self-driving mode within a few seconds.</p>
 </main>
 <script>
-const sceneTop = document.getElementById("scene-top").getContext("2d");
 const scenePerspective = document.getElementById("scene-perspective").getContext("2d");
 const sceneStatus = document.getElementById("scene-status");
+const laneCoverage = document.getElementById("lane-coverage");
 let sceneFrom = null;
 let sceneTarget = null;
 let sceneStarted = 0;
@@ -526,6 +541,43 @@ function drawScene(ctx, scene, perspective) {
     }
     path(line.points, color, 3);
   }
+  for (const line of scene?.tape_traces ?? []) path(line, "#ffffff", 3);
+  if (scene?.mapped_turn) {
+    const {point, heading, angle, remembered} = scene.mapped_turn;
+    const [x, z] = point;
+    const exit = heading + angle;
+    if (remembered) ctx.setLineDash([5, 5]);
+    path([[x - 12 * Math.sin(heading), z - 12 * Math.cos(heading)], point,
+          [x + 12 * Math.sin(exit), z + 12 * Math.cos(exit)]], "#ffcb76", 3);
+    ctx.setLineDash([]);
+  }
+  if (scene?.tracked_lane) {
+    const {points, look, quality} = scene.tracked_lane;
+    const color = "#bbef7e";
+    if (quality !== "two tapes") ctx.setLineDash([5, 5]);
+    path(points, color, 3);
+    ctx.setLineDash([]);
+    if (look) {
+      const [x, y] = project(look);
+      ctx.beginPath();
+      ctx.arc(x, y, 6, 0, 2 * Math.PI);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+  if (scene?.bend_path) {
+    // the lane middle laid down on the map (bend_path.py): solid where it was sighted, dashed where a
+    // bend is carried on past the last sighting; bright orange while the car follows it
+    const {points, observed, active} = scene.bend_path;
+    const color = active ? "#ff8c1a" : "rgba(255, 170, 90, 0.55)";
+    path(points.slice(0, observed), color, active ? 4 : 2);
+    if (points.length > observed) {
+      ctx.setLineDash([6, 4]);
+      path(points.slice(Math.max(0, observed - 1)), color, 3);
+      ctx.setLineDash([]);
+    }
+  }
   if (scene?.plan) {
     const {points, look, merge} = scene.plan;
     const color = merge ? "#d39cff" : "#55e0f3";
@@ -549,86 +601,30 @@ function drawScene(ctx, scene, perspective) {
   path([[-2.4, -5, 4.1], [0, -1, 4.1], [2.4, -5, 4.1]], "#153d47", 2);
 }
 
-function drawInertial(map, plan) {
-  const ctx = sceneTop;
-  const {width, height} = ctx.canvas;
-  ctx.fillStyle = "#10171e";
-  ctx.fillRect(0, 0, width, height);
-  if (!map) return;
-  const [x, z, yaw] = map.pose;
-  const scale = height / 145;
-  // Fixed world axes. Pan with the vehicle once it moves beyond the initial view.
-  const centerX = Math.abs(x) > 40 ? x - Math.sign(x)*40 : 0;
-  const bottomZ = Math.max(-25, z-40) + Math.min(0,z+10);
-  ctx.save();
-  ctx.translate(width/2 - centerX*scale, height + bottomZ*scale);
-  ctx.scale(scale,-scale);
-  function line(points,color,weight) {
-    if (!points.length) return;
-    ctx.beginPath();
-    ctx.moveTo(...points[0]);
-    for (const point of points.slice(1)) ctx.lineTo(...point);
-    ctx.strokeStyle=color;
-    ctx.lineWidth=weight/scale;
-    ctx.stroke();
-  }
-  const left=centerX-width/(2*scale), right=centerX+width/(2*scale), top=bottomZ+145;
-  for (let a=Math.ceil(left/15)*15; a<right; a+=15) line([[a,bottomZ],[a,top]],"#20313e",1);
-  for (let a=Math.ceil(bottomZ/15)*15; a<top; a+=15) line([[left,a],[right,a]],"#20313e",1);
-  if (map.anchor) {
-    const [[cx,cz,h], offset, heading] = map.anchor;
-    ctx.save();
-    ctx.translate(cx,cz);
-    ctx.rotate(heading-h);
-    const extent=Math.hypot(x-cx,z-cz)+200;
-    ctx.setLineDash([4,2]);
-    for (let i=0; i<=map.count; i++) {
-      const a=i*map.width-offset;
-      line([[a,-extent],[a,extent]],(map.tape_css && map.tape_css[i]) || (i===0 || i===map.count ? "#ff6c69" : "#eaca6e"),2);
-    }
-    ctx.restore();
-  }
-  for (const [ox,oz] of map.objects) {
-    ctx.fillStyle="#ffae67";
-    ctx.fillRect(ox-3,oz-3,6,6);
-  }
-  line([...map.trail,[x,z]],"#77aabe",2);
-  ctx.save();
-  ctx.translate(x,z);
-  ctx.rotate(-yaw);
-  ctx.translate(0,map.axle);
-  if (plan) {
-    const color = plan.merge ? "#d39cff" : "#55e0f3";
-    for (const edge of plan.edges ?? []) line(edge, color, 1.25);
-    line(plan.points, color, 2);
-  }
-  const [bodyWidth,length]=map.body;
-  const [track,tire,diameter]=map.wheels;
-  ctx.fillStyle="#9be5dd";
-  ctx.fillRect(-bodyWidth/2,-length,bodyWidth,length);
-  ctx.fillStyle="#7c96a6";
-  for (const side of [-1,1]) ctx.fillRect(side*track/2-tire/2,-map.axle-diameter/2,tire,diameter);
-  line([[-2.4,-5],[0,-1],[2.4,-5]],"#153d47",2);
-  ctx.restore();
-  ctx.restore();
-  ctx.fillStyle="#dce6ea";
-  ctx.font="13px system-ui";
-  ctx.fillText(map.label + "   x " + x.toFixed(1) + "   z " + z.toFixed(1) + " cm   "
-               + (yaw*180/Math.PI).toFixed(0) + "°",10,18);
-}
-
 async function refreshScene() {
   try {
     const response = await fetch("/scene", {cache: "no-store"});
     const scene = await response.json();
-    drawInertial(scene?.inertial, scene?.plan);
     if (scene?.t === sceneTarget?.t && scene?.plan?.t === sceneTarget?.plan?.t
         && sceneTarget !== null) return;
     const now = performance.now();
     sceneFrom = sceneAt(now);
     sceneTarget = scene;
     sceneStarted = now;
-    sceneStatus.textContent = scene?.t ? "" : "Waiting for camera…";
+    const turn = scene?.mapped_turn;
+    const bendPath = scene?.bend_path;
+    sceneStatus.textContent = bendPath?.active
+      ? `Bend ${bendPath.direction > 0 ? "right" : "left"}: following the laid path (orange)`
+      : turn
+      ? `${turn.remembered ? "Remembered" : "Detected"} ${turn.direction} turn · ${Math.max(0, Math.round(turn.point[1]))} cm ahead (preview)`
+      : scene?.tracked_lane ? `Mapped aim preview (${scene.tracked_lane.quality})`
+      : scene?.t ? "" : "Waiting for camera…";
+    const lanes = scene?.lane_coverage ?? [];
+    laneCoverage.hidden = lanes.length === 0;
+    laneCoverage.textContent = lanes.map(({index, coverage, obstacle_cm}) => {
+      const label = lanes.length === 2 ? (index === 0 ? "Left lane" : "Right lane") : `Lane ${index + 1}`;
+      return obstacle_cm === null ? `${label}: ${coverage}` : `${label}: obstacle ${Math.round(obstacle_cm)} cm ahead`;
+    }).join(" · ");
     cancelAnimationFrame(sceneAnimation);
     function animate(time) {
       const current = sceneAt(time);
@@ -639,9 +635,9 @@ async function refreshScene() {
   } catch (error) {
     sceneFrom = sceneTarget = null;
     cancelAnimationFrame(sceneAnimation);
-    drawInertial(null,null);
     drawScene(scenePerspective, null, true);
     sceneStatus.textContent = "Live track view disconnected.";
+    laneCoverage.hidden = true;
   } finally {
     setTimeout(refreshScene, document.hidden ? 1000 : 125);
   }
@@ -686,6 +682,17 @@ const hueEnabled = document.getElementById("hue-enabled");
 const hueOffset = document.getElementById("hue-offset");
 const hueValue = document.getElementById("hue-value");
 const hueStatus = document.getElementById("hue-status");
+const colorCalibration = document.getElementById("color-calibration");
+const colorPreviewEnabled = document.getElementById("color-preview-enabled");
+const colorPreview = document.getElementById("color-preview");
+function showColorPreview() {
+  const show = colorCalibration.open && colorPreviewEnabled.checked;
+  colorPreview.hidden = !show;
+  if (show) colorPreview.src = "/color-preview.mjpg";
+  else colorPreview.removeAttribute("src");
+}
+colorPreviewEnabled.addEventListener("change", showColorPreview);
+colorCalibration.addEventListener("toggle", showColorPreview);
 let savedHue = null;
 const modeSelect = document.getElementById("mode-select");
 const help = document.getElementById("help");
@@ -771,6 +778,7 @@ function apply(data) {
   detailEl.textContent = running ? (data.detail || "") : "";
   const stageEl = document.getElementById("stage");
   const st = data.stage || {};
+  stageEl.classList.toggle("turning", Boolean(running && st.turning));
   if (!st.name) {
     stageEl.textContent = "";
   } else {
@@ -1333,6 +1341,7 @@ async function haltAll() {
   apply(await post("/stop"));
 }
 haltBtn.addEventListener("click", haltAll);
+document.getElementById("map-clear").addEventListener("click", () => fetch("/tapemap-clear", {method: "POST"}));
 
 window.addEventListener("keydown", (event) => {
   if (event.target === speed || event.target === correction || event.target === straightHold ||
@@ -1664,7 +1673,7 @@ def _apply(left, right):
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         path = self.path.split("?", 1)[0]
-        if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/obstacles.mjpg", "/raw.jpg", "/mode", "/run",
+        if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/tapemap.mjpg", "/tapemap-clear", "/obstacles.mjpg", "/color-preview.mjpg", "/raw.jpg", "/mode", "/run",
                     "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/base-duty", "/tune", "/merge", "/merge-test", "/one-motor",
                     "/all-lights", "/lane-change", "/scene"):
             return
@@ -1707,7 +1716,7 @@ class _Handler(BaseHTTPRequestHandler):
                                 "merge": plan["state"] == "CHANGE_LANE", "edges": plan.get("edges", [])}
                     scene = {**scene, "plan": path}
                 scene = scene or {"t": None, "lines": [], "objects": []}
-                self._json(200, {**scene, "inertial": inertial.scene()})
+                self._json(200, scene)
             elif url.path == "/stream.mjpg":
                 self._stream(vision.latest_stream)
             elif url.path == "/calibration":
@@ -1719,8 +1728,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, rowcal.csv_text(), "text/csv; charset=utf-8")
             elif url.path == "/birdseye.mjpg":
                 self._stream(vision.latest_birdseye)
+            elif url.path == "/tapemap.mjpg":
+                self._stream(vision.latest_tapemap)
             elif url.path == "/obstacles.mjpg":
                 self._stream(vision.latest_obstacle_mask)
+            elif url.path == "/color-preview.mjpg":
+                self._stream(vision.latest_color_preview)
             elif url.path == "/raw.jpg":
                 # The camera frame with no overlay, for color tuning.
                 _fid, frame = vision.latest_frame()
@@ -1766,6 +1779,9 @@ class _Handler(BaseHTTPRequestHandler):
                 modes.stop()
                 _apply(0.0, 0.0)
                 self._json(200, self._status(None))
+            elif path == "/tapemap-clear":
+                vision.clear_tapemap()
+                self._json(200, {"ok": True})
             elif path == "/straight-hold":
                 self._straight_hold()
             elif path == "/speed-control":

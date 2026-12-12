@@ -24,6 +24,7 @@ import math
 import threading
 import time
 
+import ackermann
 import config
 
 INF = float("inf")
@@ -45,6 +46,7 @@ class LanePath:
         self.x0 = float(x0)
         self.x1 = float(x1)
         self.length = max(float(length), 5.0)      # cm
+        self.settling = False                     # True once the car is arriving in the new lane (planner)
 
     @property
     def s_end(self):
@@ -80,54 +82,71 @@ class LanePath:
 
 
 class TurnPath:
-    """The sharp way past a close obstacle: turn on one wheel, drive straight, turn back.
+    """The sharp way past a close obstacle: turn hard, drive straight, turn back.
 
     The crossing angle is solved from the two distances, so there is always
     exactly one curve and it is only as sharp as it has to be. x0 and x1 are
     the drive axle's start and end across the track (real cm from the starting
     lane's centre) and forward is the distance the axle may use to get there.
-    A turn radius of half the wheel base means the inside wheel stands still.
-    Less than one wheel base of room needs a tighter turn (inside wheel in
-    reverse), down to turning on the spot."""
+    Pass None for the shortest two-arc crossing, for a full clearance check.
+    Each arc uses the calibrated limit in the direction the front wheels turn.
+    feasible is False when there is not the room for that."""
 
     def __init__(self, s0, x0, x1, forward, heading=0.0):
         self.s0 = float(s0)
         self.side = 1.0 if x1 >= x0 else -1.0
         self.target = x1                          # axle, across, when finished
-        self.radius = min(config.WHEEL_BASE_CM / 2, max(forward, 0.0) / 2)
-        r = self.radius
+        self.turn_out_radius = ackermann.min_radius(self.side < 0)
+        self.turn_back_radius = ackermann.min_radius(self.side > 0)
+        turn_out, turn_back = self.turn_out_radius, self.turn_back_radius
+        total_radius = turn_out + turn_back
         start = self.side * heading               # angle already turned toward that side
         across = abs(x1 - x0)
-        # across = r(cos start - cos a) + straight sin a + r(1 - cos a)
-        # forward = r(sin a - sin start) + straight cos a + r sin a
-        # Removing "straight" leaves p sin a - q cos a = 2r, solved for a.
-        p = max(forward, 0.0) + r * math.sin(start)
-        q = across - r * (1.0 + math.cos(start))
-        size = max(math.hypot(p, q), 1e-9)
-        angle = math.asin(min(1.0, 2.0 * r / size)) + math.atan2(q, p)
-        self.angle = min(math.pi / 2, max(0.0, angle))
-        rise = r * (math.cos(start) - math.cos(self.angle))
-        fall = r * (1.0 - math.cos(self.angle))
+        across_at_full_turn = turn_out * math.cos(start) + turn_back
+        arc_cos = (across_at_full_turn - across) / total_radius
+        if forward is None:
+            # Turning back immediately after the first arc minimizes forward travel.
+            self.feasible = 0.0 <= arc_cos <= 1.0
+            self.angle = math.acos(max(0.0, min(1.0, arc_cos)))
+            self.feasible = self.feasible and self.angle >= max(0.0, start)
+        else:
+            # Removing the straight segment leaves p sin a - q cos a = total radius.
+            p = max(forward, 0.0) + turn_out * math.sin(start)
+            q = across - across_at_full_turn
+            size = max(math.hypot(p, q), 1e-9)
+            self.feasible = size >= total_radius
+            angle = math.asin(min(1.0, total_radius / size)) + math.atan2(q, p)
+            self.angle = min(math.pi / 2, max(0.0, angle))
+            # Less sideways distance than the two arcs alone cover: no straight part, a smaller angle.
+            if across_at_full_turn - total_radius * math.cos(self.angle) > across:
+                self.angle = math.acos(max(-1.0, min(1.0, arc_cos)))
+                self.feasible = (total_radius * math.sin(self.angle) - turn_out * math.sin(start)
+                                 <= max(forward, 0.0))
+        self.feasible = self.feasible and self.angle >= max(0.0, start)
+        rise = turn_out * (math.cos(start) - math.cos(self.angle))
+        fall = turn_back * (1.0 - math.cos(self.angle))
         straight = max(0.0, across - rise - fall) / max(math.sin(self.angle), 1e-6)
         # Axle poses (across, along, heading toward the side), for the checks and drawing.
         poses = []
         x = z = 0.0
-        for kind, begin, end in (("arc", start, self.angle), ("line", self.angle, self.angle),
-                                 ("arc", self.angle, 0.0)):
+        for radius, begin, end in ((turn_out, start, self.angle), (None, self.angle, self.angle),
+                                   (turn_back, self.angle, 0.0)):
             x_start, z_start = x, z
             for i in range(25):
                 f = i / 24
-                if kind == "line":
+                if radius is None:
                     a = begin
                     x = x_start + straight * f * math.sin(a)
                     z = z_start + straight * f * math.cos(a)
                 else:
                     a = begin + (end - begin) * f
                     turn = 1.0 if end >= begin else -1.0
-                    x = x_start + turn * r * (math.cos(begin) - math.cos(a))
-                    z = z_start + turn * r * (math.sin(a) - math.sin(begin))
+                    x = x_start + turn * radius * (math.cos(begin) - math.cos(a))
+                    z = z_start + turn * radius * (math.sin(a) - math.sin(begin))
                 poses.append((x0 + self.side * x, z, self.side * a))
         arm = config.CORNER_CAMERA_TO_AXLE_CM
+        if forward is not None:
+            self.feasible = self.feasible and z <= max(0.0, forward) + 1e-6
         z0 = -arm * math.cos(heading)             # the axle, seen from the camera now
         self.poses = [(px, z0 + pz, h) for px, pz, h in poses]
         # The same curve as the camera moves along it, for offset_at and the overlays.
@@ -170,11 +189,6 @@ def wheel_section(x, z, sin_h, cos_h):
     arm = config.CORNER_CAMERA_TO_AXLE_CM
     half_width = (config.WHEEL_BASE_CM + config.CAR_WHEEL_WIDTH_CM) / 2
     return x - arm*sin_h, z - arm*cos_h, half_width
-
-
-def vehicle_points(path, s_car, x_car, heading, lookahead, rng=None, step=5.0):
-    points, look, _ = vehicle_plan(path, s_car, x_car, heading, lookahead, rng, step)
-    return points, look
 
 
 def vehicle_plan(path, s_car, x_car, heading, lookahead, rng=None, step=5.0):
@@ -306,7 +320,7 @@ def draw_lane_lines(img, detector, view, w, h, lane=None):
     import cv2
     import numpy as np
     import birdseye
-    from lane_detector import LaneDetector
+    from lane_detector import LaneDetector, lane_pair
     d = detector.debug
     horizon = detector.horizon_row
     if horizon is None:
@@ -320,8 +334,9 @@ def draw_lane_lines(img, detector, view, w, h, lane=None):
     red, yellow = disp["red"][2], disp["yellow"][2]
     fits = {}
     paint = {"red": red, "yellow": yellow}
-    for name, line, color in (("left", d.get("left"), paint[config.LANE_TAPE_COLORS[kind]]),
-                              ("right", d.get("right"), paint[config.LANE_TAPE_COLORS[kind + 1]])):
+    left_color, right_color = lane_pair(kind)      # keeps a lane number off the course in range
+    for name, line, color in (("left", d.get("left"), paint[left_color]),
+                              ("right", d.get("right"), paint[right_color])):
         if line is None:
             continue
         pts = []
@@ -360,6 +375,30 @@ def draw_lane_lines(img, detector, view, w, h, lane=None):
             a, b, lo, hi, color = fits[name]
             zm = 0.5 * (lo + hi)
             fits[name] = (common, a * zm + b - common * zm, lo, hi, color)
+
+    # 2026-12-10: the rest of the course (config.COURSE_TAPES) from the lane's own lines: parallel, one
+    # lane width apart. Thin dashed in each tape's colour, lane numbers ahead (own lane white). Standing
+    # still too: it needs only this frame's lines.
+    if getattr(config, "LANE_DRAW_COURSE", 1) and fits:
+        from lane_detector import course_tapes
+        ref = "left" if "left" in fits else "right"
+        a, b = fits[ref][0], fits[ref][1]
+        k_ref = kind if ref == "left" else kind + 1
+        step = config.LANE_WIDTH_CM * math.sqrt(1.0 + a * a)      # perpendicular width -> sideways at fixed z
+        tapes = course_tapes()
+        drawn = {kind: "left" in fits, kind + 1: "right" in fits}
+        for k, tape in enumerate(tapes):
+            if drawn.get(k):
+                continue
+            seg(a, b + (k - k_ref) * step, z_car, z_top, paint[tape], 2, "dashed")
+        z_lab = min(z_top - 5.0, 45.0)
+        for index in range(len(tapes) - 1):
+            x = a * z_lab + b + (index + 0.5 - k_ref) * step
+            px, py = view._to_px(x, z_lab)
+            if 0 <= px < img.shape[1] - 14:
+                mine = index == kind
+                cv2.putText(img, f"L{index}", (px - 8, py), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                            (255, 255, 255) if mine else (170, 170, 170), 2 if mine else 1, cv2.LINE_AA)
 
     for name, (a, b, z_lo, z_hi, color) in fits.items():
         seg(a, b, z_car, z_lo, color, 2, "dashed")       # carried down to the car
@@ -434,6 +473,24 @@ def draw_lane_lines(img, detector, view, w, h, lane=None):
     cv2.putText(img, "solid: seen   dashed: extended", (3, img.shape[0] - 5),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.33, (170, 170, 170), 1, cv2.LINE_AA)
     return img
+
+
+def corner_path(phase, to_turn, direction, turned, target, radius, step=0.12):
+    """What a corner will drive, as (cm right, cm ahead of the camera) points: on to the turn point,
+    round an arc of that radius for the angle still to turn, then straight. direction +1 = right."""
+    z = -config.CAMERA_TO_REAR_AXLE_CM
+    if phase == "approach":
+        remaining, straight = target or math.radians(config.CORNER_ANGLE_DEG), max(0.0, to_turn)
+    else:
+        remaining, straight = (max(0.0, target - turned) if phase == "turn" else 0.0), 0.0
+    points = [(0.0, z), (0.0, z + straight)]
+    count = max(1, int(math.ceil(remaining / step)))
+    for i in range(1, count + 1):
+        angle = remaining * i / count
+        points.append((direction * radius * (1.0 - math.cos(angle)), z + straight + radius * math.sin(angle)))
+    x, ahead = points[-1]
+    points.append((x + direction * 30.0 * math.sin(remaining), ahead + 30.0 * math.cos(remaining)))
+    return points
 
 
 def draw_birdseye(img, plan, view):

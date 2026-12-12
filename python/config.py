@@ -1,12 +1,12 @@
 # All tunable numbers in one place.
-# The microcontroller pins are in sketch/pins.h.
+# The microcontroller pins are in sketch_r3/pins.h.
 
 # --- What to run ---
 # Modes are picked and started on the web page (http://10.194.91.71:8080).
 # This only chooses which one is selected when the program starts.
 # "web" (manual driving) also starts running right away; the others wait
 # for the Run button.
-# "drive" | "web" | "heading_align" | "straight_test" | "duty_test" | "lidar_test"
+# "drive" | "web" | "straight_test" | "duty_test" | "lidar_test"
 MODE = "drive"
 
 # --- Units ---
@@ -31,9 +31,8 @@ CM_PER_TICK = 0.0935          # wheel circumference / encoder ticks per revoluti
 CRUISE_SPEED = 30             # cm/s
 SLOW_SPEED = 15
 # Speed slider at 0 = OBSERVE: lane following runs completely (camera, planner,
-# pose, pure pursuit, overlays) as if driving at this speed, but the wheels are
+# pose, pure pursuit, overlays) as if driving, but the wheels are
 # sent 0, so the car stays put. Push it by hand and watch where it aims.
-OBSERVE_SPEED = 30
 
 # --- Lane following (controller.py: encoder pose + path pure pursuit) ---
 # The web page can change these two while a run is going.
@@ -96,6 +95,11 @@ POSE_CAMERA_GYRO_FRAMES = 2     # mid-merge, a camera fix whose heading agrees w
                                 # MERGE_POSE_HEADING_GATE) corrects the pose after this many steady
                                 # frames whatever its offset says: the gyro vouches for the fit, not
                                 # the dead-reckoned prediction (2026-12-06, see motionmap)
+MERGE_HANDOVER_AT_PATH_END = 1  # 2026-12-10: 1 = the lane change follows its planned curve to the end (the new
+                                # lane's centre) before settling; 0 = hand over at MERGE_HANDOVER_FRACTION below
+MERGE_CAMERA_LATE_SHIFT = 1     # 2026-12-10: past the middle of a lane change, readings with both lines may correct the
+                                # position (gyro + wheels over-counted the sideways travel by ~4-7 cm in left changes)
+MERGE_HEADING_NEEDS_TWO_LINES = 1  # 2026-12-10: arriving, only a reading with both lines may correct the heading
 MERGE_HANDOVER_FRACTION = 0.25  # shift -> settle when the pose is within this fraction of a lane width
                                 # of the new centre. Was 0.4 (hard-coded); the pose inherits less
                                 # error at relock when the hand-over happens closer to the centre
@@ -115,54 +119,48 @@ LAUNCH_MOVE_CM = 0.4         # each wheel must travel this far to count as movin
 LAUNCH_BLEND_S = 0.4         # then the steering is eased in over this long
 LAUNCH_GIVE_UP_S = 0.8       # at the top this long with no movement seen: steer anyway
 LAUNCH_STALL_S = 0.6         # both wheels frozen this long while driving: ramp again
+STALL_BOOST = 1              # 2026-12-10 (user): while driving the duty never drops below MOVE_DUTY_MIN_PCT (80), and when the
+                             # wheels stop turning it rises gradually until they move (launch.StallBoost), near boxes too
+STALL_DETECT_S = 0.4         # wheels frozen this long while driving = stuck
+STALL_MOVE_CM = 0.3          # wheel travel that counts as moving again
+STALL_BOOST_PCT_PER_S = 25.0 # how fast the power climbs while stuck
+STALL_BOOST_DECAY_PCT_PER_S = 10.0   # how fast the extra power eases off once moving
 DRIVE_END_LOST_S = 2.5       # no lane this long while following -> the run is over (end of the tape, or picked up)
 DRIVE_RESEEN_FRAMES = 3      # after the lane was gone > LANE_LOST_TIMEOUT_S, it must hold this many frames to count again
 DRIVE_RAMP_S = 1.5           # reach cruise speed over this long after GO, so the caster lines up at low speed
 DRIVE_RAMP_START = 0.4       # fraction of cruise speed at the first instant of the ramp
 RECORD_DRIVE = True          # save camera frames + a CSV of each lane-following run in runs/
 RECORD_MAX_FRAMES = 3000     # about 100 s at 30 fps, roughly 30 MB
-# --- Heading align (modes.py: spin until the nose matches the lane) ---
-# heading > 0 means the car points right of the lane; spin left until ~0.
-HEADING_ALIGN_KP = 120       # cm/s of wheel spin per rad of heading error
-HEADING_ALIGN_MAX_SPEED = 25  # cm/s each wheel, hardest spin
-HEADING_ALIGN_DONE = 0.06    # rad (~3.5 deg). Closer than this = facing the lines
-HEADING_ALIGN_SETTLE_S = 0.5 # must stay inside DONE this long before stopping
-HEADING_ALIGN_FILTER = 0.35  # 0-1, how much each new camera heading counts
-HEADING_ALIGN_LOST_S = 1.0   # no lane this long while spinning -> stop
-# --- Turn test (turntest.py: effective wheel base and turn response) ---
-# Spins are whole turns by encoder count; the camera's residual heading when
-# the lane comes back into view says how far off WHEEL_BASE_CM is. Breakaway
-# slip is a fixed few cm per wheel, so whole turns make it negligible.
-TURN_TEST_SPIN_TURNS = 1     # full rotations per spin sample (1 keeps the lane in view afterward)
-TURN_TEST_SPIN_REPEATS = 0   # right+left pairs of spins (0 = arcs only; wheel base is already measured)
-TURN_TEST_SPIN_SPEED = 10    # cm/s each wheel while spinning in place
-# Arcs run for a fixed time, gently, so the camera heading stays under its
-# clamp (~29 deg): 0.20 rad/s x 2 s = 23 deg.
-TURN_TEST_ARC_REPEATS = 2    # right+left pairs of arcs (4 arcs ~ 160 cm of track)
-TURN_TEST_ARC_S = 2.0        # seconds per arc
-TURN_TEST_ARC_SPEED = 20     # cm/s forward during the arcs
-TURN_TEST_ARC_OMEGA = 0.20   # rad/s commanded turn rate during the arcs
 # --- Obstacle distances (cm) ---
-STOP_DISTANCE_CM = 30         # something this close ahead -> STOP
 SLOW_DISTANCE_CM = 80         # something this close ahead -> drive slower
 SIDE_CLEAR_DISTANCE_CM = 100   # side must be clear this far to change lanes
 # The course, left to right, one letter per tape: R = the first tape colour (LEFT_LINE_HSV_RANGES,
 # "red" inside the code), Y = the second (RIGHT_LINE_HSV_RANGES, "yellow"). The original course was
 # "RYYR" (red | yellow | yellow | red, three lanes). 2026-12-06: a two-lane course on the tile floor,
 # GREEN | PINK | PINK: pink is the first colour (its hue sits where red was), green the second.
-COURSE_TAPES = "YRR"         # 2026-12-08 hallway course: NEON | PINK | PINK = two lanes (user confirmed)
+COURSE_TAPES = "RYYR"        # 2026-12-10 22:25: red | yellow | yellow | red on the black mat, three lanes (user)
+# COURSE_TAPES = "YRR"       # 2026-12-08 hallway course: NEON | PINK | PINK = two lanes
 # How each tape channel is shown: display name, page colour (CSS), overlay colour (BGR).
 # "red" is the first colour channel (LEFT_LINE_HSV_RANGES), "yellow" the second.
-TAPE_DISPLAY = {"red": ("pink", "#ff8fd0", (210, 150, 255)),
-                "yellow": ("neon", "#c6ff3a", (60, 255, 200))}
+TAPE_DISPLAY = {"red": ("red", "#ff4040", (40, 40, 255)),          # 2026-12-10 22:47: mat course red|yellow|yellow|red
+                "yellow": ("yellow", "#ffe030", (0, 225, 255))}   # (was pink/neon for the hallway course)
+LANE_DRAW_COURSE = 1         # 2026-12-10: every course tape on the camera and top-down views, even standing still: thin solid =
+                             # placed this frame, dashed = following from the placed ones (equal spacing, one vanishing point;
+                             # top-down: parallel, LANE_WIDTH_CM apart); lane numbers L0.. ahead (the car's own in white). 0 = off
 LANE_COUNT = len(COURSE_TAPES) - 1   # marked lanes on the course
 LANE_TAPE_COLORS = tuple("red" if c == "R" else "yellow" for c in COURSE_TAPES)   # code names per tape, left to right (controller, lanepath)
 START_LANE = 1               # the car starts here (0 = leftmost). 2026-12-08: the pink|pink lane.
 LANE_CHANGE_TIMEOUT_S = 8.0  # stop if a lane change has not finished by then (was 4; too short at these speeds)
 LANE_CHANGE_RAMP_S = 0.6     # the target slides over to the next lane over this long. 1.0 crossed at ~20 deg in
                              # 4 s / 100 cm of track; 0.6 aims for ~25-30 deg, the most the camera reads cleanly.
-LANE_CHANGE_SPEED_FRAC = 1.0 # lane changes run at this fraction of cruise. Pure pursuit's turn rate scales
+LANE_CHANGE_SPEED_FRAC = 1.0  # 2026-12-10 22:45: was 0.85; full cruise duty so a change is quicker (user: too slow). lane changes run at this fraction of cruise. Pure pursuit's turn rate scales
                              # with speed, so at half speed the car only crabbed ~3 cm/s and timed out.
+TURN_KEEP_SPEED = 1          # 2026-12-10 (user): no slowing in lane changes, the sharp pass round a box or corners: they keep
+                             # the drive duty (no SLOW_FRACTION near a box, no AVOID_TURN_DUTY_PCT / CORNER_DUTY_PCT cap, no
+                             # approach braking while changing lane). Too-close stops still apply. 0 = slow down as before.
+LANE_CHANGE_HANDOVER_CM = 30.0  # 2026-12-10 22:50: back to 30 (15 handed over still 9 cm off centre). in the new lane this far but not centred (a bend): finish the change anyway
+AVOID_SAME_RANGE_CM = 25.0      # a second box is remembered once two sightings agree this closely ...
+AVOID_SAME_SIDE_CM = 10.0       # ... in range and sideways
 LANE_CHANGE_SETTLE_S = 0.2   # stay centered and nearly straight for this long
 LANE_CHANGE_MAX_PATH_HEADING = 0.45   # maximum planned heading across the lane, radians
 LANE_CHANGE_DONE_YAW_RATE = 0.15      # rad/s; finish only after rotation settles
@@ -170,16 +168,14 @@ LANE_JUMP_FRAMES = 2         # frames in a row the centre must read as the new p
 LANE_CHANGE_DONE_CM = 5.08 # centered: offset smaller than this
 LANE_CHANGE_DONE_CAMERA_CM = 6.35  # and, when the camera has a confirmed lane, it must see the destination lane with an offset under this
 LANE_CHANGE_DONE_HEADING = 0.20  # and heading smaller than this (radians, ~11 deg)
-# Last-resort stop inside the motor loop, closer than STOP_DISTANCE_CM.
-# Keep this equal to STOP_DISTANCE_CM in sketch/sketch.ino. The VL53L1X and the lidar both use it.
+# Close-range obstacle stop. Keep in sync with STOP_DISTANCE_CM in sketch_r3/sketch_r3.ino.
 ESTOP_DISTANCE_CM = 15
 # Which modes the emergency stop applies to, and how long the wheels keep
-# running with no command, are decided in sketch/sketch.ino (wantEstop,
+# running with no command, are decided in sketch_r3/sketch_r3.ino (wantEstop,
 # CMD_TIMEOUT_MS, WEB_TIMEOUT_MS). Bench tests leave the lidar staring at a
 # wall, so the stop is off for those; "web" blocks forward itself instead.
 
 # --- Microcontroller link ---
-LINK = "serial"              # "serial" = Raspberry Pi + Uno R3 over USB (sketch_r3), "bridge" = Uno Q (sketch)
 SERIAL_PORT = None           # None = first /dev/ttyACM* or /dev/ttyUSB*; or e.g. "/dev/ttyACM0"
 SERIAL_BAUD = 115200         # must match SERIAL_BAUD in sketch_r3/sketch_r3.ino
 
@@ -211,9 +207,8 @@ CAMERA_FPS = 30              # asked of libcamera. The camera made 60 fps, but t
                              # (debayer), which the lane detector then had to share the board with.
 FRAME_WIDTH = 320
 FRAME_HEIGHT = 240
-# Automatic white balance on every frame. Removes the CSI camera's purple
-# cast so the HSV ranges below see the tape's real colors.
-CAMERA_WHITE_BALANCE = True  # the USB webcam has its own AWB; turn this off if the tape colors drift
+# Use the white balance that the original HSV tape ranges were calibrated with.
+CAMERA_WHITE_BALANCE = True
 
 # --- Lane detection (lane_detector.py) ---
 # Three lanes: RED | YELLOW | YELLOW | RED
@@ -227,12 +222,16 @@ CAMERA_WHITE_BALANCE = True  # the USB webcam has its own AWB; turn this off if 
 # 2026-12-06, tile floor, pale pink and teal-green tape (frame scratchpad/raw_pink.jpg): pink H 10-19,
 # S 25-35 (!), V 185-230; green H 80-95, S 27-40, V 110-130; the grey tile S 8-23, V 120-150 with
 # bright spots to V 220. Pink is told from the floor by saturation AND brightness together.
-LEFT_LINE_HSV_RANGES = [((138, 28, 165), (168, 255, 255))]   # first colour: pink tape as the HBV USB camera on the Pi
-                             # renders it (2026-12-08, hallway frame): H 138-162, S 32-57, V 194-255. The Uno Q camera put
-                             # the same pink at H 0-24. The grey floor sits at H ~112, S ~44, V ~206, so hue is the separator.
-RIGHT_LINE_HSV_RANGES = [((40, 40, 90), (95, 255, 255))]         # second colour: neon yellow (was yellow, then green). A
-                             # gate only: with LANE_SECOND_FROM_REL the pixel must also stand out from the
-                             # local floor in Lab (the tile floor itself is H ~88, S ~32 at times)
+# The pink tape can have a blue cast under the hallway lights.
+# 2026-12-10 22:25: red | yellow course again (user): the red/yellow ranges used until 12-06 (commit 8811a2e).
+# Checked on live frames of the black mat: both yellow lines and both red lines found, lane middle steady.
+LEFT_LINE_HSV_RANGES = [((0, 50, 80), (19, 255, 255)), ((165, 50, 80), (179, 255, 255))]   # red
+RIGHT_LINE_HSV_RANGES = [((26, 50, 100), (45, 255, 255))]                                 # yellow
+# The pink | neon hallway course (12-08 to 12-10):
+# LEFT_LINE_HSV_RANGES = [((110, 22, 185), (175, 160, 255))]
+# The outer tape channel covers green, neon yellow and bright amber strips.
+# RIGHT_LINE_HSV_RANGES = [((40, 40, 90), (95, 255, 255)),
+#                          ((20, 75, 180), (39, 255, 255))]
 LANE_SECOND_FROM_REL = True  # second colour = HSV gate AND local-contrast mask (not OR)
 # The red | yellow course, for reference:
 # LEFT_LINE_HSV_RANGES = [((0, 50, 80), (19, 255, 255)), ((165, 50, 80), (179, 255, 255))]   # red
@@ -245,6 +244,12 @@ LANE_SECOND_FROM_REL = True  # second colour = HSV gate AND local-contrast mask 
 LANE_SOLID_MIN_W_PX = 40
 LANE_SOLID_MIN_H_PX = 25
 LANE_SOLID_MIN_FILL = 0.45
+# 2026-12-10: the obstacle boxes are the same red as the red tape. 1 = before lines are fitted, erase the
+# tape masks over each box (found with the OBSTACLE_* colours and shape tests) from its top to a little under
+# where it meets the floor. The network had marked box bottoms as red (once yellow) lines.
+LANE_ERASE_BOXES = 1
+LANE_BOX_SIDE_PX = 2         # also erase this far left and right of the box (4 cut tape coming out from behind it)
+LANE_BOX_BELOW_PX = 6        # and this far below its foot (the bottom edge the network marked as tape)
 # Second way to find the tape, for dim or washed-out light where the fixed
 # ranges above miss it: tape whose colour differs enough from the floor next to
 # it (Lab units, floor noise is about 2-3). Used together with the ranges above.
@@ -275,6 +280,11 @@ LANE_PRIOR_TOL = 0.6         # lane widths: a floor-fit position farther than th
                              # only believed when both tape colours support it (lane_detector._locate)
 LANE_SWITCH_HYST = 0.15      # lane widths past a line before the detector calls it the next lane (no flip-flop on the line)
 LANE_REF_BEHIND_CAMERA_CM = 0  # judge the lane at this point behind the camera (0 = camera; set to the camera-to-axle distance to judge at the wheels)
+CAMERA_HEADING_TRIM_RAD = 0.035  # 2026-12-10 23:40: was 0.08 (measured with the wrong lane horizon, see
+                                 # LANE_HORIZON_FIXED_FRAC); runs since 22:51 read 0.04 rad right at the lane middle. 22:50: On 8 straight stretches of the mat runs
+                                 # (558 cm) the camera read 0.080 rad (4.6 deg) further left than the car drove (camera
+                                 # turned on its mount?). It parked lane following ~3-9 cm right and made left changes end
+                                 # 6-9 cm short (the gyro pose starts from this heading). 0 = off.
 OFFSET_HEADING_CORRECTION = True  # bring the bottom-row offset back from the floor ~26 cm ahead to the camera
                                   # using the heading. Off, a car running with its nose a few degrees left
                                   # reads ~2 cm less offset than it has and the follower parks it that far
@@ -289,38 +299,46 @@ TRAIN_PHOTO_PERIOD_S = 0.5   # at most one photo this often
 TRAIN_PHOTO_MIN_CHANGE = 3.0 # mean pixel change (32x24 thumbnail) below which a frame is a repeat and skipped
 TRAIN_PHOTO_QUALITY = 85     # JPEG quality
 TRAIN_PHOTO_MAX_MB = 500     # stop saving when the folder reaches this
-LANE_USE_NET = True          # True: lane_net.py finds the tape with the trained network (lane_net.onnx, teammate's
-                             # session, 2026-12-08); False: the HSV ranges above. On the car 2026-12-08 04:30: the net's masks are solid
-                             # where the HSV masks fragment, same lines found, 53 ms/frame on the Pi 4 (vision ~13-14 fps).
+LANE_USE_NET = True          # 2026-12-10 22:38: mat network (red/yellow, yolo/mat1210) for the black-mat course (user). False = HSV colour finder. Hallway pink/neon model: lane_net_hallway_v2.onnx
+LANE_NET_THREADS = 2         # 2026-12-10: OpenCV threads for the lane network only (Pi 4: 1 = 62 ms, 2 = 44 ms)
 LANE_NET_YELLOW_HUES = (40, 95)   # lane_net.py: tape pixels with this hue are the second (neon yellow-green) colour;
                                   # everything else the network marks as tape is the first (pink). Same hues as RIGHT_LINE_HSV_RANGES.
-LANE_ROI_TOP = 0.48          # ignore the top 48% of the image (above the road)
+# 2026-12-10: ridge_tape.py finds tape as a strip brighter than the floor on both sides, scanning along rows
+# and along columns (tape running across the image in a bend). Tried offline only; 1 = use it instead of the
+# network and the colour ranges.
+LANE_RIDGE = 0
+RIDGE_TAPE_WIDTH_CM = 2.5         # tape width on the floor (photos 12-08/12-10: the network's marks are 2.5-3.2 cm)
+RIDGE_SLANT_FACTORS = (0.7, 1.0, 1.6, 2.6)   # widths tried, as multiples of the tape width (tape at a slant is wider)
+RIDGE_MIN_WIDTH_PX = 2
+RIDGE_MAX_WIDTH_PX = 90
+RIDGE_MAX_SIDE_PX = 12            # floor strip compared on each side, at most this wide
+RIDGE_HORIZON_MARGIN_PX = 3       # only rows this far below the floor horizon (FLOOR_POSE)
+RIDGE_MIN_CONTRAST = 12.0         # Lab lightness (0-255) the strip must beat the brighter side by
+RIDGE_BLUE_HUES = (95, 130)       # blue calibration strips: this hue ...
+RIDGE_BLUE_MIN_SAT = 120          # ... and at least this saturated (the pink tape's blue cast is ~40-110)
+RIDGE_MIN_BLOB_PX = 12            # tape blobs smaller than this are specks
+RIDGE_MIN_ELONGATION = 3.0        # a blob must be this many times longer than wide (ceiling-light glare is round)
+LANE_ROI_TOP = 0.6           # 2026-12-10 22:25: was 0.48. The floor starts ~row 145 of 240 now; above it the orange door
+                             # frame read as a red line in the middle of the lane.
 LANE_MAX_WIDTH_FRAC = 2.5    # widest first pair accepted (fraction of image width): the webcam sits low,
                              # so one lane is wider than the picture on the bottom row
-LANE_TRACKED_LINES = True    # find lines as straight runs of tape (for the low webcam); False = row bands
 LANE_TAPE_MIN_ROWS = 12      # a line needs this many image rows of tape
 LANE_TAPE_MAX_WIDTH_PX = 45  # a run wider than this in one row is not tape
 LANE_TAPE_TOL_PX = 3.0       # how far a run's middle may sit from a line and belong to it
 LANE_TAPE_MAX_GAP_ROWS = 8   # a bigger break than this ends a line
 LANE_TAPE_MAX_LINES = 3      # most lines looked for per colour
+LANE_LINE_MAX_SLOPE = float("inf")  # 2026-12-10 22:10: no slope check, as on Dec 8 (user). Was 9.0, before that 4.5.
+                             # 2026-12-09: a fitted line flatter than this (px across per px down, 9 = 84 deg
+                             # from vertical) is tape running across the image: no lane geometry from it.
+                             # 2026-12-10: was 4.5. A floor line X cm to the side has slope X / lens height
+                             # (4.6 cm), so 4.5 dropped all tape past ~21 cm: the next lane's far line (28.5 cm)
+                             # was never kept and lane changes lost their lines. 9 keeps tape to ~41 cm.
 LANE_TAPE_TRIES = 150        # random line guesses per search
-LANE_BANDS = 8               # row bands used to fit each line
-LANE_FIT_BREAK_FRAC = 0.10   # the straight fit of a tape stops at the first sample that leaves the line
-                             # through the nearer ones by more than this fraction of the lane width at
-                             # that row (a corner or kink ahead; the rest still feeds bend/corner/tape-end)
-LANE_FIT_BREAK_MIN_PX = 4.0  # ... and never less than this many pixels (band-median noise)
-LANE_MIN_PIXELS = 60         # fewer matching pixels than this = line not seen
-LANE_LINK_MAX_SLOPE_SWING = 0.5  # px of x per px of y (~27 deg). A band point that would bend a
-                             # track's direction by more than this starts a new track instead.
-                             # Stops a leaning near tape being stitched to the far tape (2026-11-22).
-LANE_LINK_MAX_BAND_SKIP = 2  # a track that has missed this many bands is finished; points above
-                             # it start a new track rather than extending it across the gap
 LANE_RELEARN_FRAMES = 12      # lines in view that the floor model cannot place for this many frames in a row: forget the
                              # learned lane width and horizon and learn them again (the car was lifted and put down).
                              # Was 30, which at the 12-14 fps the vision loop ran at meant over 2 s.
 LANE_FORGET_S = 1.0           # no lane lines at all for this long (the car was lifted): forget the learned lane
                              # width and horizon, so the first good frame after it is put down relearns them.
-LANE_MIN_BAND_PIXELS = 4
 LANE_DEFAULT_WIDTH_FRAC = 1.4   # lane width guess (fraction of image width) before both lines seen
 LANE_MIN_WIDTH_FRAC = 0.4       # narrower than this = bad detection, don't learn it (a real lane is ~0.7-0.9 here)
 LANE_HORIZON_FRAC = 0.43     # horizon row guess (fraction of image height); learned once both lines are seen
@@ -333,25 +351,12 @@ SHOW_LANES = True            # draw the detected lines on the camera video
 # --- Orange obstacles (obstacle_detector.py) ---
 # Color segmentation: orange pixels -> blobs -> floor distance from the blob's
 # bottom edge (same camera pose the lane detector learns from the tape).
-# Measured 2026-11-19 on RAW frames (/raw.jpg; the video stream tints the
-# tape pixels red, so never tune from it): the orange print is overexposed,
-# H 1-19, S 66-106, V ~243. The red tape is H 11-19, S 50-73, V 131-167.
-# Hue cannot tell them apart and saturation barely can; brightness does, so
-# the V floor is what keeps the tape out. The shape filters below are the
-# second line of defence: tape is a long thin diagonal, the print is compact.
-# Check the "Obstacle mask" preview on the web page if the tape lights up.
-# Re-measured 2026-11-22 under the evening lights: the box is no longer
-# overexposed and reads H 2-5, S 73-87, V 118-166; the red tape H 1-5,
-# S 65-79, V 130-140. Colour cannot tell them apart any more, so the V
-# floor is down to 110 (catches the box, and the tape) and the tape is
-# removed by geometry instead: obstacle_detector blanks a corridor along
-# every red line the lane detector fitted (OBSTACLE_TAPE_ERASE_PX) before
-# looking for blobs, and a blob narrower than OBSTACLE_MIN_WIDTH_PX is
-# never an obstacle.
-OBSTACLE_HSV_RANGES = [((0, 55, 110), (22, 255, 255)),
-                       ((165, 55, 110), (179, 255, 255))]
-OBSTACLE_TAPE_ERASE_PX = 14  # half-width of the corridor blanked along each fitted red line (bottom row;
-                             # it narrows toward the horizon with the lane width)
+# The orange box is brighter and more saturated than the wooden door in the
+# current hallway. Blob shape checks reject thin floor tape.
+OBSTACLE_HSV_RANGES = [((3, 205, 180), (16, 255, 255))]
+OBSTACLE_BASE_HSV_RANGES = [((0, 220, 100), (16, 255, 255)), ((175, 220, 100), (180, 255, 255))]  # the dark foot of a box
+OBSTACLE_MAX_TALLNESS = 3.5  # an orange blob more than this many times taller than wide is not a box (door frame)
+OBSTACLE_WOOD_BESIDE = 0.85 # a tallish blob with this much orange/brown right beside it is part of the wooden door
 OBSTACLE_MIN_WIDTH_PX = 10   # blobs thinner than this are tape or noise, not a printed obstacle
 OBSTACLE_ROI_TOP = 0.30      # ignore the top 30% of the image (tall objects still reach below it)
 OBSTACLE_MIN_AREA_FRAC = 0.002   # blobs smaller than 0.2% of the frame are noise
@@ -368,7 +373,8 @@ SHOW_OBSTACLES = True        # draw obstacle boxes on the camera video
 # remembers the lane it left and merges back once the odometer says the
 # car is past where the obstacle was.
 AUTO_AVOID = True            # change lanes on our own around an obstacle in this lane
-AVOID_DISTANCE_CM = 100      # start the lane change when the obstacle is this close ahead
+AVOID_FORWARD_CLEARANCE_CM = 30  # forward clearance used to plan a pass around an obstacle
+AVOID_DISTANCE_CM = 140      # start the lane change when the obstacle is this close ahead
                              # (a change takes ~40 cm of track at cruise; STOP is at 30 cm)
 AVOID_LANE_BLOCKED_CM = 120   # a lane with an obstacle closer than this ahead is not a destination
 AVOID_RETURN = False         # merge back into the lane the car left. Off since 2026-12-07 (user): after a pass
@@ -380,6 +386,9 @@ AVOID_WEAVE_GAP_CM = 90      # a box in the destination lane closer than this be
 AVOID_YAW_PREVIEW_S = 0.4    # check footprint as measured and commanded turns develop
 AVOID_CLEARANCE_CM = 2.0     # clearance beyond the outer wheel and the observed obstacle edge
 # The sharp pass, used when the smooth curve does not fit: turn on one wheel, drive straight, turn back.
+AVOID_TURN_DUTY_PCT = 74.0   # steady duty cap while executing the sharp obstacle pass
+AVOID_BLOCKED_STOP_CM = 40.0   # no free lane or no safe path: wait this far short of the obstacle
+AVOID_TURN_START_MIN_CM = 20.0  # minimum obstacle distance to start a sharp pass
 AVOID_TURN_MARGIN_CM = 4.0   # finish the shift this much earlier still (reaction delay, wheel scrub)
 AVOID_SPARE_CM = 4.0         # aim this much past the clearance when the box reaches into the next lane.
                              # 1.5 until 2026-12-05: a 12.6 cm box 1 cm right of centre needed a 19 cm shift and
@@ -387,7 +396,6 @@ AVOID_SPARE_CM = 4.0         # aim this much past the clearance when the box rea
 AVOID_TOUCH_CM = -1.5        # during the sharp pass, stop only if the car gets this close to the box.
                              # Negative = tolerate that much modelled overlap: the footprint's rear corner is a
                              # sharp rectangle and the pose is only good to a few cm (was 0.5).
-AVOID_TURN_PUSH_PCT_PER_S = 90.0  # extra duty per second while a one-wheel turn is not getting going
 AVOID_TURN_DONE_RAD = 0.08   # the turn back is finished when the heading is this close to the lane
 AVOID_PREFER_SIDE = "right"  # from the middle lane, pass on this side unless the box clearly sits on
                              # it (its position is more than AVOID_SIDE_MARGIN from the lane centre)
@@ -398,12 +406,15 @@ AVOID_RETURN_RELAXED_S = 2.5 # waited this long past the return point with the o
                              # 0.1-0.17 rad bias): merge back anyway
 AVOID_RETURN_CENTRED_CM = 2.54  # centred: offset smaller than this ...
 AVOID_RETURN_MIN_TAPE_CM = 60  # no merge back while the fitted tape ends closer than this (reach is ~80 cm)
-LANE_CHANGE_BLIND_S = 1.0    # a lane change with no tape seen at all for this long stops (left the course)
+LANE_CHANGE_BLIND_S = 1.0    # arriving in the new lane with no believable camera reading for this long stops
+                             # (without the gyro pose: no tape at all for this long)
+LANE_CHANGE_OVERRUN_CM = 40.0  # stop if the crossing has not reached the new lane this far past the curve's end
 AVOID_RETURN_HEADING = 0.10  # ... and heading smaller than this (rad) for the whole dwell
 LANE_CHANGE_PATH = True      # follow a planned S-curve (lanepath.py) instead of sliding the target
                              # over LANE_CHANGE_RAMP_S. The curve is laid along the odometer when the
                              # change starts and translated when the camera locks the new lane.
-LANE_CHANGE_LENGTH_CM = 80  # track length of the S-curve at Merge 1.0x (odometer cm). Merge 2.0x
+LANE_CHANGE_LENGTH_CM = 75  # 2026-12-10 22:45: was 80. 75 = peak radius 51 cm, the right lock is 44 cm; 70 would be AT lock.
+                            # track length of the S-curve at Merge 1.0x (odometer cm). Merge 2.0x
                              # halves it. With the path on, the Merge slider only sets this length.
 PLAN_SHOW = True             # draw the followed path and the lookahead point on the video and top-down view
 PLAN_RANGE_CM = 100          # how far ahead the path is drawn (true cm)
@@ -412,23 +423,18 @@ MERGE_SLOWDOWN = 0.0         # how much a sharper merge also slows down: speed d
                              # Merge 2.0x crosses in half the track at half the speed, so the turn
                              # rate the wheels need stays about the same and MAX_OMEGA is not hit.
                              # 0 keeps cruise speed through the change (old behaviour).
-# --- Turn-rate control (controller.py, turnrate.py) ---
-# The path planning only decides a wanted TURN RATE (rad/s). An inner loop adjusts the two wheels'
-# duty cycles with a PID until the turn rate the car is really making equals it. The real turn
-# rate is the BNO085 gyro (the camera's turn rate is the backup and a cross-check). There is no map
-# from a duty cycle to a linear speed or to a turn rate: the wheels sit either side of BASE_DUTY_PCT
-# and the PID widens the difference between them (left = base - D/2, right = base + D/2) until the
-# measured turn rate matches.
-#   D (right duty - left duty) = TURN_KP * error + integral of TURN_KI * error + TURN_KD * d(error)/dt
-#   error = wanted turn rate - measured turn rate   (+ = turning left, rad/s)
+# --- Steering (ackermann.py, steering.py) ---
+# The planning code asks for a speed and a curvature (1 / turn radius, + = left). That becomes a
+# front wheel angle, atan(wheelbase * curvature), sent to the servo and to the Arduino. The gyro can
+# trim the angle a little: see GYRO_TRIM at the end of this file. The turn-rate caps (MAX_OMEGA and
+# friends) still limit what the lane follower asks for.
 # --- 90 degree corners (corner.py) ---
-CORNER_TURN = 1              # see a corner ahead, then drive it from memory on the gyro and encoders
+CORNER_TURN = 0              # follow the visible lane instead of using the scripted corner turn
 CORNER_ANGLE_DEG = 90.0      # how far to rotate
 CORNER_ANGLE_FROM_SIGHT = True   # rotate by the bend angle measured when the corner was sighted (2026-12-08)
 CORNER_ANGLE_MIN_DEG = 30.0      # ... clamped to this range; CORNER_ANGLE_DEG is used when no angle was measured
 CORNER_ANGLE_MAX_DEG = 120.0
-# CORNER_RADIUS_CM (the turn point sits this far before the new lane's centreline) is derived below
-# from the wheel geometry: see after CORNER_MAX_REVERSE_PCT.
+# CORNER_RADIUS_RIGHT_CM / LEFT_CM (how far before the new lane's centreline the turn starts) are below.
 CORNER_CAMERA_TO_AXLE_CM = 0.0   # camera to drive axle, along the car. 2026-12-05: the lens sits directly above the axle (was an 8 cm guess)
 CAMERA_LATERAL_OFFSET_CM = 0.0   # lens sideways from the car's centreline, + = lens to the RIGHT of it. The
                                  # detector measures everything from the lens; this shifts offsets and the
@@ -439,26 +445,13 @@ CAMERA_LATERAL_OFFSET_CM = 0.0   # lens sideways from the car's centreline, + = 
 CORNER_DUTY_PCT = 80.0       # duty during the whole corner (never above the page's Duty). 45 until 2026-12-06:
                              # under the ~70 % torque floor the approach crawled, yawed 50 deg on the caster and
                              # never reached the turn point
-CORNER_RATE = 0.9            # rad/s wanted while rotating
-CORNER_MIN_RATE = 0.4        # rad/s wanted just before the end
-CORNER_TAPER_GAIN = 2.0      # rad/s wanted per rad still to turn
-CORNER_YAW_ACCEL = 1.8       # rad/s² when building turn rate from the approach
-CORNER_FF = 80.0             # duty % of wheel difference per rad/s wanted, before feedback
-# Where the car's centre goes while it rotates. The rotation holds the outside wheel at the corner duty
-# and takes the inside wheel down, to reverse at most CORNER_MAX_REVERSE_PCT. With the inside wheel
-# stopped the car pivots about that wheel and its centre travels a quarter circle of half a wheelbase;
-# with the inside wheel fully reversed it spins about its centre (radius 0). The turn point has to
-# start that far before the new lane's centreline (corner._to_turn_from). 2026-12-07: this was a fixed
-# 18 cm meant for an arc the car never drives, which put the car ~11 cm toward the inside of every
-# corner (lane 0 -> lane 1 on a right turn).
-def _pivot_radius_cm():
-    outer = CORNER_DUTY_PCT
-    r = max(0.0, min(1.0, CORNER_MAX_REVERSE_PCT / outer)) if outer > 0 else 0.0
-    return 0.5 * WHEEL_BASE_CM * (1.0 - r) / (1.0 + r)
-CORNER_MAX_REVERSE_PCT = 0.0     # the inside wheel may reverse up to this. 0 since 2026-12-05: the PCB's
-                                 # right motor cannot reverse (pin 9 -> BIN1 open) and the test corner turns
-                                 # right, so the plan must not count on it. Was 45.
-CORNER_RADIUS_CM = _pivot_radius_cm()   # 7.0 cm with no reverse (WHEEL_BASE_CM 13.97)
+# The circle the rear axle drives with the wheels at full lock, which is how a corner is turned. The turn
+# starts this far before the new lane's centreline (corner._to_turn_from). 2026-12-08: recorded right turns
+# drove 35-39 cm, the calibration circles say 44 right and 34 left. Until then the code assumed 7 cm (the
+# old car pivoting on a wheel) and turned far too late.
+CORNER_RADIUS_RIGHT_CM = 40.0
+CORNER_RADIUS_LEFT_CM = 34.0
+CORNER_START_LATER_CM = 0.0      # trim by eye: + starts every turn later, - earlier
 CORNER_AIM_AFTER_DEG = 20.0  # after rotating this far, both lines of the new lane may reset the target
 CORNER_AIM_MIN_DEG = 40.0    # a camera target below this is the old lane or noise ...
 CORNER_AIM_MAX_DEG = 135.0   # ... and so is one above this
@@ -476,11 +469,11 @@ CORNER_RANGE_CM = 70.0       # ignore tape farther than this
 CORNER_ARM_CM = 45.0         # remember a corner once it is this close
 CORNER_REFINE_MIN_CM = 26.0  # closer sightings than this no longer move the turn point
 CORNER_FIT_CM = 9.0          # length of straight tape used as the reference line
-CORNER_NEAR_GAP_CM = 8.0     # tape must start within this of the nearest visible floor
+CORNER_NEAR_GAP_CM = 16.0    # a tape must begin within this of the nearest visible floor (it may enter from the side)
 CORNER_ONSET_CM = 2.5        # sideways departure that marks the start of the bend
 CORNER_MIN_DEV_CM = 7.0      # the tape must depart at least this far ...
 CORNER_MIN_ANGLE_DEG = 33.0  # ... and run off at least this steeply
-CORNER_MIN_PIXELS = 60       # smallest piece of tape considered
+CORNER_MIN_POINTS = 20       # fewer square cm of one colour of tape than this: nothing to follow
 # Second way to sight a corner (2026-12-05): the fitted tape simply ends ahead. The corner finder
 # above missed the test corner (the mask splits at the kink) while the tape extent fell 80 -> 55 ->
 # 44 -> 36 cm. When no proper sighting exists and the tape ends within CORNER_TAPE_END_CM, a sighting
@@ -511,7 +504,36 @@ CORNER_ASSUMED_SPEED_CMPS = 20.0   # used only if the encoders read nothing (Dec
 CORNER_ENCODER_TIMEOUT_S = 0.4     # encoders frozen this long while driving -> use the assumed speed
 CAMERA_LIGHT_THRESHOLD = 45  # average camera luminance (0–255) that turns on the lamps
 BASE_DUTY_PCT = 60.0         # duty % both wheels share in lane following (page slider). 0 = observe: wheels off
-BEND_FEEDFORWARD = 0.6       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off)
+# 2026-12-10 23:15 (user): lane following back to the Dec 8 aim, pure pursuit on the straight lane fit.
+# White-line aim, bend path, bend aim and bend feedforward all off (set any back to its old value to undo).
+BEND_FEEDFORWARD = 0.0       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off).
+                             # 2026-12-09: 0 -> 0.5, the car steered for the chord and reached curves late
+BEND_AIM = 0.0               # 2026-12-09: pure pursuit's target moves onto the visible curve at the lookahead
+FOLLOW_WHITE_LINES = 0       # 2026-12-10: 1 = lane following steers at the middle of the white lines shown on the
+                             # page when it can (else the pink-line aim, as before); 0 = never. Turned on 12-10
+                             # evening at the user's request, after FLOOR_POSE was measured (it was off because
+                             # one mapped line alone pointed the wrong way with the old camera calibration).
+WHITE_LINE_MIN_LINES = 1     # 2 = needs a line each side that agree; 1 = one line will do. 1 since 12-10: the
+                             # camera seldom has both lines in view, and one-line aims replayed onto the tape.
+WHITE_LINE_LOOKAHEAD_CM = 40.0   # 2026-12-10: the white-line aim is the lane middle this far from the camera. The
+                             # camera sees no floor under ~32 cm and a lane line only from ~41 cm, so the old
+                             # 28.6 (PURE_PURSUIT_LOOKAHEAD_CM) almost never had a point there.
+WHITE_LINE_GAIN = 1.0        # curvature gain while doing that (1 = the circle through the aim point)
+WHITE_LINE_MAX_AGE_S = 0.35  # ignore a middle point older than this
+BEND_PATH = 0                # 2026-12-10: 1 = in a bend, follow the lane middle laid down on the wheel-and-gyro map
+                             # (bend_path.py) and keep following it while the camera loses the lines, as a lane
+                             # change follows its planned path. 0 = bends steered as before.
+BEND_PATH_LOOKAHEAD_CM = 40.0  # pure pursuit along the laid middle, this far from the rear axle, after moving the car
+                             # on by STEER_DELAY_S. A closed-loop check (car turning no tighter than 44 cm right,
+                             # 0.35 s late, 45 cm/s) stayed within 7 cm of a 20 cm radius bend's middle at 40; 25 cm
+                             # went 16 cm off, and with no allowance for the delay it went 25 cm off.
+BEND_PATH_MAX_AGE_S = 2.0    # a laid middle the vision thread has not refreshed for this long is not followed
+WHITE_LINE_MAX_SIDE_CM = 20.0   # ignore a middle point farther to the side than this
+WHITE_LINES_FROM_FRAME = 1   # the page's white lines are fitted from the newest frame (tape_lines.FrameLines),
+                             # not from the 2 cm square map, which drew them about 2 s late and off the tape
+TAPE_LINES_SPLINE = 1        # keep the white lines between frames as splines
+BEND_BLIND_HOLD_CM = 40.0    # 2026-12-09: keep the last seen bend (aim shift + feedforward) this far with no camera
+                             # (lane_detector bend_offset_cm). 1 = on the curve, 0 = aim at the straight fit as before
 BEND_LOOKAHEAD_CM = 65.0     # only use visible tape samples within this distance
 BEND_SLOW_RADIUS_CM = 85.0   # start reducing duty at this radius
 BEND_TIGHT_RADIUS_CM = 30.0  # give the full reduction at or below this radius
@@ -530,26 +552,29 @@ STOP_AT_BEND = 0
 STOP_AT_BEND_AHEAD_CM = 40.0
 STOP_AT_BEND_RADIUS_CM = 60.0
 STOP_AT_BEND_FRAMES = 3
+MOVE_DUTY_MIN_PCT = 80.0     # slowing for an obstacle, bend or lane change never goes below this duty (or below
+                             # the page's Duty): 2026-12-08 the car stalled at 64% slowing for a box.
 SLOW_FRACTION = 0.5          # an obstacle ahead: this fraction of BASE_DUTY_PCT
 NOMINAL_SPEED_CMPS = 30.0    # NOT tied to the duty. It only turns the path's curvature into a wanted turn rate
                              # (rate = nominal speed * curvature) and paces the lane-change path in TIME.
                              # The car moves forward at the average of the two wheels, about 30 cm/s at 60% duty
                              # by the interim feed-forward fit in sketch.ino. If the car swings across the lane
                              # try a lower number (smaller turn rates asked for).
-TURN_KP = 50.0               # duty % per rad/s of turn-rate error. First guesses, not tuned on the floor
-TURN_KI = 40.0               # duty % per rad of accumulated turn error
-TURN_KD = 0.0                # duty % per rad/s^2 of error rate (0 = off)
-TURN_I_MAX = 60.0            # duty %: the integral part never adds more than this
 DUTY_MAX_PCT = 100.0         # a wheel's duty never goes above this; the PID's duty difference is limited to it too
-TURN_SIGN_DEADBAND = 0.05    # rad/s: a wanted turn smaller than this does not count as a direction (integral reset on a flip)
 DUTY_MIN_PCT = 25.0          # a wheel asked for less duty than this is sent as 0 (the motor would not turn)
 # Per-wheel stiction floor (2026-12-05): a duty between 0 and this is raised to this before it is sent.
 # The right motor on this PCB does not turn below ~55-60 %; the left is fine (0 = off).
 RIGHT_DUTY_FLOOR_PCT = 55.0
 LEFT_DUTY_FLOOR_PCT = 0.0
-CHANGE_GAIN = 7.0            # a lane change asks for this many times pure pursuit's turn rate ...
-CHANGE_MAX_OMEGA = 1.0       # ... up to this many rad/s
-# The gyro and orientation. They are read by the microcontroller (sketch/sketch.ino) over I2C at 0x4A and sent up.
+CHANGE_GAIN = 2.0            # a lane change asks for this many times pure pursuit's turn rate ...
+CHANGE_MAX_OMEGA = 0.8       # ... up to this many rad/s
+LANE_CHANGE_STANLEY = 1      # 1: follow the planned lane-change curve with Stanley steering (needs the gyro).
+                             # 0: the old way, pure pursuit chasing the curve's sideways offset with CHANGE_GAIN.
+STANLEY_GAIN = 1.0           # 1/s: how hard it pulls back onto the curve. Lower if it weaves.
+STANLEY_SOFT_CMPS = 10.0     # added to the speed, so the correction stays gentle when slow
+STEER_DELAY_S = 0.35         # how late the car answers a steering command (0.3-0.5 s in the 2026-12-08 18:19 runs).
+                             # Stanley steers from where the car will be after this long. 0 = from where it is.
+# The gyro and orientation. They are read by the microcontroller (sketch_r3/sketch_r3.ino) over I2C at 0x4A and sent up.
 IMU_YAW_AXIS = "up"          # "up" = work out which way is up from the sensor's own orientation, so any mounting
                              # works (upside down, tilted). "x", "y" or "z" take that gyro axis as it is.
 # Forward direction in sensor axes from this board’s IMU Drive nose-up calibration.
@@ -593,11 +618,50 @@ CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as no
 # rms 4.3%, worst 7% at 100 cm (one image row there is ~5 cm). The old pose read 11-40% short.
 # A box one lane to the right at 20 in sat 8 rows higher (175 vs 183): lens distortion or roll at
 # the image edge, so edge readings run ~10% long. Not corrected.
-OBSTACLE_POSE = (586.7, 107.8, 5.7)   # 2026-12-08 HBV USB camera on the new chassis, lens 5.7 cm up: fitted to the orange box at
+# 2026-12-10: the camera has tilted since the 12-08 fit below (it read a 62 cm box as 41). Same values
+# as FLOOR_POSE; on the 20:04 run, distance + wheel travel then stayed constant within 2 cm.
+# Previous: (586.7, 107.8, 5.7)
+OBSTACLE_POSE = (694.0, 138.0, 4.6)   # was fitted 2026-12-08 HBV USB camera on the new chassis, lens 5.7 cm up: fitted to the orange box at
                                       # 33/50.8/76.2/101.6 cm (rows 209/174/151/141), rms 0.9 %. Implied HFOV ~31 deg.
 # Obstacle horizon = the lane detector's learned horizon row + this. None = use the fixed row above.
 # 2026-12-06: fitted from the box at 80 cm reading 83 with the lane horizon at 122 (fixed row 123.9).
 # The lane horizon moved to 117.4 after a reboot and the fixed row then read 140 cm as 235.
+# The camera's pose for placing TAPE on the floor (the tape map, white lines and bend memory):
+# (focal_px at 320 wide, horizon row of 240, lens height cm). Fitted 2026-12-10 to a photo of blue strips at
+# 12-40 in and the two lane tapes 7.5 in apart (calibration/floor_640x480.png). Roll -1.1 deg is not modelled.
+# OBSTACLE_POSE now holds the same values. None = the old way
+# (horizon and scale learned by the lane detector).
+FLOOR_POSE = (694.0, 138.0, 4.6)
+# 2026-12-10 23:40: the lane detector reads heading where the two lines cross its horizon row. It learned
+# that row from line pairs only inside rows 67-125, but the measured horizon is row 138, so it sat at ~122:
+# off centre the lines tilt unevenly and a wrong row turns offset into heading (0.008-0.011 rad per cm,
+# always "pointing back in"). Lane following and merge settling then parked the car 5-10 cm off, a wheel
+# on the line. Replays of the mat runs: two-line frames 1821 -> 2017, >5 cm jumps 295 -> 206. 0 = learn it.
+LANE_HORIZON_FIXED_FRAC = FLOOR_POSE[1] / 240.0
+if LANE_HORIZON_FIXED_FRAC:
+    LANE_HORIZON_FRAC = LANE_HORIZON_FIXED_FRAC
+# 2026-12-10 23:40 (user: after every merge the wheel on the side it came from rides on the yellow).
+MERGE_CENTRE_CM = 1.5            # a change into a lane's middle settles until this close (camera and pose; 0 = old
+                                 # LANE_CHANGE_DONE_CM / _CAMERA_CM). The car has ~1.3 cm spare each side.
+MERGE_SETTLE_MAX_CM = 90.0       # ... but hands over to lane following after this far settling anyway (a bend)
+MERGE_SETTLE_STANLEY_GAIN = 1.5  # settling pulls in this hard (STANLEY_GAIN for the curve itself). Simulated, 0.35 s
+                                 # late: 8 cm off -> within 1.5 cm in ~67 cm, no overshoot; 2.0 overshot at 0.5 s late
+MERGE_SETTLE_CAMERA_FULL = 1     # settling, a reading with both lines sets the position outright (was half weight)
+MERGE_LATE_SHIFT_ONE_LINE = 1    # 2026-12-10 23:50: past half a lane in a crossing, one-line readings also correct the position
+                                 # (was two-line only; left merges still left the curve 5-7 cm short). 0 = two lines only.
+MERGE_LATE_ONE_LINE_GATE_CM = 8.0  # ... if within this of the pose two frames running (a wrong boundary is ~19 cm off)
+MERGE_SHIFT_FULL_LANE = 1        # 2026-12-10 23:55: a lane change's curve moves exactly one lane width (LANE_WIDTH_CM), not the
+                                 # camera's distance to the next lane's middle (median 17 cm on the mat: curves ended short)
+MERGE_FOLLOW_AT_CURVE_END = 1    # 2026-12-10 (user): a lane change ends, and lane following starts, as soon as its curve has
+                                 # brought the car round into the new lane: no settling to MERGE_CENTRE_CM. 0 = settle first.
+MERGE_PURSUIT = 1                # 2026-12-10 (user): a lane change steers by pure pursuit at a point on the new lane's middle,
+                                 # MERGE_PURSUIT_LOOKAHEAD_CM ahead of the camera, from the remembered (wheel + gyro + camera)
+                                 # position, instead of following the planned S-curve. 0 = the S-curve (Stanley) as before.
+MERGE_PURSUIT_LOOKAHEAD_CM = 12.0   # simulated with the measured 0.4 s steering lag: 10 crosses fastest (2 cm off at ~41 cm),
+                                    # 15 is calmer (~47 cm); under 10 it sits at full lock and overshoots
+MERGE_PURSUIT_DONE_CM = 3.0      # the change is done (lane following starts) within this of the new middle ... (2.0 at 00:01)
+MERGE_PURSUIT_DONE_HEADING = 0.20   # ... once the car has turned back to within this of straight (rad, ~11 deg; 0.10 at 00:01:
+                                    # the 00:02 runs crept in at 0.15 rad and never counted as done)
 OBSTACLE_HORIZON_OFFSET = None   # None = range from the fitted row in OBSTACLE_POSE. 2026-12-08: the tracked-line detector's learned
                                  # horizon wandered 99-110 with the car parked (fit noise, not pitch), so following it moved a 98 cm
                                  # box between 77 and 98. A slow median of the learned horizon would be the way to track real pitch drift.
@@ -615,13 +679,17 @@ OBSTACLE_HORIZON_OFFSET = None   # None = range from the fitted row in OBSTACLE_
 BIRDSEYE_RANGE_CM = 120       # how far ahead of the camera it shows
 BIRDSEYE_HALF_WIDTH_CM = 45 # how far to each side
 BIRDSEYE_PX_PER_CM = 2.5
-# The car as drawn on the 2D view, seen from above, front at the top (z = 0 is the camera). Only a drawing.
-# Body 7 in long x 4 in wide with two big wheels on its sides at the front, each 2.5 in across (the
-# diameter, along the car) and 1 in wide. The wheel centres are WHEEL_BASE_CM apart (tape-measured).
-CAR_LENGTH_CM = 17.78          # 7 in
-CAR_WIDTH_CM = 10.16           # 4 in
+# The car as drawn on the top-down view and tape map, seen from above (z = 0 is the camera). Sizes from the
+# 3D model (full_car.py, 2026-12-08); its wheels are placeholders, so tape-measure the width across the tyres.
+CAMERA_TO_REAR_AXLE_CM = 19.4   # lane changes, corner turn point and tape map: camera ahead of the rear axle. Measured 2026-12-08 (7.65 in).
+CAR_LENGTH_CM = 17.78          # obstacle passing and the maps (unchanged)
+CAR_WIDTH_CM = 10.16           # obstacle passing and the maps (unchanged)
 CAR_WHEEL_DIAMETER_CM = 6.06   # implied by the 2026-12-08 tape check (was 6.35, 2.5 in)
 CAR_WHEEL_WIDTH_CM = 2.54      # 1 in
+CAR_BOX_WIDTH_CM = 14.1        # the rest are only for the drawing: the electronics box,
+CAR_CHASSIS_WIDTH_CM = 8.9     # the plates between the wheels,
+CAR_FRONT_TRACK_CM = 13.7      # front tyre centre to centre,
+CAR_REAR_TRACK_CM = 12.7       # rear tyre centre to centre (the differential uses TRACK_CM)
 
 # --- Web remote (MODE = "web") ---
 # Open http://10.194.91.71:8080 on a computer on the same network.
@@ -633,11 +701,11 @@ WEB_HEARTBEAT_S = 3.0        # self-driving modes stop if the page is gone this 
 
 # --- Lidar (STL19P / LD19) ---
 # Wired to the microcontroller: lidar TX -> D0, 5V -> Uno 5V, GND shared.
-# The angle offset and sector width are in sketch/sketch.ino.
+# The angle offset and sector width are in sketch_r3/sketch_r3.ino.
 LIDAR_BAUD = 230400
 
 # --- Wheel speed controller ---
-# Lives entirely in sketch/sketch.ino (KF_LEFT/KF_RIGHT feed-forward from the
+# Lives entirely in sketch_r3/sketch_r3.ino (KF_LEFT/KF_RIGHT feed-forward from the
 # duty-cycle benchmark, PWM_OFFSET_* breakaway, KP_SPEED/KI_SPEED/I_LIMIT, and
 # KP_STRAIGHT_HOLD). Python only sends target wheel speeds, so there is nothing
 # to set here. Re-run the duty-cycle test and edit the sketch if the battery,
@@ -645,3 +713,16 @@ LIDAR_BAUD = 230400
 
 # --- Loop ---
 LOOP_HZ = 20
+
+# ---------- Gyro trim on the steering angle (ackermann.GyroTrim) ----------
+GYRO_TRIM = 1                      # 0 = steer by geometry alone
+GYRO_TRIM_KP = 4.0                 # degrees per rad/s of yaw-rate error. First guesses, not tuned on the floor
+GYRO_TRIM_KI = 3.0                 # degrees per rad
+GYRO_TRIM_KD = 0.0
+GYRO_TRIM_MAX_DEG = 5.0            # the correction never exceeds this
+GYRO_TRIM_MIN_SPEED_CMPS = 8.0     # off below this speed
+
+# 2D lane model (lane_model.py): drawn in the page's track view (bottom right); it does not steer.
+LANE_MODEL_SHOW = 1
+LANE_MODEL_ON_CAMERA = 0         # 1 also draws it over the camera video
+LANE_MODEL_HORIZON_ROW = 128.0   # horizon row of a 240-high frame, fitted to the tape on the 2026-12-08 evening drives
