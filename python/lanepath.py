@@ -375,6 +375,30 @@ def draw_lane_lines(img, detector, view, w, h, lane=None):
             zm = 0.5 * (lo + hi)
             fits[name] = (common, a * zm + b - common * zm, lo, hi, color)
 
+    # 2026-12-10: the rest of the course (config.COURSE_TAPES) from the lane's own lines: parallel, one
+    # lane width apart. Thin dashed in each tape's colour, lane numbers ahead (own lane white). Standing
+    # still too: it needs only this frame's lines.
+    if getattr(config, "LANE_DRAW_COURSE", 1) and fits:
+        from lane_detector import course_tapes
+        ref = "left" if "left" in fits else "right"
+        a, b = fits[ref][0], fits[ref][1]
+        k_ref = kind if ref == "left" else kind + 1
+        step = config.LANE_WIDTH_CM * math.sqrt(1.0 + a * a)      # perpendicular width -> sideways at fixed z
+        tapes = course_tapes()
+        drawn = {kind: "left" in fits, kind + 1: "right" in fits}
+        for k, tape in enumerate(tapes):
+            if drawn.get(k):
+                continue
+            seg(a, b + (k - k_ref) * step, z_car, z_top, paint[tape], 2, "dashed")
+        z_lab = min(z_top - 5.0, 45.0)
+        for index in range(len(tapes) - 1):
+            x = a * z_lab + b + (index + 0.5 - k_ref) * step
+            px, py = view._to_px(x, z_lab)
+            if 0 <= px < img.shape[1] - 14:
+                mine = index == kind
+                cv2.putText(img, f"L{index}", (px - 8, py), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                            (255, 255, 255) if mine else (170, 170, 170), 2 if mine else 1, cv2.LINE_AA)
+
     for name, (a, b, z_lo, z_hi, color) in fits.items():
         seg(a, b, z_car, z_lo, color, 2, "dashed")       # carried down to the car
         seg(a, b, z_lo, z_hi, color, 3, "solid")         # seen

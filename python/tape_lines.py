@@ -14,12 +14,17 @@ break up, merge or move from one frame to the next. This keeps each tape as an o
   * control points not seen again within STALE_CM of driving are trimmed from the ends, so the line stays
     one connected piece.
 
-Display only: nothing steers by it.
+FrameLines, below, is the quicker way (config.WHITE_LINES_FROM_FRAME): the lines are fitted straight from the
+tape marked in the newest frame.
+
+Display only unless config.FOLLOW_WHITE_LINES is on.
 """
 
 import math
 
 import numpy as np
+
+from tapemap import _skeleton_path
 
 SPACING = 8.0          # cm between control points
 STEP = 2.0             # cm between the points of the drawn spline
@@ -289,4 +294,139 @@ class TapeLines:
                     run = []
             if len(run) >= 2:
                 out.append(run)
+        return out
+
+
+class FrameLines:
+    """White lines from the newest frame's tape pixels.
+
+    TapeLines needs a square of floor to be seen 3 times and its line matched 4 more times before it draws,
+    then moves the line only part of the way to each new sighting: about 2 s late and dragged off by drift
+    (2026-12-10). Here the marked tape is thinned to its centre, put on the floor with the measured camera
+    pose and smoothed, every frame. Only the floor too near to be in view (under about 32 cm) comes from
+    memory: the lines of an earlier frame, moved by how far the car has gone since.
+    """
+    RANGE_CM = 90.0        # beyond this a pixel row is several cm of floor
+    MIN_CM = 8.0           # shorter pieces are noise
+    SMOOTH = 5             # moving average over this many 2 cm steps
+    MEMORY_AGE_CM = 18.0   # the remembered frame is about this much driving old (position drifts ~2.5 cm in 10)
+    JOIN_GATE_CM = 8.0     # a remembered line this close to the one in view is the same tape
+    MEMORY_MAX_CM = 60.0
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.history = []      # (distance driven, lines in world coordinates)
+        self.fresh = []        # this frame's fitted tape points, camera floor frame [(x, z), ...]
+
+    def update(self, cv2, np, masks, roi_top, width, height, camera_pose, pose, driven):
+        """masks: the lane region's tape masks, or None. camera_pose: (focal px, tilt, height cm). pose: the
+        camera's (x, z, heading) on the map. Returns lines in the camera's floor frame, as lists of [x, z] cm."""
+        cx, cz, heading = pose
+        s, c = math.sin(heading), math.cos(heading)
+        now = [] if masks is None else self._fit(cv2, np, masks, roi_top, width, height, camera_pose)
+        pieces = []
+        old = [entry for entry in self.history if driven - entry[0] >= 8.0]
+        if old:
+            _, lines = min(old, key=lambda entry: abs(driven - entry[0] - self.MEMORY_AGE_CM))
+            for world in lines:
+                dx, dz = world[:, 0] - cx, world[:, 1] - cz
+                local = np.column_stack([c * dx - s * dz, s * dx + c * dz])
+                inside = (local[:, 1] < 60.0) & (local[:, 1] > -10.0) & (np.abs(local[:, 0]) <= 60.0)
+                pieces.extend(run if run[0, 1] <= run[-1, 1] else run[::-1] for run in self._runs(np, local, inside))
+        # 2026-12-10: what this frame itself saw, in the same projection as the lines (the tape map's
+        # fresh cells use the lane detector's learned pose and missed these by several cm).
+        self.fresh = [(float(x), float(z)) for line in now for x, z in line]
+        shown, used = self._join(np, now, pieces)
+        # remembered lines that nothing in view carries on: only the part too near to be seen
+        near = min(min((float(line[:, 1].min()) for line in now), default=45.0), 45.0)
+        for i, piece in enumerate(pieces):
+            if i not in used:
+                shown.extend(self._runs(np, piece, piece[:, 1] < near))
+        if now and (not self.history or driven - self.history[-1][0] >= 4.0):
+            world = [np.column_stack([cx + c * l[:, 0] + s * l[:, 1], cz - s * l[:, 0] + c * l[:, 1]]) for l in now]
+            self.history.append((driven, world))
+        self.history = [entry for entry in self.history if driven - entry[0] <= self.MEMORY_MAX_CM]
+        return [[[round(float(x), 1), round(float(z), 1)] for x, z in line] for line in shown]
+
+    @staticmethod
+    def _join(np, now, pieces):
+        """Each line in view, carried back toward the car along the remembered line it continues."""
+        out, used = [], set()
+        for line in now:
+            ahead = line[min(2, len(line) - 1)] - line[0]
+            ahead = ahead / max(np.linalg.norm(ahead), 1e-9)
+            best = None
+            for i, piece in enumerate(pieces):
+                gap = np.linalg.norm(piece - line[0], axis=1)
+                k = int(np.argmin(gap))
+                if i in used or k < 2 or gap[k] > FrameLines.JOIN_GATE_CM:
+                    continue
+                before = piece[k] - piece[k - 2]
+                if before @ ahead / max(np.linalg.norm(before), 1e-9) < PARALLEL:
+                    continue
+                if best is None or gap[k] < best[0]:
+                    best = gap[k], i, k
+            if best is not None:
+                _, i, k = best
+                # the drift since it was seen: slide it sideways onto the line in view
+                side = np.array([ahead[1], -ahead[0]])
+                shift = side * float((line[0] - pieces[i][k]) @ side)
+                line = resample(np.vstack([pieces[i][:k] + shift, line]), 2.0)
+                used.add(i)
+            out.append(line)
+        return out, used
+
+    @staticmethod
+    def _runs(np, points, keep):
+        """The stretches of points that are all kept, two points or more."""
+        edges = np.flatnonzero(np.diff(np.r_[False, keep, False]))
+        return [points[a:b] for a, b in edges.reshape(-1, 2) if b - a >= 2]
+
+    def _fit(self, cv2, np, masks, roi_top, width, height, camera_pose):
+        mask = ((masks[0] > 0) | (masks[1] > 0)).astype(np.uint8) * 255
+        if not mask.any():
+            return []
+        skeleton = cv2.ximgproc.thinning(mask)
+        depth = cv2.distanceTransform(mask, cv2.DIST_L2, 3)
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(skeleton)
+        focal, tilt, cam_h = camera_pose
+        st, ct = math.sin(tilt), math.cos(tilt)
+        out = []
+        for i in range(1, count):
+            x0, y0, w, h, area = stats[i]
+            if area < 8:
+                continue
+            rows, cols = np.nonzero(labels[y0:y0 + h, x0:x0 + w] == i)
+            path = _skeleton_path(set(zip((cols + x0).tolist(), (rows + y0).tolist())))
+            if len(path) < 8:
+                continue
+            path = np.array(path, dtype=float)
+            u, v = path[:, 0], path[:, 1]
+            # A skeleton hooks into a corner where its blob ends: drop about half a tape width at each end.
+            step = np.r_[0.0, np.cumsum(np.hypot(np.diff(u), np.diff(v)))]
+            radius = depth[v.astype(int), u.astype(int)]
+            body = (step >= radius) & (step <= step[-1] - radius)
+            # Where the tape leaves the side of the picture its middle is not the middle of what is left.
+            body &= (u >= 4) & (u <= width - 5) & (v + roi_top <= height - 3)
+            a = (u - width / 2) / focal
+            b = (v + roi_top - height / 2) / focal
+            down = b * ct + st
+            body &= down > 0.01
+            k = cam_h / np.maximum(down, 0.01)
+            floor = np.column_stack([a * k, (ct - b * st) * k])
+            body &= (floor[:, 1] > 0) & (floor[:, 1] <= self.RANGE_CM) & (np.abs(floor[:, 0]) <= 60.0)
+            for run in self._runs(np, floor, body):
+                line = resample(run, 2.0)
+                if len(line) < 3 or np.linalg.norm(np.diff(line, axis=0), axis=1).sum() < self.MIN_CM:
+                    continue
+                half = min(self.SMOOTH // 2, (len(line) - 1) // 2)
+                if half:
+                    padded = np.vstack([2 * line[0] - line[half:0:-1], line, 2 * line[-1] - line[-2:-half - 2:-1]])
+                    kernel = np.ones(2 * half + 1) / (2 * half + 1)
+                    line = np.column_stack([np.convolve(padded[:, j], kernel, "valid") for j in (0, 1)])
+                if line[0, 1] > line[-1, 1]:
+                    line = line[::-1]
+                out.append(line)
         return out
