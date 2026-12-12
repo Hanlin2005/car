@@ -479,7 +479,7 @@ def _run_drive(stop_event, script=None):
             tracking_lane = planner.lane_index
         elif not cornering.active and planner.phase == "settle":
             tracking_lane = planner.merge_tracking_lane()
-        vision.set_lane_hint(hint, tracking_lane)
+        vision.set_lane_hint(hint, tracking_lane, cornering.outside_side)
         request = take_lane_request()
         if script is not None:
             request = script.request(now, planner, lane) or request
@@ -505,8 +505,12 @@ def _run_drive(stop_event, script=None):
             level *= config.DRIVE_RAMP_START + (1.0 - config.DRIVE_RAMP_START) * max(0.0, ramp)
         base_duty = config.BASE_DUTY_PCT * level
         forward_speed = 0.5 * (car_link.telemetry["left_speed"] + car_link.telemetry["right_speed"])
+        # 2026-12-10 (user): no braking for the box while changing lane round it (TURN_KEEP_SPEED);
+        # an infinite distance also resets the throttle. The planner's own too-close stops still apply.
+        keep_speed = getattr(config, "TURN_KEEP_SPEED", 0) and planner.state == CHANGE_LANE
         close_duty = obstacle_throttle.apply(
-            base_duty if wheel_fresh else 0.0, planner.approach_distance, forward_speed, elapsed)
+            base_duty if wheel_fresh else 0.0,
+            float("inf") if keep_speed else planner.approach_distance, forward_speed, elapsed)
         if close_duty is not None:
             base_duty = close_duty
         nominal = config.NOMINAL_SPEED_CMPS if level > 0 else 0.0

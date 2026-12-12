@@ -160,7 +160,7 @@ def _corner_of(np, path):
 
 # ----- driving it -----
 
-APPROACH, TURN, EXIT = "approach", "turn", "exit"
+APPROACH, TURN, EXIT, STOPPED = "approach", "turn", "exit", "stopped"
 
 
 class CornerTurn:
@@ -244,16 +244,26 @@ class CornerTurn:
     @property
     def status(self):
         if self.phase == APPROACH:
-            return f"corner {self._side()}: turning in {max(0.0, self.to_turn):.0f} cm"
+            return f"corner {self._side()}: turning in {max(0.0, self.to_turn) / 2.54:.0f} in"
         if self.phase == TURN:
             return (f"corner {self._side()}: turned {math.degrees(self.turned):.0f}"
                     f" of {math.degrees(self.target):.0f} deg")
         if self.phase == EXIT:
             return f"corner {self._side()}: looking for the new lane"
+        if self.phase == STOPPED:
+            return f"corner {self._side()}: STOPPED at the kink (test): measure lens to kink"
         return ""
 
     def _side(self):
         return "right" if self.direction > 0 else "left"
+
+    @property
+    def outside_side(self):
+        """+1 / -1: the boundary a lone line must be while the car turns and looks for the new lane (the
+        outside tape of the turn: right in a left-hand corner). None when not turning."""
+        if self.phase in (TURN, EXIT) and self.direction:
+            return -self.direction
+        return None
 
     def _distance(self, telemetry, moving, dt):
         """cm driven this tick: the encoders, or an assumed speed if they stay frozen."""
@@ -319,6 +329,8 @@ class CornerTurn:
             # The sighting is already expressed at the current frame time.
             step = dt = 0.0
 
+        if self.phase == STOPPED:
+            return 0.0, 0.0              # stop test: hold still until the run is stopped
         if base_duty <= 0.0:
             return 0.0, 0.0              # paused: keep the memory
         if not gyro:
@@ -350,7 +362,12 @@ class CornerTurn:
             if self.to_turn > 0.0:
                 if self._phase_time > config.CORNER_APPROACH_TIMEOUT_S:
                     return self._fail("never reached the turn point")
-                return self._hold_lane(min(base_duty, config.CORNER_DUTY_PCT), steer)
+                return self._hold_lane(self._corner_duty(base_duty), steer)
+            if getattr(config, "CORNER_STOP_TEST", 0):
+                self._next(STOPPED)
+                print(f"Corner {self._side()}: STOP TEST, lens should be over the kink now "
+                      f"(drove {self._odom - self._phase_start_odom:.1f} cm since the sighting armed). Measure lens to kink.")
+                return 0.0, 0.0
             self._next(TURN)
             self.turned = 0.0
             turn_deg = config.CORNER_ANGLE_DEG
@@ -375,7 +392,7 @@ class CornerTurn:
             if left_to_go - max(0.0, got) * config.CORNER_COAST_S > 0.0:
                 if self._phase_time > config.CORNER_TURN_TIMEOUT_S:
                     return self._fail("turn did not finish")
-                return self._rotate(min(base_duty, config.CORNER_DUTY_PCT), steer)
+                return self._rotate(self._corner_duty(base_duty), steer)
             # Finishing the rotation says which way we face. It does not put
             # the axle on the new centerline. Project its displacement onto
             # the outgoing lane's right axis to preserve any shortfall or overrun.
@@ -408,7 +425,7 @@ class CornerTurn:
             return None
         if self._odom - self._phase_start > config.CORNER_EXIT_MAX_CM:
             return self._fail("no lane after the turn")
-        return self._hold_lane(min(base_duty, config.CORNER_DUTY_PCT), steer)
+        return self._hold_lane(self._corner_duty(base_duty), steer)
 
     def _confirm(self, sight):
         """Start a corner once several sightings agree. A few missed frames between them are fine."""
@@ -436,6 +453,7 @@ class CornerTurn:
         self._clear()
         self.phase = APPROACH
         self._phase_start = self._odom
+        self._phase_start_odom = self._odom
         print(f"Corner {self._side()} seen {middle:.0f} cm ahead; turning in {self.to_turn:.0f} cm "
               f"(x {self.x:+.1f} cm, heading {self.theta:+.2f})")
         return True
@@ -445,6 +463,9 @@ class CornerTurn:
         return config.CORNER_RADIUS_RIGHT_CM if direction > 0 else config.CORNER_RADIUS_LEFT_CM
 
     def _to_turn_from(self, sight):
+        if getattr(config, "CORNER_STOP_TEST", 0):
+            # Stop test: drive until the lens is over the kink (the sighting is lens-to-kink).
+            return sight.distance_cm + float(getattr(config, "CORNER_STOP_TEST_EXTRA_CM", 0.0))
         # The new lane's center is half a lane past the inside corner. A turn of
         # radius R has to start R before that, measured at the rear axle.
         return (sight.distance_cm + config.CAMERA_TO_REAR_AXLE_CM + 0.5 * config.LANE_WIDTH_CM
@@ -455,6 +476,13 @@ class CornerTurn:
             return
         self.x += blend * (offset - self.x)
         self.theta += blend * (heading - self.theta)
+
+    @staticmethod
+    def _corner_duty(base_duty):
+        """2026-12-10 (user): corners keep the drive duty when TURN_KEEP_SPEED is on, else CORNER_DUTY_PCT caps it."""
+        if getattr(config, "TURN_KEEP_SPEED", 0):
+            return base_duty
+        return min(base_duty, config.CORNER_DUTY_PCT)
 
     def _hold_lane(self, duty, steer):
         # A remembered position can be far out after a wide turn. It may lean the car toward the

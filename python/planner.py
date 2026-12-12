@@ -745,7 +745,10 @@ class Planner:
         x1 = sign * config.LANE_WIDTH_CM
         heading = 0.0
         center = (self.lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
-        if lane is not None:
+        # 2026-12-10 23:55: the camera's distance to the next lane's middle read 15-20 cm (median 17) on the mat
+        # with the measured horizon, against 19.05 real (far lines sit near the image edge), so every curve was
+        # planned 2-4 cm short and the car turned in a second time. MERGE_SHIFT_FULL_LANE plans one lane width.
+        if lane is not None and not getattr(config, "MERGE_SHIFT_FULL_LANE", 0):
             current = lane.lane_map.get(self.lane_index)
             destination = lane.lane_map.get(self.lane_index + sign)
             if current and current.observed and destination and destination.observed:
@@ -909,7 +912,8 @@ class Planner:
             self.turn_command = 0.0
             return None
         turn = self.turn
-        duty = min(base_duty, config.AVOID_TURN_DUTY_PCT)
+        # 2026-12-10 (user): the sharp pass keeps the drive duty when TURN_KEEP_SPEED is on.
+        duty = base_duty if getattr(config, "TURN_KEEP_SPEED", 0) else min(base_duty, config.AVOID_TURN_DUTY_PCT)
         speed = max(config.NOMINAL_SPEED_CMPS, 1.0)
         if self.phase == "straight":
             error = turn.angle - turn.side * self.mapped.heading
@@ -930,7 +934,8 @@ class Planner:
     def _change_speed(self, obstacles):
         """Drive level during a lane change, as a fraction of the base duty: 1 scaled down for a
         sharp merge (Merge slider, MERGE_SLOWDOWN), or SLOW_FRACTION if something is close ahead."""
-        if self.short_pass or self.front < config.SLOW_DISTANCE_CM:
+        # 2026-12-10 (user): no slowing while merging. TURN_KEEP_SPEED 0 = slow near a box as before.
+        if not getattr(config, "TURN_KEEP_SPEED", 0) and (self.short_pass or self.front < config.SLOW_DISTANCE_CM):
             return config.SLOW_FRACTION
         merge = max(getattr(config, "MERGE_SHARPNESS", 1.0), 0.1)
         slow = merge ** -getattr(config, "MERGE_SLOWDOWN", 0.0) if merge > 1.0 else 1.0
@@ -971,9 +976,11 @@ class Planner:
                 self.relock_shift = sign * config.LANE_WIDTH_CM
                 held = self.hold_offset * lanepath.lane_scale()
                 self.path = lanepath.LanePath(self._odom, held, held, 5.0)
+                self.path.settling = True
                 self.turn = None
                 self.turn_command = 0.0
                 self.short_pass = False        # straight again: full duty steers more smoothly
+                self._follow_next = False      # a sharp pass settles onto its held position as before
                 self.phase = "settle"
                 self._phase_t0 = now
                 self._settle_since = None
@@ -992,7 +999,17 @@ class Planner:
                         destination_seen = lane.lane_confirmed and lane.lane_index == destination
                     else:
                         center = (destination + 0.5) * config.LANE_WIDTH_TRUE_CM
-                        if getattr(config, "MERGE_HANDOVER_AT_PATH_END", 0):
+                        if getattr(config, "MERGE_PURSUIT", 0):
+                            # 2026-12-10 (user): merging by pure pursuit, the change is done once the
+                            # remembered position is near the new middle and the car has turned back straight.
+                            near = (abs(self.mapped.x-center) < config.MERGE_PURSUIT_DONE_CM
+                                    and abs(self.mapped.heading) < config.MERGE_PURSUIT_DONE_HEADING)
+                            # 2026-12-11 00:02 runs: the car came in at a shallow angle 3-5 cm out and was
+                            # stopped ("did not reach the new lane"). Past the curve's length, being in the
+                            # new lane is enough: lane following takes over, as with the curve.
+                            destination_seen = near or (self._odom >= self.path.s_end
+                                                        and abs(self.mapped.x-center) < config.LANE_WIDTH_TRUE_CM / 2)
+                        elif getattr(config, "MERGE_HANDOVER_AT_PATH_END", 0):
                             # 2026-12-10 (user: "one direct motion"): follow the planned curve to its
                             # end, which is the new lane's centre, pointing along it. Handing over 5 cm
                             # short left the rest to one-line camera readings and slow settling.
@@ -1019,6 +1036,12 @@ class Planner:
                     if self.path is not None:
                         self.relock_shift = self.path.x1
                         self.path.recenter()
+                        self.path.settling = True
+                    # 2026-12-10 (user: "the moment the car turns back from merging it should start lane
+                    # following"): with MERGE_FOLLOW_AT_CURVE_END the change ends on the next frame, once the
+                    # relock above has put the steering in the new lane's frame. No settling to the middle.
+                    self._follow_next = (self.path is not None
+                                         and bool(getattr(config, "MERGE_FOLLOW_AT_CURVE_END", 0)))
                     return self.state, self._change_speed(obstacles), self._path_target()
             else:
                 self._jump_frames = 0
@@ -1038,19 +1061,25 @@ class Planner:
 
         destination = self.lane_index + int(sign)
         offset = 0.0
+        # 2026-12-10 (user: after a merge the wheel on the side it came from rides on the yellow, every
+        # time): the car is ~16.5 cm across the wheels in a 19 cm lane, so "done" within 5-6 cm left a wheel
+        # on the line. A change that ends in a lane's middle now settles until within MERGE_CENTRE_CM.
+        centre_cm = getattr(config, "MERGE_CENTRE_CM", 0.0) if abs(self.hold_offset) < 0.5 else 0.0
+        done_cm = centre_cm or config.LANE_CHANGE_DONE_CM
+        done_camera_cm = centre_cm or config.LANE_CHANGE_DONE_CAMERA_CM
         if self.mapped is not None:
             offset = self.mapped.x - (destination + 0.5) * config.LANE_WIDTH_TRUE_CM - self.hold_offset
-            centered = abs(offset) < config.LANE_CHANGE_DONE_CM and abs(self.mapped.heading) < config.LANE_CHANGE_DONE_HEADING
+            centered = abs(offset) < done_cm and abs(self.mapped.heading) < config.LANE_CHANGE_DONE_HEADING
             # 2026-12-06: the pose alone declared a left merge done with the car still on the
             # yellow boundary (slipping inside wheel ran the odometer ahead); the follower then
             # centred on whichever pair the camera fitted, sometimes the lane just left. When the
             # camera has a confirmed lane it must agree: destination lane, and centred in it.
             if centered and self.mapped.corrected and lane is not None and lane.lane_confirmed:
                 centered = (lane.lane_index == destination
-                            and abs(lane.offset) < config.LANE_CHANGE_DONE_CAMERA_CM)
+                            and abs(lane.offset) < done_camera_cm)
         else:
             centered = (lane is not None and lane.lane_confirmed and lane.lane_index == destination
-                        and abs(lane.offset) < config.LANE_CHANGE_DONE_CM
+                        and abs(lane.offset) < done_cm
                         and abs(lane.heading) < config.LANE_CHANGE_DONE_HEADING)
         camera_confirmed = (lane is not None and lane.lane_confirmed and lane.lane_index == destination
                             and lane.left_lane_exists and lane.right_lane_exists
@@ -1076,8 +1105,16 @@ class Planner:
             self._settle_from = self._odom
         in_lane = (lane is not None and self.mapped is not None and self.mapped.corrected
                    and abs(offset) < config.LANE_WIDTH_TRUE_CM / 2)
+        # Not centred yet: keep settling. Hand over off centre only after MERGE_SETTLE_MAX_CM (a bend, where
+        # settling never centres; 30 cm handed over 5-10 cm off on the straight mat).
+        if getattr(self, "_follow_next", False):
+            self._follow_next = False
+            settled = True
+        handover_cm = config.LANE_CHANGE_HANDOVER_CM
+        if centre_cm:
+            handover_cm = max(handover_cm, getattr(config, "MERGE_SETTLE_MAX_CM", handover_cm))
         if settled or (path_complete and in_lane
-                       and self._odom - self._settle_from >= config.LANE_CHANGE_HANDOVER_CM):
+                       and self._odom - self._settle_from >= handover_cm):
             self.lane_index += int(sign)
             self.change_direction = None
             self.phase = None

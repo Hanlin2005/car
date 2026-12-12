@@ -74,7 +74,7 @@ def _curvature(aim):
     return 0.0 if dist2 < 1e-2 else 2.0 * x / dist2
 
 
-def _stanley(path, s, offset, heading, speed, pending=0.0):
+def _stanley(path, s, offset, heading, speed, pending=0.0, gain=None):
     """Curvature (1/cm, + = left) that keeps the front of the car on a lane-change path.
 
     offset (cm, + = right) and heading (rad, + = nose right) are the car's, at the camera, which sits
@@ -89,9 +89,31 @@ def _stanley(path, s, offset, heading, speed, pending=0.0):
     heading, s = later, s + speed * delay
     error = offset - path.offset_at(s)
     angle = (path.heading_at(s) - heading
-             - math.atan(config.STANLEY_GAIN * error / (speed + config.STANLEY_SOFT_CMPS)))
+             - math.atan((config.STANLEY_GAIN if gain is None else gain) * error / (speed + config.STANLEY_SOFT_CMPS)))
     limit = math.radians(60)                    # steer() clamps to the real lock; this keeps tan() sane
     return -math.tan(max(-limit, min(limit, angle))) / steering.WHEELBASE_CM
+
+
+def _merge_aim(offset, heading, target):
+    """2026-12-10 (user): the point a lane change steers at with MERGE_PURSUIT: on the new lane's middle
+    (x = target), MERGE_PURSUIT_LOOKAHEAD_CM ahead of the camera. Returned in the rear axle's frame
+    (x right, z ahead of the rear axle, cm): the circle of the commanded curvature starts there."""
+    back = config.CAMERA_TO_REAR_AXLE_CM
+    err = offset - back * math.sin(heading) - target
+    ld = config.MERGE_PURSUIT_LOOKAHEAD_CM + back
+    cos_h, sin_h = math.cos(heading), math.sin(heading)
+    return (-err * cos_h - ld * sin_h,
+            -err * sin_h + ld * cos_h)
+
+
+def _merge_pursuit(target, offset, heading, speed, pending=0.0):
+    """Curvature (1/cm, + = left) for a lane change by pure pursuit (MERGE_PURSUIT), from the remembered
+    position: no camera needed. Moved on by STEER_DELAY_S first, as in _stanley. Returns (kappa, aim)."""
+    delay = config.STEER_DELAY_S
+    later = heading - speed * pending * delay
+    offset += speed * math.sin((heading + later) / 2) * delay
+    aim = _merge_aim(offset, later, target)
+    return -_curvature(aim), aim
 
 
 class LaneFollower:
@@ -438,10 +460,24 @@ class LaneFollower:
             return self.steer(self._omega / max(abs(speed), 1.0), base_duty)
         latest["aim"] = self.aim
         self.kappa = _curvature(self.aim)
+        if (config.LANE_CHANGE_STANLEY and map_tracking and path is not None
+                and getattr(config, "MERGE_PURSUIT", 0) and not getattr(path[0], "settling", False)):
+            # 2026-12-10 (user): merge by aiming pure pursuit at a close point in the new lane's middle.
+            kappa, aim = _merge_pursuit(path[0].x1, self.pose.x, self.pose.theta, max(0.0, forward_speed),
+                                        self._pending_curvature(now))
+            kappa = ackermann.clamp_kappa(kappa)
+            self.aim = (aim[0], aim[1] - config.CAMERA_TO_REAR_AXLE_CM)      # shown from the camera on the page
+            latest["aim"] = self.aim
+            self._omega = self.omega = _clamp(kappa * speed, config.MAX_OMEGA)
+            self._prev_theta, self._theta_rate = self.pose.theta, 0.0
+            return self.steer(kappa, base_duty)
         if config.LANE_CHANGE_STANLEY and map_tracking and path is not None:
             kappa = ackermann.clamp_kappa(
                 _stanley(path[0], path[1], self.pose.x, self.pose.theta, max(0.0, forward_speed),
-                         self._pending_curvature(now)))
+                         self._pending_curvature(now),
+                         # 2026-12-10: arriving in the new lane, pull in harder (MERGE_SETTLE_STANLEY_GAIN)
+                         gain=(getattr(config, "MERGE_SETTLE_STANLEY_GAIN", None)
+                               if getattr(path[0], "settling", False) else None)))
             # Kept up to date so lane following takes over from the same turn rate.
             self._omega = self.omega = _clamp(kappa * speed, config.MAX_OMEGA)
             self._prev_theta, self._theta_rate = self.pose.theta, 0.0

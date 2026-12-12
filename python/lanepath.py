@@ -46,6 +46,7 @@ class LanePath:
         self.x0 = float(x0)
         self.x1 = float(x1)
         self.length = max(float(length), 5.0)      # cm
+        self.settling = False                     # True once the car is arriving in the new lane (planner)
 
     @property
     def s_end(self):
@@ -603,17 +604,18 @@ def draw_hud(frame, plan, lane, detector):
                 label = f"{cm:.1f}" + ("" if seen else "~")
                 tx = (w // 2 + x_line) // 2 - 4 * len(label)
                 cv2.putText(frame, label, (tx, y - 4), font, 0.38, col, 1, cv2.LINE_AA)
-        rows.append(f"line L {left_cm:.1f}  R {right_cm:.1f} cm")
-        rows.append(f"camera off {lane.offset / k:+.1f} cm  head {math.degrees(lane.heading):+.1f} deg")
+        # 2026-12-12 (user): inches on the HUD
+        rows.append(f"line L {left_cm / 2.54:.1f}  R {right_cm / 2.54:.1f} in")
+        rows.append(f"camera off {lane.offset / k / 2.54:+.1f} in  head {math.degrees(lane.heading):+.1f} deg")
         # What the tape ahead does: bend radius from the sampled curvature, a sighted corner,
         # how far the sampled tape reaches. The fit itself only uses the straight part.
         parts = []
-        if lane.bend_curvature > 1.0 / 300.0:
-            parts.append(f"bend R {1.0 / lane.bend_curvature:.0f} cm")
+        if lane.bend_curvature > 1.0 / 300.0 and (config.BEND_AIM or config.BEND_FEEDFORWARD):
+            parts.append(f"bend R {1.0 / lane.bend_curvature / 2.54:.0f} in")   # only when it steers
         if lane.corner is not None:
-            parts.append(f"corner {'R' if lane.corner.direction > 0 else 'L'} {lane.corner.distance_cm:.0f} cm")
-        if lane.ahead_cm is not None:
-            parts.append(f"tape to {lane.ahead_cm:.0f} cm")
+            parts.append(f"corner {'R' if lane.corner.direction > 0 else 'L'} {lane.corner.distance_cm / 2.54:.0f} in")
+        # "tape to" dropped from the HUD 2026-12-12: it is where the straight fit stops, 5-12 in long
+        # against the tape measure, and was read as the corner distance.
         if parts:
             rows.append("  ".join(parts))
     else:
@@ -621,7 +623,7 @@ def draw_hud(frame, plan, lane, detector):
 
     if plan is not None and plan.get("hud"):
         d = plan["hud"]
-        rows.append(f"pose   x {d['pose_x'] / k:+.1f} cm  th {math.degrees(d['pose_theta']):+.1f} deg")
+        rows.append(f"pose   x {d['pose_x'] / k / 2.54:+.1f} in  th {math.degrees(d['pose_theta']):+.1f} deg")
         rows.append(f"target x {d['target'] / k:+.1f} cm  trim {d['trim'] / k:+.1f}")
         if plan.get("look"):
             lx, lz = plan["look"]
