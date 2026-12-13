@@ -31,7 +31,21 @@ def _open():
 
     i2c = ExtendedI2C(config.IMU_I2C_BUS)
     bno = BNO08X_I2C(i2c, address=config.IMU_ADDRESS)
-    bno.enable_feature(BNO_REPORT_GYROSCOPE)
+    try:
+        bno.enable_feature(BNO_REPORT_GYROSCOPE)
+    except RuntimeError:
+        # 2026-12-13: after a dirty power loss the BNO085 keeps answering (product ID fine) but refuses
+        # every enable_feature; its stored calibration (DCD) is corrupt. SH-2 "Clear DCD and Reset"
+        # (command 0x0B on the control channel) is the only thing that clears it; a power cycle does not.
+        from adafruit_bno08x import _BNO_CHANNEL_CONTROL
+        print("BNO085 refuses reports: clearing its stored calibration and resetting.")
+        pkt = bytearray(12)
+        pkt[0], pkt[2] = 0xF2, 0x0B
+        bno._send_packet(_BNO_CHANNEL_CONTROL, pkt)
+        time.sleep(4.0)
+        bno = BNO08X_I2C(i2c, address=config.IMU_ADDRESS)
+        time.sleep(1.5)
+        bno.enable_feature(BNO_REPORT_GYROSCOPE)
     bno.enable_feature(BNO_REPORT_GAME_ROTATION_VECTOR)
     bno.enable_feature(BNO_REPORT_LINEAR_ACCELERATION)
     return bno

@@ -462,7 +462,10 @@ class Planner:
                     abs(f - obj.forward_cm) <= 2 * config.LANE_JUMP_CM and abs(x - obj.lateral_cm) <= 2 * config.LANE_JUMP_CM
                     for f, x in self._second_before):
                 front = min(front, obj.forward_cm)
-            if (not obj.clipped and obj.lane_index == path_lane and obj.forward_cm < config.AVOID_DISTANCE_CM
+            # 2026-12-13: a box first seen closer than the forward clearance is the one beside us, not a
+            # new one (run 184550: it became a phantom 37 cm obstacle that parked the car).
+            if (not obj.clipped and obj.lane_index == path_lane
+                    and config.AVOID_FORWARD_CLEARANCE_CM <= obj.forward_cm < config.AVOID_DISTANCE_CM
                     and (candidate is None or obj.forward_cm < candidate.forward_cm)):
                 candidate = obj
 
@@ -480,10 +483,22 @@ class Planner:
             range_delta = candidate.forward_cm - self._next_distance(wheel_cm)
             if previous is None and not self._seen_before(candidate, wheel_cm, path_lane):
                 pass                      # one sighting: wait for a second that agrees
-            elif (previous is None or range_delta < 0 or (
-                    range_delta <= config.LANE_JUMP_CM
-                    and abs(candidate.lateral_cm - previous[0].lateral_cm) <= config.LANE_JUMP_CM)):
+            # 2026-12-13: a remembered box may only come closer by about what the car drove since it was
+            # seen. Run 183847: the box being passed was labelled lane 2 for one frame at 20 cm and
+            # replaced the real second box (81 cm); the countdown then stopped the car for nothing.
+            elif (previous is None or (
+                    -2 * config.LANE_JUMP_CM <= range_delta <= config.LANE_JUMP_CM
+                    and abs(candidate.lateral_cm - previous[0].lateral_cm) <= 2 * config.LANE_JUMP_CM)):
                 self._next_obstacle = (candidate, wheel_cm, path_lane)
+        # 2026-12-13: a remembered box that should still be in view (not yet under the camera's edge) but
+        # is not where the camera looks this frame is forgotten; the memory is for boxes below the view.
+        if fresh_frame and self._next_obstacle is not None:
+            remembered = self._next_distance(wheel_cm)
+            nearest = min((o.forward_cm for o in objects
+                           if o.forward_cm is not None and o.lane_index == path_lane), default=INF)
+            if (remembered >= config.AVOID_FORWARD_CLEARANCE_CM
+                    and nearest > remembered + 3 * config.LANE_JUMP_CM):
+                self._next_obstacle = None
         return min(front, self._next_distance(wheel_cm))
 
     def _seen_before(self, candidate, wheel_cm, path_lane):
@@ -504,7 +519,15 @@ class Planner:
     def _lane_clear(self, index):
         """No camera obstacle close ahead in that lane."""
         hit = self.ahead.get(index)
-        return hit is None or hit[0] > config.AVOID_LANE_BLOCKED_CM
+        if hit is None or hit[0] > config.AVOID_LANE_BLOCKED_CM:
+            return True
+        # 2026-12-13: the box being passed sits a few cm "ahead" beside the car's nose until it leaves
+        # view. Once the car is alongside it, it must not keep its own lane blocked (run 183847 could
+        # not merge back left although the gap was there). Only a hit within a car length counts as it.
+        box = self.pass_obstacle
+        return (box is not None and not box.passed and index == self.home_lane
+                and box.remaining <= config.CAR_LENGTH_CM
+                and hit[0] <= config.CAR_LENGTH_CM + 2 * config.LANE_JUMP_CM)
 
     def _consider_avoid(self, objects, obstacles, wheel_cm, now):
         """An obstacle in this lane closer than AVOID_DISTANCE_CM: pick a side."""
