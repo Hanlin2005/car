@@ -573,10 +573,6 @@ BEND_PATH_LOOKAHEAD_CM = 40.0  # pure pursuit along the laid middle, this far fr
                              # 0.35 s late, 45 cm/s) stayed within 7 cm of a 20 cm radius bend's middle at 40; 25 cm
                              # went 16 cm off, and with no allowance for the delay it went 25 cm off.
 BEND_PATH_MAX_AGE_S = 2.0    # a laid middle the vision thread has not refreshed for this long is not followed
-BEND_DUTY_FRACTION = 0.90    # start a bend at 90% of the selected cruise duty; add power if stalled
-BEND_RELOCK_MAX_CM = 10.0    # after the remembered path runs out, this far to find the exit lane
-BEND_RELOCK_TIMEOUT_S = 0.5  # ... or this long, whichever comes first
-BEND_EXIT_FRAMES = 3         # aligned camera readings in a row before restoring cruise duty
 WHITE_LINE_MAX_SIDE_CM = 20.0   # ignore a middle point farther to the side than this
 WHITE_LINES_FROM_FRAME = 1   # the page's white lines are fitted from the newest frame (tape_lines.FrameLines),
                              # not from the 2 cm square map, which drew them about 2 s late and off the tape
