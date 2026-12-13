@@ -1,0 +1,4 @@
+.venv/
+cornernet/dataset/
+cornernet/corner_net.pt
+__pycache__/

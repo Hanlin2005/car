@@ -163,8 +163,22 @@ class LaneModel:
         self.move(car_link.wheel_cm(telemetry) if fresh else None, yaw)
         if debug is None:
             return
+        # 2026-12-12: a sharp corner (the tape tracer ran on past the straight fit) is not a bend this
+        # quadratic can hold; it pulled the model hard the wrong way. Only the tape up to the end of the
+        # straight part is shown to the model; the corner is the corner finder's job.
+        far = None
+        info = debug.get("info")
+        if info is not None and getattr(info, "ahead_cm", None):
+            for name in ("left", "right"):
+                line = debug.get(name)
+                if line is None:
+                    continue
+                traced = len(getattr(line, "curve_points", ()) or ())
+                if traced > (line.fitted or len(line.points)) + 3:
+                    far = max(10.0, float(info.ahead_cm) - 4.0)
+                    break
         points = np.concatenate([corner._floor_points(np, debug[name], debug["roi_top"], width, height,
-                                                      camera_pose(width, height))
+                                                      camera_pose(width, height), range_cm=far)
                                  for name in ("left_mask", "right_mask")])
         self.see(points, lane)
 

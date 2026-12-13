@@ -1,0 +1,15 @@
+dist_in,dist_cm,file
+31,78.7,in31.jpg
+27,68.6,in27.jpg
+23,58.4,in23.jpg
+19,48.3,in19.jpg
+15,38.1,in15.jpg
+11,27.9,in11.jpg
+in8,20.3 cm lens to kink
+in5,12.7 cm lens to kink
+in2,5.1 cm lens to kink
+in0,lens level with the kink, car still straight
+curve20,about 20 deg into the left turn
+curve45,about 45 deg into the left turn
+curve70,about 70 deg into the left turn
+curve90,turn complete, car along the new leg

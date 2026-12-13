@@ -220,17 +220,21 @@ class LaneFollower:
         turned = math.remainder(odometer[1] - then[1], math.tau)
         if abs(travelled) > 100.0:
             return None
-        points = bend_path.moved(bend["points"], travelled, turned)
+        camera_offset = (0.0, config.CAMERA_TO_REAR_AXLE_CM)
+        # Encoders and gyro describe motion about the rear axle, so transform the path there first.
+        rear_points = np.asarray(bend["points"], dtype=float) + camera_offset
+        points = bend_path.moved(rear_points, travelled, turned)
         ahead = max(0.0, speed) * config.STEER_DELAY_S
-        later = bend_path.moved(points, ahead, -self._pending_curvature(now) * ahead)
-        out = bend_path.pursue(later, config.BEND_PATH_LOOKAHEAD_CM, steering.WHEELBASE_CM)
+        turn = -self._pending_curvature(now) * ahead
+        later = bend_path.moved(points, ahead, turn)
+        out = bend_path.pursue(later, config.BEND_PATH_LOOKAHEAD_CM, 0.0)
         if out is None:
             return None
         # the point steered at, back in the camera's frame now (for the aim dot)
         (x, z), kappa = out
-        turn = -self._pending_curvature(now) * ahead
-        x, z = bend_path.to_world(np.array([[x, z]]), (ahead * math.sin(turn / 2), ahead * math.cos(turn / 2), turn))[0]
-        return (float(x), float(z)), kappa, points
+        aim = bend_path.to_world(np.array([[x, z]]),
+                                 (ahead * math.sin(turn / 2), ahead * math.cos(turn / 2), turn))[0] - camera_offset
+        return (float(aim[0]), float(aim[1])), kappa, points - camera_offset
 
     def _match_merge_tape(self, lane, merge_lane):
         """Associate one visible tape with the predicted boundaries of this lane."""

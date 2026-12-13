@@ -187,7 +187,7 @@ IMU_RATE_HZ = 50             # how often the Pi polls the sensor
 IMU_MAX_FAILURES = 50        # consecutive read errors before the sensor is reopened
 
 # --- Camera ---
-CAMERA_SOURCE = "usb"        # "usb" = USB webcam (HBV-W202012HD on the Pi), "csi" = UNO Media Carrier camera via libcamera
+CAMERA_SOURCE = "csi"        # "csi" = IMX219 ribbon camera on the Pi 5 (2026-12-12, NOT CALIBRATED: lens angle and poses are the webcam's), "usb" = USB webcam
 CAMERA_INDEX = "/dev/v4l/by-id/usb-Suyin_HD_Camera_200910120001-video-index0"   # the webcam by its stable id: after a USB hub reset it came back as /dev/video1
                              # (2026-12-08). An int (0 = /dev/video0) still works here.
 CAMERA_USB_MJPG = True       # ask the webcam for MJPEG: USB 2 bandwidth limits raw YUYV to a few fps at 640x480
@@ -241,7 +241,7 @@ LANE_SECOND_FROM_REL = True  # second colour = HSV gate AND local-contrast mask 
 # blob at least this wide AND this tall in the lane ROI, filling at least this fraction of its box,
 # is erased from the colour mask before lines are fitted. Tape is a thin strip: narrow, or sparse
 # in its bounding box when it runs diagonally.
-LANE_SOLID_MIN_W_PX = 40
+LANE_SOLID_MIN_W_PX = 75   # 2026-12-12 IMX219: tape right in front of the car is wider in its picture (was 40)
 LANE_SOLID_MIN_H_PX = 25
 LANE_SOLID_MIN_FILL = 0.45
 # 2026-12-10: the obstacle boxes are the same red as the red tape. 1 = before lines are fitted, erase the
@@ -280,7 +280,7 @@ LANE_PRIOR_TOL = 0.6         # lane widths: a floor-fit position farther than th
                              # only believed when both tape colours support it (lane_detector._locate)
 LANE_SWITCH_HYST = 0.15      # lane widths past a line before the detector calls it the next lane (no flip-flop on the line)
 LANE_REF_BEHIND_CAMERA_CM = 0  # judge the lane at this point behind the camera (0 = camera; set to the camera-to-axle distance to judge at the wheels)
-CAMERA_HEADING_TRIM_RAD = 0.035  # 2026-12-10 23:40: was 0.08 (measured with the wrong lane horizon, see
+CAMERA_HEADING_TRIM_RAD = 0.0   # 2026-12-12 IMX219 on the Pi 5: new mount, no trim measured. Webcam was 0.035
                                  # LANE_HORIZON_FIXED_FRAC); runs since 22:51 read 0.04 rad right at the lane middle. 22:50: On 8 straight stretches of the mat runs
                                  # (558 cm) the camera read 0.080 rad (4.6 deg) further left than the car drove (camera
                                  # turned on its mount?). It parked lane following ~3-9 cm right and made left changes end
@@ -318,16 +318,17 @@ RIDGE_BLUE_HUES = (95, 130)       # blue calibration strips: this hue ...
 RIDGE_BLUE_MIN_SAT = 120          # ... and at least this saturated (the pink tape's blue cast is ~40-110)
 RIDGE_MIN_BLOB_PX = 12            # tape blobs smaller than this are specks
 RIDGE_MIN_ELONGATION = 3.0        # a blob must be this many times longer than wide (ceiling-light glare is round)
-LANE_ROI_TOP = 0.6           # 2026-12-10 22:25: was 0.48. The floor starts ~row 145 of 240 now; above it the orange door
+LANE_ROI_TOP = 0.52   # 2026-12-12 IMX219 on the Pi 5: the floor starts at row ~110 of 240 now (was 0.6 for the webcam)
                              # frame read as a red line in the middle of the lane.
 LANE_MAX_WIDTH_FRAC = 2.5    # widest first pair accepted (fraction of image width): the webcam sits low,
                              # so one lane is wider than the picture on the bottom row
 LANE_TAPE_MIN_ROWS = 12      # a line needs this many image rows of tape
-LANE_TAPE_MAX_WIDTH_PX = 45  # a run wider than this in one row is not tape
+LANE_TAPE_MAX_WIDTH_PX = 70   # 2026-12-12 IMX219: tape right in front of the car is wider in its picture (was 45)
 LANE_TAPE_TOL_PX = 3.0       # how far a run's middle may sit from a line and belong to it
 LANE_TAPE_MAX_GAP_ROWS = 8   # a bigger break than this ends a line
 LANE_TAPE_MAX_LINES = 3      # most lines looked for per colour
-LANE_LINE_MAX_SLOPE = float("inf")  # 2026-12-10 22:10: no slope check, as on Dec 8 (user). Was 9.0, before that 4.5.
+LANE_LINE_MAX_SLOPE = 4.5    # 2026-12-12: back on (user). inf since 12-10 let a corner's sideways leg pass as a lane line
+                             # (100-300 cm offsets in the blind frames). Flat lines still feed the tape tracer and corner sighting.
                              # 2026-12-09: a fitted line flatter than this (px across per px down, 9 = 84 deg
                              # from vertical) is tape running across the image: no lane geometry from it.
                              # 2026-12-10: was 4.5. A floor line X cm to the side has slope X / lens height
@@ -341,11 +342,12 @@ LANE_FORGET_S = 1.0           # no lane lines at all for this long (the car was 
                              # width and horizon, so the first good frame after it is put down relearns them.
 LANE_DEFAULT_WIDTH_FRAC = 1.4   # lane width guess (fraction of image width) before both lines seen
 LANE_MIN_WIDTH_FRAC = 0.4       # narrower than this = bad detection, don't learn it (a real lane is ~0.7-0.9 here)
-LANE_HORIZON_FRAC = 0.43     # horizon row guess (fraction of image height); learned once both lines are seen
+LANE_HORIZON_FRAC = 0.455   # 2026-12-12 IMX219 on the Pi 5: row 109.3. Webcam was 0.43
 LANE_HORIZON_MIN_FRAC = 0.28 # only learn a horizon inside this band of the image height. A wrong
 LANE_HORIZON_MAX_FRAC = 0.52 # pair mid lane-change once taught row 52 of 240 (true ~105) and the
                              # floor fit then rejected the real pair until the next Run (2026-11-22).
-CAMERA_HFOV_DEG = 31         # HBV-W202012HD USB camera on the Pi: 2026-12-08 distance fit gave focal 586.7 px for 320 px -> 31 deg (the old CSI/C920 setups were ~62)
+CAMERA_HFOV_DEG = 62.2   # 2026-12-12 IMX219 on the Pi 5: lens spec; f*height 1468 agrees with wheel travel (1460). Webcam was 31
+                             # smaller focal nearly doubles the camera heading the controller was tuned on. The corner sighting uses CORNER_POSE.
 SHOW_LANES = True            # draw the detected lines on the camera video
 
 # --- Orange obstacles (obstacle_detector.py) ---
@@ -353,16 +355,17 @@ SHOW_LANES = True            # draw the detected lines on the camera video
 # bottom edge (same camera pose the lane detector learns from the tape).
 # The orange box is brighter and more saturated than the wooden door in the
 # current hallway. Blob shape checks reject thin floor tape.
-OBSTACLE_HSV_RANGES = [((3, 205, 180), (16, 255, 255))]
+OBSTACLE_HSV_RANGES = [((8, 205, 180), (22, 255, 255))]   # 2026-12-13 17:20: top 16 -> 22 for the bigger orange obstacle (H 13-21); yellow tape is H 24-31 at S ~110, so S >= 205 keeps it out.   # 2026-12-13: H >= 8. Red tape under the car is H 2-7 at S 254 (it stopped a run); box is H 8-14
 OBSTACLE_BASE_HSV_RANGES = [((0, 220, 100), (16, 255, 255)), ((175, 220, 100), (180, 255, 255))]  # the dark foot of a box
 OBSTACLE_MAX_TALLNESS = 3.5  # an orange blob more than this many times taller than wide is not a box (door frame)
 OBSTACLE_WOOD_BESIDE = 0.85 # a tallish blob with this much orange/brown right beside it is part of the wooden door
-OBSTACLE_MIN_WIDTH_PX = 10   # blobs thinner than this are tape or noise, not a printed obstacle
+OBSTACLE_MIN_WIDTH_PX = 6  # 2026-12-13: was 10; the 3 in obstacle is 9 px wide at 60 in.   # blobs thinner than this are tape or noise, not a printed obstacle
 OBSTACLE_ROI_TOP = 0.30      # ignore the top 30% of the image (tall objects still reach below it)
-OBSTACLE_MIN_AREA_FRAC = 0.002   # blobs smaller than 0.2% of the frame are noise
+OBSTACLE_MIN_AREA_FRAC = 0.0005  # 2026-12-13: was 0.002 (154 px); 68 px at 60 in. No false hits on 10 box-free frames.   # blobs smaller than 0.2% of the frame are noise
 OBSTACLE_MAX_ASPECT = 2.5    # wider than 2.5x its height = a streak on the floor, not an object
 OBSTACLE_MIN_FILL = 0.30     # blob must fill this much of its bounding box (a diagonal tape line fills ~0.1)
 OBSTACLE_BOTTOM_WIDTH_FRAC = 0.6   # floor-contact row = lowest row still this wide (cuts the reflection tail under a box)
+OBSTACLE_MIN_HEIGHT_CM = 2.5   # 2026-12-12: a blob standing less tall than this is tape on the floor, not a box (boxes ~5 cm)
 OBSTACLE_MAX_RANGE_CM = 250   # blobs that map farther than this on the floor are dropped
 SHOW_OBSTACLES = True        # draw obstacle boxes on the camera video
 
@@ -429,14 +432,50 @@ MERGE_SLOWDOWN = 0.0         # how much a sharper merge also slows down: speed d
 # trim the angle a little: see GYRO_TRIM at the end of this file. The turn-rate caps (MAX_OMEGA and
 # friends) still limit what the lane follower asks for.
 # --- 90 degree corners (corner.py) ---
-CORNER_TURN = 0              # follow the visible lane instead of using the scripted corner turn
+CORNER_NET = 0               # 2026-12-12: the trained corner network (python/corner_net.py, corner_net.onnx; trained by
+                             # train/cornernet). 0 = off. 1 = its sighting fills in when the geometry finds none.
+                             # 2 = its sighting replaces the geometry's. Either way its reading shows on the overlay.
+CORNER_NET_MIN_P = 0.80      # the network's class probability a sighting needs
+CORNER_NET_MAX_CM = 85.0     # ignore network distances beyond this (the kink is not in view farther out)
+CORNER_NET_THREADS = 1       # OpenCV threads for the network (it is small: ~6 ms on the Pi 4 on one thread)
+CORNER_TURN = 0              # 1 = use the scripted gyro turn. The remembered white lines steer with BEND_PATH.
+CORNER_POSE = (265.0, 109.3, 5.54)   # 2026-12-12 IMX219 on the Pi 5: same pose as FLOOR_POSE. Webcam was (296.0, 161.5, 4.45)
+                             # 19-79 cm, rms 2.2 cm. The old FLOOR_POSE (694/138/4.6) reads 11-18 cm long under 60 cm. Used by
+                             # the corner sighting only until the lane code is re-verified with it (HFOV would be 57 deg, not 31).
+CORNER_SIGHT_TAIL = 0        # 2026-12-12 02:40: off. The tail walk fired on 2 of 10 frames at speed and wandered (see
+                             # LANE_TRACE). The sighting is now the INSIDE TAPE'S END: where the straight fit stops,
+                             # which tape stops first = the direction, on every frame with both tapes (lane_detector
+                             # _turn_direction, CORNER_POSE, CORNER_VERTEX_ROWS). 1 = the tail walk again.
+CORNER_END_MEDIAN_FRAMES = 5 # 2026-12-12: tape ends and the turn direction from the median of this many frames
+CORNER_DIR_MEMORY_S = 1.5    # with only the inside tape left in view, keep the direction seen within this long
+CORNER_STOP_TEST = 0         # 2026-12-12 (user): 1 = TEST: at a sighted corner the car drives on until the camera lens is over
+                             # the kink and STOPS there (no turn), status "stopped at the kink: measure". Tape-measure lens
+                             # to kink = the error of sighting + dead reckoning + stopping distance. 0 = turn the corner.
+CORNER_STOP_TEST_EXTRA_CM = 0.0  # drive this much farther (+) or stop short (-) in the stop test, to trim what you measure
+OVERLAY_ONLY = ""      # 2026-12-12 debugging: "violet" = the camera video shows ONLY the pixels the corner-marker
+                             # colour mask catches (magenta tint), nothing else; "" = the normal overlay
+CORNER_MARK = 1              # 2026-12-12: 1 = a third tape colour marks the corner legs (user: violet tape, allowed on the
+                             # course). Violet beside the end of a red/yellow tape counts as that tape's sideways leg.
+CORNER_MARK_HSV = ((114, 100, 120), (135, 255, 255))   # violet tape as the HBV camera sees it: hue 118-128, sat 80-180, value 127-247 (measured 02:5x on 2357 px); the dark mat's bluish tint is hue 104-140 but value < 115 and sat ~75, and the mat's sheen beside the lane is hue 126-133 / sat 80-91 / value 137-152: SATURATION >= 100 and value >= 120 separate both (measured 04:1x: band 1679 px kept, sheen 4 px) (mat 11-14,
+                             # locker 100-120, yellow 26-45, red 0-19/165+); measured 2026-12-12 02:3x
+CORNER_VERTEX_ROWS = 4.0     # the straight fit ends this many rows short of the corner's vertex (the two tapes merge into
+                             # one blob there and give no centreline samples): 3-7 rows on the 12-12 frames
+LANE_TRACE = 0               # 2026-12-12 02:40: 0 = no tape tracing past the straight fit (the hallway-curve walker of 12-09;
+                             # on the mat's sharp corners it hopped between the leg and the far tape every frame: the
+                             # wandering green curve / bend radius). 1 = trace again (hallway curves).
+LANE_MIN_SPAN_ROWS = 28      # 2026-12-12: a followed line shorter than this many image rows is a stub (the last bit of tape
+                             # before a corner, 10 in out: 21 rows). A lane made only of stubs is not reported. Straight
+                             # tapes span 60-80 rows.
+LANE_END_STANDDOWN_CM = 30.0 # 2026-12-12: once the inside tape's end is this close (12 in), the straight parts left in view
+                             # are stubs: the detector reports NO LANE instead of fitting a lane to them (the +16/-9 deg
+                             # heading flips 10 in before the kink). The corner is driven from memory by then. 0 = off
 CORNER_ANGLE_DEG = 90.0      # how far to rotate
 CORNER_ANGLE_FROM_SIGHT = True   # rotate by the bend angle measured when the corner was sighted (2026-12-08)
 CORNER_ANGLE_MIN_DEG = 30.0      # ... clamped to this range; CORNER_ANGLE_DEG is used when no angle was measured
 CORNER_ANGLE_MAX_DEG = 120.0
 # CORNER_RADIUS_RIGHT_CM / LEFT_CM (how far before the new lane's centreline the turn starts) are below.
 CORNER_CAMERA_TO_AXLE_CM = 0.0   # camera to drive axle, along the car. 2026-12-05: the lens sits directly above the axle (was an 8 cm guess)
-CAMERA_LATERAL_OFFSET_CM = 0.0   # lens sideways from the car's centreline, + = lens to the RIGHT of it. The
+CAMERA_LATERAL_OFFSET_CM = -1.9  # 2026-12-13: car centred by ruler in lane 1 read L 3.0 in / R 4.5 in -> lens 1.9 cm LEFT of centre. lens sideways from the car's centreline, + = lens to the RIGHT of it. The
                                  # detector measures everything from the lens; this shifts offsets and the
                                  # floor fit to the car's centre. CALIBRATE: put the car centred in a lane by
                                  # ruler (same distance from each tape to the same point on each side of the
@@ -449,9 +488,10 @@ CORNER_DUTY_PCT = 80.0       # duty during the whole corner (never above the pag
 # starts this far before the new lane's centreline (corner._to_turn_from). 2026-12-08: recorded right turns
 # drove 35-39 cm, the calibration circles say 44 right and 34 left. Until then the code assumed 7 cm (the
 # old car pivoting on a wheel) and turned far too late.
-CORNER_RADIUS_RIGHT_CM = 40.0
+CORNER_RADIUS_RIGHT_CM = 44.0   # 2026-12-12: = right lock radius (16.5 cm / tan 20.4 deg); _rotate drives full lock
 CORNER_RADIUS_LEFT_CM = 34.0
-CORNER_START_LATER_CM = 0.0      # trim by eye: + starts every turn later, - earlier
+CORNER_START_LATER_CM = -5.0     # 2026-12-12 03:30: start the arc 5 cm (2 in) early: the servo answers ~0.35 s late (STEER_DELAY_S)
+                                 # and the stop test showed sighting + odometry within an inch. + = later, - = earlier
 CORNER_AIM_AFTER_DEG = 20.0  # after rotating this far, both lines of the new lane may reset the target
 CORNER_AIM_MIN_DEG = 40.0    # a camera target below this is the old lane or noise ...
 CORNER_AIM_MAX_DEG = 135.0   # ... and so is one above this
@@ -466,7 +506,9 @@ CORNER_HEADING_GAIN = 2.0    # approach / exit: rad/s per rad of remembered head
 CORNER_OFFSET_GAIN = 0.03    # approach / exit: rad/s per cm of remembered offset
 # Seeing it. Distances are from the camera on the detector's floor map.
 CORNER_RANGE_CM = 70.0       # ignore tape farther than this
-CORNER_ARM_CM = 45.0         # remember a corner once it is this close
+CORNER_ARM_CM = 75.0         # remember a corner once it is this close. 2026-12-12 02:10: 75 (29.5 in): on the recorded
+                             # approaches the tail sighting fires between ~29 and ~17 in (the drive that stopped: 25-31 then 21,
+                             # then nothing). 3 agreeing sightings within CORNER_MATCH_CM arm the turn.
 CORNER_REFINE_MIN_CM = 26.0  # closer sightings than this no longer move the turn point
 CORNER_FIT_CM = 9.0          # length of straight tape used as the reference line
 CORNER_NEAR_GAP_CM = 16.0    # a tape must begin within this of the nearest visible floor (it may enter from the side)
@@ -479,7 +521,8 @@ CORNER_MIN_POINTS = 20       # fewer square cm of one colour of tape than this: 
 # 44 -> 36 cm. When no proper sighting exists and the tape ends within CORNER_TAPE_END_CM, a sighting
 # is made at that distance in CORNER_TAPE_END_DIRECTION (+1 right, -1 left: the course's corner).
 # 0 turns this off.
-CORNER_TAPE_END_CM = 45.0
+CORNER_TAPE_END_CM = 75.0    # 2026-12-12 02:20: 75 (was 45). The inside tape's end + which tape ends first is a sighting on EVERY
+                             # frame with both tapes (read 30/26/23 in at true 31/27/23); the tail sighting fired on 2 of 10 frames at speed
 CORNER_TAPE_END_DIRECTION = 0    # 2026-12-06: 0 = take the direction from the tape (kink side, or which
                                  # tape ends first) and make no sighting when neither says; was 1 (always right)
 CORNER_INSIDE_SHORTER_CM = 8.0   # the inside tape has to end this much nearer than the outside one to count
@@ -487,9 +530,10 @@ LANE_EDGE_MARGIN_PX = 14         # a tape whose farthest sample is this close to
                                  # picture, not ended: no reach for the corner cues
 CORNER_TAPE_END_MIN_CM = 18.0    # a corner sighting closer than this is not one (the view starts ~20 cm out)
 CORNER_SIGHT_HEADING_TOL = 0.3   # a sighting whose heading estimate differs from the lane's by more (rad) is dropped
-CORNER_CONFIRM_FRAMES = 4    # sightings that must agree ...
+CORNER_CONFIRM_FRAMES = 3    # 2026-12-12: 3 (was 4): the 22->15 in window is ~5 frames at 30 cm/s.    # sightings that must agree ...
 CORNER_MISS_FRAMES = 3       # ... with no longer gap than this between them
-CORNER_MATCH_CM = 9.0        # how far a sighting may differ from the expected distance
+CORNER_MATCH_CM = 14.0       # how far a sighting may differ from the expected distance. 2026-12-12: 14 (was 9): the tail
+                             # sighting's range noise on the calibration frames was -8/+6/-4 cm
 # Giving up (the car stops and stays stopped).
 CORNER_APPROACH_TIMEOUT_S = 5.0
 CORNER_TURN_TIMEOUT_S = 6.0
@@ -509,7 +553,8 @@ BASE_DUTY_PCT = 60.0         # duty % both wheels share in lane following (page 
 BEND_FEEDFORWARD = 0.0       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off).
                              # 2026-12-09: 0 -> 0.5, the car steered for the chord and reached curves late
 BEND_AIM = 0.0               # 2026-12-09: pure pursuit's target moves onto the visible curve at the lookahead
-FOLLOW_WHITE_LINES = 0       # 2026-12-10: 1 = lane following steers at the middle of the white lines shown on the
+# 2026-12-12 (user): on again. With the IMX219's wide view the aim was there on ~95% of replayed frames, mostly from two lines.
+FOLLOW_WHITE_LINES = 1       # 2026-12-10: 1 = lane following steers at the middle of the white lines shown on the
                              # page when it can (else the pink-line aim, as before); 0 = never. Turned on 12-10
                              # evening at the user's request, after FLOOR_POSE was measured (it was off because
                              # one mapped line alone pointed the wrong way with the old camera calibration).
@@ -520,7 +565,7 @@ WHITE_LINE_LOOKAHEAD_CM = 40.0   # 2026-12-10: the white-line aim is the lane mi
                              # 28.6 (PURE_PURSUIT_LOOKAHEAD_CM) almost never had a point there.
 WHITE_LINE_GAIN = 1.0        # curvature gain while doing that (1 = the circle through the aim point)
 WHITE_LINE_MAX_AGE_S = 0.35  # ignore a middle point older than this
-BEND_PATH = 0                # 2026-12-10: 1 = in a bend, follow the lane middle laid down on the wheel-and-gyro map
+BEND_PATH = 1                # 1 = in a bend, follow the white-line middle laid down on the wheel-and-gyro map
                              # (bend_path.py) and keep following it while the camera loses the lines, as a lane
                              # change follows its planned path. 0 = bends steered as before.
 BEND_PATH_LOOKAHEAD_CM = 40.0  # pure pursuit along the laid middle, this far from the rear axle, after moving the car
@@ -528,6 +573,10 @@ BEND_PATH_LOOKAHEAD_CM = 40.0  # pure pursuit along the laid middle, this far fr
                              # 0.35 s late, 45 cm/s) stayed within 7 cm of a 20 cm radius bend's middle at 40; 25 cm
                              # went 16 cm off, and with no allowance for the delay it went 25 cm off.
 BEND_PATH_MAX_AGE_S = 2.0    # a laid middle the vision thread has not refreshed for this long is not followed
+BEND_DUTY_FRACTION = 0.90    # start a bend at 90% of the selected cruise duty; add power if stalled
+BEND_RELOCK_MAX_CM = 10.0    # after the remembered path runs out, this far to find the exit lane
+BEND_RELOCK_TIMEOUT_S = 0.5  # ... or this long, whichever comes first
+BEND_EXIT_FRAMES = 3         # aligned camera readings in a row before restoring cruise duty
 WHITE_LINE_MAX_SIDE_CM = 20.0   # ignore a middle point farther to the side than this
 WHITE_LINES_FROM_FRAME = 1   # the page's white lines are fitted from the newest frame (tape_lines.FrameLines),
                              # not from the 2 cm square map, which drew them about 2 s late and off the tape
@@ -621,7 +670,7 @@ CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as no
 # 2026-12-10: the camera has tilted since the 12-08 fit below (it read a 62 cm box as 41). Same values
 # as FLOOR_POSE; on the 20:04 run, distance + wheel travel then stayed constant within 2 cm.
 # Previous: (586.7, 107.8, 5.7)
-OBSTACLE_POSE = (694.0, 138.0, 4.6)   # was fitted 2026-12-08 HBV USB camera on the new chassis, lens 5.7 cm up: fitted to the orange box at
+OBSTACLE_POSE = (265.0, 105.2, 3.40)   # 2026-12-13: box at 20 in -> foot row 125, 40 in -> row 115 (and run 165551 odometry agrees): K=f*h=1016, horizon 105. Was (265, 109.3, 5.54), which read ~2x far. Webcam was (694.0, 138.0, 4.6)
                                       # 33/50.8/76.2/101.6 cm (rows 209/174/151/141), rms 0.9 %. Implied HFOV ~31 deg.
 # Obstacle horizon = the lane detector's learned horizon row + this. None = use the fixed row above.
 # 2026-12-06: fitted from the box at 80 cm reading 83 with the lane horizon at 122 (fixed row 123.9).
@@ -631,7 +680,7 @@ OBSTACLE_POSE = (694.0, 138.0, 4.6)   # was fitted 2026-12-08 HBV USB camera on 
 # 12-40 in and the two lane tapes 7.5 in apart (calibration/floor_640x480.png). Roll -1.1 deg is not modelled.
 # OBSTACLE_POSE now holds the same values. None = the old way
 # (horizon and scale learned by the lane detector).
-FLOOR_POSE = (694.0, 138.0, 4.6)
+FLOOR_POSE = (265.0, 109.3, 5.54)   # 2026-12-12 IMX219 on the Pi 5: horizon and height from 139 yellow pairs of run 190521. Webcam was (694.0, 138.0, 4.6)
 # 2026-12-10 23:40: the lane detector reads heading where the two lines cross its horizon row. It learned
 # that row from line pairs only inside rows 67-125, but the measured horizon is row 138, so it sat at ~122:
 # off centre the lines tilt unevenly and a wrong row turns offset into heading (0.008-0.011 rad per cm,

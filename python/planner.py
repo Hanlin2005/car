@@ -239,6 +239,8 @@ class Planner:
         self._maybe_next = None        # last frame's candidate, waiting for a second sighting
         self._blocked = False          # stopped short of a box with no way round
         self._obstacle_frame = None
+        self._second_before = []       # (forward, lateral) of the boxes on the last two camera frames
+        self._second_now = []
         self.stop_reason = ""
         self._return_since = None      # when the car first became eligible to return
         self._centred_since = None     # how long the car has sat centred in the new lane
@@ -348,8 +350,13 @@ class Planner:
 
         if (self.pass_obstacle is not None and not self.pass_obstacle.passed
                 and self.front <= config.ESTOP_DISTANCE_CM):
-            self._fail("insufficient obstacle clearance")
-            return self.state, 0.0, 0.0
+            # 2026-12-13: a camera blob cut off at the image edge cannot give a range (the red tape under
+            # the car read as a box 11 cm ahead). Only the lidar, the tracked box and whole blobs stop us here.
+            whole_front = min((o.forward_cm for o in objects if o.forward_cm is not None and not o.clipped
+                               and abs(o.lateral_cm) <= corridor + o.half_width_cm), default=INF)
+            if min(obstacles.front, pass_front, whole_front) <= config.ESTOP_DISTANCE_CM:
+                self._fail("insufficient obstacle clearance")
+                return self.state, 0.0, 0.0
 
         # Safety first. A missing lane is handled by LaneFollower: it drives
         # straight through short gaps and stops after LANE_LOST_TIMEOUT_S.
@@ -430,6 +437,10 @@ class Planner:
         front = INF
         candidate = None
         path_lane = self._path_lane()
+        # 2026-12-12 (user): a second box counts once two camera frames in a row show it in about the same place.
+        if obstacle_frame is None or obstacle_frame != self._obstacle_frame:
+            self._second_before, self._second_now = self._second_now, [
+                (o.forward_cm, o.lateral_cm) for o in objects if o.forward_cm is not None and o.lateral_cm is not None]
         for obj in objects:
             if obj.forward_cm is None or obj.lateral_cm is None:
                 continue
@@ -445,7 +456,12 @@ class Planner:
                     across = INF
                 if primary.matches(across, primary._along_lane(obj, heading)):
                     continue
-            front = min(front, obj.forward_cm)
+            # 2026-12-13: a blob cut off at the image edge cannot give a range (the box being
+            # passed slides to the edge mid-turn and reads as a few cm away); never let it stop us.
+            if not obj.clipped and any(
+                    abs(f - obj.forward_cm) <= 2 * config.LANE_JUMP_CM and abs(x - obj.lateral_cm) <= 2 * config.LANE_JUMP_CM
+                    for f, x in self._second_before):
+                front = min(front, obj.forward_cm)
             if (not obj.clipped and obj.lane_index == path_lane and obj.forward_cm < config.AVOID_DISTANCE_CM
                     and (candidate is None or obj.forward_cm < candidate.forward_cm)):
                 candidate = obj

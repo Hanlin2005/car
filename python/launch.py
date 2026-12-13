@@ -40,6 +40,64 @@ class ObstacleThrottle:
         return self.duty
 
 
+class BendPace:
+    """Slow through a remembered bend, adding duty if the car stops moving forward."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.active = False
+        self._exit_frames = 0
+        self._lost_since = None
+        self._lost_at = None
+        self._reset_boost()
+
+    def _reset_boost(self):
+        self._boost = 0.0
+        self._still = 0.0
+        self._progress_at = None
+
+    def update(self, following_path, exit_aligned, wheel_cm, now):
+        """Return True when the car should stop short of an unconfirmed exit."""
+        if following_path:
+            self.active = True
+            self._exit_frames = 0
+            self._lost_since = self._lost_at = None
+        elif self.active:
+            self._exit_frames = self._exit_frames + 1 if exit_aligned else 0
+            if self._exit_frames >= config.BEND_EXIT_FRAMES:
+                self.reset()
+            else:
+                if self._lost_since is None:
+                    self._lost_since, self._lost_at = now, wheel_cm
+                distance = abs(wheel_cm - self._lost_at) if None not in (wheel_cm, self._lost_at) else 0.0
+                return (distance >= config.BEND_RELOCK_MAX_CM
+                        or now - self._lost_since >= config.BEND_RELOCK_TIMEOUT_S)
+        return False
+
+    def apply_duty(self, left, right, forward_cm, dt):
+        if not self.active:
+            return left, right
+        base = config.BEND_DUTY_FRACTION * config.BASE_DUTY_PCT
+        if forward_cm is None or max(left, right) <= 0.0:
+            self._reset_boost()
+        elif self._progress_at is None or forward_cm - self._progress_at >= config.STALL_MOVE_CM:
+            # Keep the duty that got the car moving until the bend is over.
+            self._progress_at, self._still = forward_cm, 0.0
+        else:
+            elapsed = max(0.0, min(dt, 0.2))
+            self._still += elapsed
+            if self._still >= config.STALL_DETECT_S:
+                self._boost += config.STALL_BOOST_PCT_PER_S * elapsed
+
+        top = config.DUTY_MAX_PCT
+        base = min(base, top)
+        self._boost = min(self._boost, top - base)
+        return (min(left, base) + self._boost if left > 0.0 else left,
+                min(right, base) + self._boost if right > 0.0 else right)
+
+
 class Launcher:
     def __init__(self):
         self.encoders_ok = True    # False after a ramp that saw no movement: stop looking for stalls

@@ -14,9 +14,23 @@ SERVO_CENTER_US = 1310      # wheels straight. Driven on the floor 2026-12-08 (1
 SERVO_LEFT_US = 720         # full left lock. A LOWER pulse turns left on this car; travel is free down to 700 (2026-12-08).
 SERVO_RIGHT_US = 1680       # full right lock; the linkage hits its stop at about 1700 (2026-12-08)
 
-SERVO_PWM_CHIP = 0          # hardware PWM: /sys/class/pwm/pwmchip<N>, channel 0 = GPIO18 (needs the
-SERVO_PWM_CHANNEL = 0       # dtoverlay=pwm,pin=18,func=2 line in /boot/firmware/config.txt)
 SERVO_PIN = 18
+# Hardware PWM (needs the dtoverlay=pwm,pin=18,func=2 line in /boot/firmware/config.txt). GPIO18 is on
+# a different channel on each board, and a Pi 5 has other PWM chips too (its fan), so the chip is
+# found by its hardware address: {end of the device name: channel that reaches GPIO18}.
+SERVO_PWM_CHANNELS = {"fe20c000.pwm": 0,        # Pi 4
+                      "1f00098000.pwm": 2}      # Pi 5 (channel 0 there is GPIO12)
+PWM_ROOT = Path("/sys/class/pwm")
+
+
+def find_servo_pwm():
+    """(pwmchip folder, channel) that drives GPIO18 on this board, or None."""
+    for chip in sorted(PWM_ROOT.glob("pwmchip*")):
+        channel = SERVO_PWM_CHANNELS.get((chip / "device").resolve().name)
+        if channel is not None:
+            return chip, channel
+    return None
+
 
 # ---------- Calibration ----------
 WHEELBASE_CM = 16.5         # front axle to rear axle, measured 2026-12-08 (6.5 in). Also in the sketch.
@@ -56,12 +70,12 @@ class HardwareServo:
     PERIOD_NS = 20_000_000
 
     def __init__(self):
-        self.root = Path(f"/sys/class/pwm/pwmchip{SERVO_PWM_CHIP}")
-        self.dir = self.root / f"pwm{SERVO_PWM_CHANNEL}"
+        self.root, self.channel = find_servo_pwm()
+        self.dir = self.root / f"pwm{self.channel}"
 
     @staticmethod
     def available():
-        return Path(f"/sys/class/pwm/pwmchip{SERVO_PWM_CHIP}").exists()
+        return find_servo_pwm() is not None
 
     def _write(self, name, value):
         (self.dir / name).write_text(str(value))
@@ -69,7 +83,7 @@ class HardwareServo:
     def enable(self, us):
         import time
         if not self.dir.exists():
-            (self.root / "export").write_text(str(SERVO_PWM_CHANNEL))
+            (self.root / "export").write_text(str(self.channel))
             for _ in range(50):             # udev gives the new files to the user a moment later
                 try:
                     self._write("period", self.PERIOD_NS)

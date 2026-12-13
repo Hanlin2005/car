@@ -84,6 +84,7 @@ _PAGE = r"""<!DOCTYPE html>
   .tunerow input { width: 84px; }
   .modepick { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #9a947f; }
   .modepick select { width: 100%; box-sizing: border-box; }
+  label.overlaypick { margin: 6px 0 0; font-size: 13px; color: #9a947f; }
   .runcol #help { margin: 0; min-height: 0; font-size: 12px; color: #9a947f; }
   .runcol #help:empty { display: none; }
   .runcol #detail { margin: 0; min-height: 0; }
@@ -213,6 +214,10 @@ _PAGE = r"""<!DOCTYPE html>
     <p id="state">Connecting…</p>
     <label class="modepick">Mode
       <select id="mode-select"></select>
+    </label>
+    <label class="check overlaypick">
+      <input id="show-lanes" type="checkbox" checked>
+      Detected lines on the video
     </label>
     <p id="help"></p>
     <p id="detail"></p>
@@ -1166,6 +1171,10 @@ function postVision() {
   post("/vision", {enabled: vision.checked, gain: Number(visionGain.value)}).catch(() => {});
 }
 vision.addEventListener("change", postVision);
+const overlayBox = document.getElementById("show-lanes");
+overlayBox.addEventListener("change", () => {
+  post("/overlay", {enabled: overlayBox.checked}).catch(() => {});
+});
 const mergeBack = document.getElementById("merge-back");
 document.querySelectorAll('input[name="merge-dir"]').forEach((el) => el.addEventListener("change", () => {
   if (el.checked) post("/merge-test", {direction: el.value}).catch(() => {});
@@ -1414,6 +1423,7 @@ async function refresh() {
     }
     // Adopt the car's vision settings once. Do NOT push the page's saved gain
     // onto the car every refresh — that was restoring 2–3× and causing weave.
+    if (typeof data.show_lanes === "boolean" && document.activeElement !== overlayBox) overlayBox.checked = data.show_lanes;
     if (!visionSynced && typeof data.vision === "boolean" && typeof data.vision_gain === "number") {
       vision.checked = data.vision;
       visionGain.value = String(Math.max(0, Math.min(1.5, data.vision_gain)));
@@ -1674,7 +1684,7 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         path = self.path.split("?", 1)[0]
         if path in ("/drive", "/duty", "/status", "/stream.mjpg", "/birdseye.mjpg", "/tapemap.mjpg", "/tapemap-clear", "/obstacles.mjpg", "/color-preview.mjpg", "/raw.jpg", "/mode", "/run",
-                    "/stop", "/straight-hold", "/speed-control", "/vision", "/speed", "/base-duty", "/tune", "/merge", "/merge-test", "/one-motor",
+                    "/stop", "/straight-hold", "/speed-control", "/vision", "/overlay", "/speed", "/base-duty", "/tune", "/merge", "/merge-test", "/one-motor",
                     "/all-lights", "/lane-change", "/scene"):
             return
         super().log_message(fmt, *args)
@@ -1788,6 +1798,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._speed_control()
             elif path == "/vision":
                 self._vision()
+            elif path == "/overlay":
+                self._overlay()
             elif path == "/merge":
                 self._merge()
             elif path == "/merge-test":
@@ -1884,6 +1896,18 @@ class _Handler(BaseHTTPRequestHandler):
             return
         car_link.set_speed_control(enabled)
         self._json(200, {"speed_control": car_link.speed_control_enabled()})
+
+    def _overlay(self):
+        """Draw (or stop drawing) the detected lines on the camera video. Detection itself keeps running."""
+        try:
+            enabled = self._body().get("enabled")
+            if not isinstance(enabled, bool):
+                raise ValueError("enabled must be true or false")
+        except (TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        save_tuning(SHOW_LANES=enabled)
+        self._json(200, {"show_lanes": bool(config.SHOW_LANES)})
 
     def _vision(self):
         try:
@@ -2040,6 +2064,7 @@ class _Handler(BaseHTTPRequestHandler):
             "straight_hold": car_link.straight_hold_enabled(),
             "vision": bool(config.VISION_CONTROL),
             "vision_gain": float(config.VISION_GAIN),
+            "show_lanes": bool(config.SHOW_LANES),
             "speed": float(config.CRUISE_SPEED),
             "base_duty": float(config.BASE_DUTY_PCT),
             "tune": [{"group": group, "key": name, "label": label, "min": lo, "max": hi, "step": step,

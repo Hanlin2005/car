@@ -97,6 +97,8 @@ class _Line:
 class LaneDetector:
     def __init__(self):
         self.expected_pos = None    # the drive loop's idea of the car's position in lane widths, or None
+        self.expected_side = None   # 2026-12-12: in a corner a lone line is this boundary of the lane (+1 right,
+                                    # -1 left): the outside tape is what stays in view while turning
         self.box_regions = []       # obstacle boxes erased from the tape masks on the last frame (_box_regions)
         self._box_kernel = None
         self._cv2 = None
@@ -110,6 +112,8 @@ class LaneDetector:
                   "Install python3-opencv on the Uno Q.")
         # The trained tape finder (lane_net.py). None: use the colour ranges.
         self._net = None
+        self._corner_net = None     # 2026-12-12: trained corner reader (corner_net.py) when config.CORNER_NET
+        self.corner_net_reading = None
         self._ridge = None
         if self._cv2 is not None and getattr(config, "LANE_RIDGE", 0):
             import ridge_tape
@@ -145,6 +149,18 @@ class LaneDetector:
         self._lost_since = None
         # The last frame's results, for drawing on the web page.
         self.debug = None
+
+    def _ensure_corner_net(self):
+        """Load the corner network the first time it is wanted (config.CORNER_NET); None if it cannot load."""
+        if self._corner_net is None and getattr(config, "CORNER_NET", 0) and self._cv2 is not None:
+            try:
+                import corner_net
+                self._corner_net = corner_net.CornerNet()
+                print("Corner network loaded (corner_net.onnx).")
+            except Exception as exc:
+                print(f"Corner network not loaded: {exc}")
+                self._corner_net = False
+        return self._corner_net or None
 
     @property
     def horizon_row(self):
@@ -226,6 +242,24 @@ class LaneDetector:
             yellow_mask[y0:y1, x0:x1] = 0
         red_mask = self._drop_solid(red_mask)
         yellow_mask = self._drop_solid(yellow_mask)
+        violet_mask = None
+        if getattr(config, "CORNER_MARK", 0):
+            lo, hi = config.CORNER_MARK_HSV
+            hsv_roi = cv2.cvtColor(cv2.GaussianBlur(roi, (5, 5), 0), cv2.COLOR_BGR2HSV)
+            violet_mask = cv2.inRange(hsv_roi, tuple(lo), tuple(hi))
+            # a thin line thresholded pixel by pixel is full of holes: close it along the row direction
+            # (the marker runs across the picture) and drop specks, so it reads as one continuous band
+            kw, kh = getattr(config, "CORNER_MARK_CLOSE", (15, 5))
+            kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (int(kw), int(kh)))
+            violet_mask = cv2.morphologyEx(violet_mask, cv2.MORPH_CLOSE, kernel)
+            violet_mask = cv2.morphologyEx(violet_mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
+            # specks and small blotches are not tape: keep components of at least CORNER_MARK_MIN_PX pixels
+            min_px = int(getattr(config, "CORNER_MARK_MIN_PX", 60))
+            n_cc, labels, stats, _c = cv2.connectedComponentsWithStats(violet_mask, 8)
+            if n_cc > 1:
+                keep = np.zeros(n_cc, bool)
+                keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= min_px
+                violet_mask = np.where(keep[labels], 255, 0).astype(np.uint8)
         reds = self._tape_lines(red_mask, roi_top)
         yellows = self._tape_lines(yellow_mask, roi_top)
 
@@ -267,7 +301,7 @@ class LaneDetector:
                     self._horizon = None
                     self._floor_misses = 0
 
-        self.debug = {"roi_top": roi_top, "left": left, "right": right,
+        self.debug = {"roi_top": roi_top, "left": left, "right": right, "violet_mask": violet_mask,
                       "lane": lane_kind, "confirmed": confirmed, "pos": pos,
                       "left_extra": [line for line in reds if line is not left and line is not right],
                       "right_extra": [line for line in yellows
@@ -377,9 +411,10 @@ class LaneDetector:
             self._lane = lane_kind
         if pos is not None:
             self._pos = pos
-        for line in (left, right):
-            if line is not None and not line.curve_points and line.samples is not None:
-                line.curve_points = self._follow_tape(line, *line.samples)
+        if getattr(config, "LANE_TRACE", 1):
+            for line in (left, right):
+                if line is not None and not line.curve_points and line.samples is not None:
+                    line.curve_points = self._follow_tape(line, *line.samples)
         ahead_cm = self._ahead_cm(left, right, w, h)
         info = LaneInfo(offset=offset, heading=heading,
                         left_lane_exists=left is not None,
@@ -396,12 +431,50 @@ class LaneDetector:
                         lane_map=lane_map,
                         corner=self._corner(red_mask, yellow_mask, roi_top, w, h,
                                             ahead_cm, offset, heading,
-                                            *self._turn_direction(left, right, w, h)),
+                                            *(turn_and_reach := self._turn_direction(left, right, w, h))),
                         tape_observations=tuple((color, u * config.LANE_WIDTH_CM, phi)
                                                 for line, color, u, phi in floor or ()
                                                 if len(line.points) >= 3))
+        # 2026-12-12: the lane ENDS. Inside LANE_END_STANDDOWN_CM of the inside tape's end what is left
+        # in view are stubs, and a lane fitted to them flips +-15 deg frame to frame. Report no lane;
+        # the corner turn drives from memory there. (The sighting above was still made from this frame.)
+        standdown = float(getattr(config, "LANE_END_STANDDOWN_CM", 0.0) or 0.0)
+        reach = turn_and_reach[1]
+        self.debug["corner_dir"] = turn_and_reach[0]
+        # 2026-12-12: the trained corner network reads the whole frame on its own (corner_net.py). Mode 1 fills in
+        # a sighting when the geometry has none, mode 2 replaces the geometry's. Its reading is always on the overlay.
+        self.corner_net_reading = None
+        net_mode = int(getattr(config, "CORNER_NET", 0) or 0)
+        if net_mode:
+            cnet = self._ensure_corner_net()
+            if cnet is not None:
+                try:
+                    reading = cnet.read(frame)
+                except Exception as exc:
+                    reading = None
+                    self._corner_note(f"corner net failed: {exc}")
+                self.corner_net_reading = reading
+                if (reading is not None and reading.direction != 0
+                        and reading.p >= float(getattr(config, "CORNER_NET_MIN_P", 0.8))
+                        and 0.0 <= reading.distance_cm <= float(getattr(config, "CORNER_NET_MAX_CM", 85.0))
+                        and (net_mode >= 2 or info.corner is None)):
+                    info.corner = corner.CornerSight(reading.distance_cm, reading.direction, offset, heading, math.pi / 2)
+                    self.debug["corner_dir"] = reading.direction
+                elif net_mode >= 2:
+                    info.corner = None
+        self.debug["corner_net"] = self.corner_net_reading
+        self.debug["corner_sight"] = info.corner
+        min_span = int(getattr(config, "LANE_MIN_SPAN_ROWS", 0) or 0)
+        spans = [ln.y_bottom - ln.y_top for ln in (left, right) if ln is not None]
+        stubs = min_span > 0 and spans and max(spans) < min_span
+        if (standdown > 0 and reach is not None and reach < standdown) or stubs:
+            self.lane_end_cm = reach
+            self.debug.update({"center_bot": cx_bot, "center_look": cx_look,
+                               "y_look": roi_top, "x_vp": x_vp, "info": None, "lane_end_cm": reach})
+            return None
+        self.lane_end_cm = reach
         self.debug.update({"center_bot": cx_bot, "center_look": cx_look,
-                           "y_look": roi_top, "x_vp": x_vp, "info": info})
+                           "y_look": roi_top, "x_vp": x_vp, "info": info, "lane_end_cm": reach})
         return info
 
     # ---- Floor-based lane localization --------------------------------
@@ -426,13 +499,44 @@ class LaneDetector:
             dev = sum(x - line.x_at(y) for y, x in far) / len(far)
             if abs(dev) >= 3.0:
                 votes += 1 if dev > 0 else -1
-        horizon = self._horizon if self._horizon is not None else config.LANE_HORIZON_FRAC * h
-        lane_px = self._lane_px or config.LANE_DEFAULT_WIDTH_FRAC * w
-        pose = birdseye.camera_pose(w, h, horizon, lane_px)
+        cpose_cfg = getattr(config, "CORNER_POSE", None)
+        if cpose_cfg:
+            # 2026-12-12: the tape-measured pose (CORNER_POSE), not the learned one (its scale moved
+            # 327-437 px between runs). The fit stops CORNER_VERTEX_ROWS short of the vertex.
+            focal, horizon_row, cam_h = cpose_cfg
+            pose = (focal * w / 320.0, math.atan2(h / 2.0 - horizon_row * h / 240.0, focal * w / 320.0), cam_h)
+            vertex_rows = float(getattr(config, "CORNER_VERTEX_ROWS", 0.0))
+        else:
+            horizon = self._horizon if self._horizon is not None else config.LANE_HORIZON_FRAC * h
+            lane_px = self._lane_px or config.LANE_DEFAULT_WIDTH_FRAC * w
+            pose = birdseye.camera_pose(w, h, horizon, lane_px)
+            vertex_rows = 0.0
         reach = [None, None]
+        leg_side = [0, 0]
+        violet = self.debug.get("violet_mask") if self.debug else None
+        contact = [None, None]
+        if pose is not None and violet is not None and getattr(config, "CORNER_MARK", 0):
+            roi_top = self.debug.get("roi_top", 0)
+            for i, line in enumerate((left, right)):
+                contact[i] = self.mark_contact(line, violet, roi_top, h)
+            ends = [c is not None and c[0] == "ends" for c in contact]
+            crosses = [c is not None and c[0] == "crosses" for c in contact]
+            mark_dir = 0
+            if ends[0] and not ends[1]:
+                mark_dir = -1                      # left tape stops at the purple: left corner
+            elif ends[1] and not ends[0]:
+                mark_dir = 1
+            if mark_dir:
+                i = 0 if mark_dir < 0 else 1
+                row = contact[i][1]
+                p = self._to_floor((left if i == 0 else right).x_at(row), row, w, h, pose)
+                if p is not None and 0 < p[1] < 300:
+                    self._mark_hit = (mark_dir, p[1])
+                    reach[i] = p[1]
+                    leg_side[i] = mark_dir         # counts like a seen leg in the direction vote below
         if pose is not None:
             for i, line in enumerate((left, right)):
-                if line is None:
+                if line is None or reach[i] is not None:
                     continue
                 # A tape that leaves the picture through the side has not ended: its samples just
                 # stop where the frame does (2026-12-07: the neon edge line of the outer lane runs out
@@ -441,32 +545,100 @@ class LaneDetector:
                 far_y, far_x = line.points[-1]
                 if far_x < config.LANE_EDGE_MARGIN_PX or far_x > w - 1 - config.LANE_EDGE_MARGIN_PX:
                     continue
-                zs = [p[1] for y, x in line.points
-                      if (p := self._to_floor(x, y, w, h, pose)) is not None and 0 < p[1] < 300]
-                reach[i] = max(zs) if zs else None
+                mask = self.mask_for(self.debug, "left" if i == 0 else "right") if self.debug else None
+                roi_top = self.debug.get("roi_top", 0) if self.debug else 0
+                kink = self.kink_row(line, mask, roi_top, h) if self.debug else None
+                if kink is not None:
+                    side = self.kink_side(line, mask, roi_top, h, kink)
+                    if side == 0:
+                        continue                          # vanished (wheel, edge, gap): not a corner, reach unknown
+                    leg_side[i] = side
+                    y_end = kink                          # where the tape turns off the straight line
+                else:
+                    y_end = min(y for y, _x in line.points) - vertex_rows
+                    if y_end > roi_top + 2:
+                        continue                          # ends mid-picture without turning: unknown
+                p = self._to_floor(line.x_at(y_end), y_end, w, h, pose)
+                reach[i] = p[1] if p is not None and 0 < p[1] < 300 else None
+        # 2026-12-12: medians over the last few frames. The outside tape's fit ends at a different row
+        # from frame to frame where the far tape crosses it (175-192), which flipped "which tape ends
+        # first"; and when the outside tape leaves the view the direction already established holds.
+        import collections, time
+        keep = int(getattr(config, "CORNER_END_MEDIAN_FRAMES", 5) or 1)
+        hist = getattr(self, "_reach_hist", None)
+        if hist is None or hist.maxlen != keep:
+            hist = self._reach_hist = collections.deque(maxlen=keep)
+        now = time.monotonic()
+        if hist and now - hist[-1][0] > 1.0:
+            hist.clear()                       # a pause (stopped, no frames): start afresh
+        hist.append((now, reach[0], reach[1], leg_side[0] + leg_side[1]))
+        def med(i):
+            v = sorted(r[i] for r in hist if r[i] is not None)
+            return v[len(v) // 2] if len(v) >= max(1, (keep + 1) // 2) else None
+        m_left, m_right = med(1), med(2)
+        legs = sum(r[3] for r in hist)        # which way the tapes were seen turning, over the window
         direction = 0
-        if votes:
+        if legs:
+            direction = -1 if legs < 0 else 1  # 2026-12-12: the legs decide; one tape is enough
+        elif votes:
             direction = 1 if votes > 0 else -1
-        elif reach[0] is not None and reach[1] is not None:
-            gap = reach[1] - reach[0]         # right tape reaches farther: left tape ends first = left turn
+        elif m_left is not None and m_right is not None:
+            gap = m_right - m_left            # right tape reaches farther: left tape ends first = left turn
             if abs(gap) >= config.CORNER_INSIDE_SHORTER_CM:
                 direction = -1 if gap > 0 else 1
-        if direction == 0 or reach[0] is None or reach[1] is None:
-            # One tape alone says nothing reliable about the corner (2026-12-07: "outer reach minus a
-            # lane width" from a lone line made a 12 cm corner on a straight and the car spun).
+        if direction != 0 and (legs or (m_left is not None and m_right is not None)):
+            self._corner_dir_memory = (now, direction)
+        elif direction == 0:
+            memory = getattr(self, "_corner_dir_memory", None)
+            if memory is not None and now - memory[0] <= float(getattr(config, "CORNER_DIR_MEMORY_S", 1.5)):
+                direction = memory[1]          # the outside tape has left the view: keep the direction seen
+        inner = None
+        if direction < 0:
+            inner = m_left
+            if inner is None and m_right is not None:
+                inner = m_right - config.LANE_WIDTH_CM   # only the outside tape turns in view: its kink is a lane farther
+        elif direction > 0:
+            inner = m_right
+            if inner is None and m_left is not None:
+                inner = m_left - config.LANE_WIDTH_CM
+        if direction == 0 or inner is None:
+            # One tape alone and no recent direction says nothing reliable (2026-12-07: "outer reach
+            # minus a lane width" from a lone line made a 12 cm corner on a straight and the car spun).
             return direction, None
-        inner = reach[1] if direction > 0 else reach[0]
         return direction, inner
 
     def _corner(self, red_mask, yellow_mask, roi_top, w, h, ahead_cm=None, offset=None, heading=None,
                 turn_dir=0, inner_reach=None):
         # Only with a learned camera pose: guessed geometry gives guessed corners.
-        if not config.CORNER_TURN or self._horizon is None or self._lane_px is None:
+        if not config.CORNER_TURN:
             return None
-        pose = birdseye.camera_pose(w, h, self._horizon, self._lane_px)
-        if pose is None:
-            return None
-        sight = corner.find(self._cv2, self._np, (red_mask, yellow_mask), roi_top, w, h, pose)
+        tail_mode = getattr(config, "CORNER_SIGHT_TAIL", 0) and getattr(config, "CORNER_POSE", None)
+        find_mode = getattr(config, "CORNER_SIGHT_FIND", 0)
+        if find_mode and not tail_mode:
+            # the old finder needs the learned camera pose (guessed geometry gives guessed corners)
+            if self._horizon is None or self._lane_px is None:
+                self._corner_note(f"no pose: horizon {self._horizon} lane_px {self._lane_px}")
+                return None
+            pose = birdseye.camera_pose(w, h, self._horizon, self._lane_px)
+            if pose is None:
+                self._corner_note("camera_pose None")
+                return None
+        if tail_mode:
+            # 2026-12-12: the traced tail of the followed tape turning sideways (corner_sight.py), with the
+            # tape-measured camera pose. Checked on 14 frames of the mat's left corner: 69/58/48 cm read
+            # 60/65/44, nothing in the blind and mid-turn frames.
+            import corner_sight
+            # Fixed, tape-measured pose. (The two lane lines' vanishing row was tried as a per-frame horizon
+            # on 2026-12-12 and read 13 in short: it is not where the floor's horizon is.)
+            focal, horizon_row, cam_h = config.CORNER_POSE
+            cpose = (focal * w / 320.0, math.atan2(h / 2.0 - horizon_row * h / 240.0, focal * w / 320.0), cam_h)
+            found = corner_sight.sight_any(self.debug, w, h, cpose)
+            sight = None if found is None else corner.CornerSight(found[0], found[1], offset, heading, math.pi / 2)
+            raw = None if found is None else round(found[0] / 2.54, 1)
+        elif find_mode:
+            sight = corner.find(self._cv2, self._np, (red_mask, yellow_mask), roi_top, w, h, pose)
+        else:
+            sight = None            # 2026-12-12: the inside tape's end below is the sighting
         if sight is not None and (sight.distance_cm < config.CORNER_TAPE_END_MIN_CM
                                   or (heading is not None and sight.heading is not None
                                       and abs(sight.heading - heading) > config.CORNER_SIGHT_HEADING_TOL)):
@@ -495,7 +667,18 @@ class LaneDetector:
                                      else 1 if config.CORNER_TAPE_END_DIRECTION > 0 else -1)
             if direction:
                 sight = corner.CornerSight(end_cm, direction, offset, heading)
+        self._corner_note(f"raw {locals().get('raw')} in -> {'none' if sight is None else f'{sight.distance_cm / 2.54:.1f} in dir {sight.direction}'}"
+                          f" (inner_reach {None if inner_reach is None else round(inner_reach / 2.54, 1)} turn_dir {turn_dir}"
+                          f" heading {None if heading is None else round(heading, 2)})")
         return sight
+
+    def _corner_note(self, text):
+        """Corner sighting trace in the app log, at most twice a second (2026-12-12 debugging)."""
+        import time
+        now = time.monotonic()
+        if now - getattr(self, "_corner_note_t", 0.0) >= 0.5:
+            self._corner_note_t = now
+            print(f"corner sighting: {text}", flush=True)
 
     def _ahead_cm(self, left, right, w, h):
         """Farthest floor distance (cm ahead of the camera) of either fitted line's samples."""
@@ -997,8 +1180,9 @@ class LaneDetector:
         far_y = points[-1][0]
         # Samples beyond the straight part's far end, bucketed by row. Each is [y, x, used].
         rows = {}
+        keep_below = far_y + 3.0 * reach
         for y, x in zip(ys.tolist(), xs.tolist()):
-            if y < far_y + reach:
+            if y < keep_below:
                 rows.setdefault(int(y), []).append([y, x, False])
         if not rows:
             return tuple(points)
@@ -1008,14 +1192,33 @@ class LaneDetector:
                     for sample in rows.get(r, ()):
                         if abs(sample[0] - y) <= 1.0 and abs(sample[1] - x) <= 2.0:
                             sample[2] = True
+        # 2026-12-12: samples that sit on the straight fit within its rows belong to it too (column-run
+        # middles of a thick slanted tape lie a few px off the row-run middles); otherwise a kink step
+        # could walk back down the tape.
+        tol = float(config.LANE_TAPE_TOL_PX) + 2.0
+        for r in range(int(line.y_top) - 2, int(line.y_bottom) + 3):
+            for sample in rows.get(r, ()):
+                if abs(sample[1] - line.x_at(sample[0])) <= tol:
+                    sample[2] = True
         cy, cx = float(points[-1][0]), float(points[-1][1])
         # Direction the straight part runs in (towards the far end): one row up, slope columns across.
         dy, dx = -1.0, -float(line.slope)
         norm = (dy * dy + dx * dx) ** 0.5
         dy, dx = dy / norm, dx / norm
         span = int(reach) + 1
+        # 2026-12-12: a sharp corner (the mat's 90 deg kinks) turns the tape by more than the 72 deg
+        # cone below allows. When nothing lies ahead, take the nearest unused sample in any direction
+        # that is not straight back (used samples are already marked) and restart the direction there.
+        kink_cos = float(getattr(config, "LANE_TRACE_KINK_COS", -0.95))
+        kink_reach = float(getattr(config, "LANE_TRACE_KINK_REACH_PX", 3.0 * reach))
+        kink_span = int(kink_reach) + 1
+        # The sideways leg of a sharp corner stays within a few rows of the vertex; a tape many rows
+        # above is the next leg of the course. 2026-12-12: with no row limit the nearest sample was a
+        # coin flip between the two (21 px left vs 18 px up), and the trace hopped between them frame
+        # to frame (wandering centre curve, jumping bend radius, missed sightings).
+        kink_rows = float(getattr(config, "LANE_TRACE_KINK_ROWS", 10.0))
         for _ in range(100):
-            best, best_dist = None, reach + 1.0
+            best, best_dist, kinked = None, reach + 1.0, False
             for r in range(int(cy) - span, int(cy) + span + 1):
                 for sample in rows.get(r, ()):
                     if sample[2]:
@@ -1025,9 +1228,24 @@ class LaneDetector:
                     if 3.0 <= dist < best_dist and wy * dy + wx * dx >= 0.3 * dist:
                         best, best_dist = sample, dist
             if best is None:
+                best_dist = kink_reach + 1.0
+                for r in range(int(cy) - kink_span, int(cy) + kink_span + 1):
+                    for sample in rows.get(r, ()):
+                        if sample[2]:
+                            continue
+                        wy, wx = sample[0] - cy, sample[1] - cx
+                        if abs(wy) > kink_rows:
+                            continue
+                        dist = (wy * wy + wx * wx) ** 0.5
+                        if 3.0 <= dist < best_dist and wy * dy + wx * dx >= kink_cos * dist:
+                            best, best_dist, kinked = sample, dist, True
+            if best is None:
                 break
             wy, wx = best[0] - cy, best[1] - cx
-            dy, dx = 0.6 * dy + 0.4 * wy / best_dist, 0.6 * dx + 0.4 * wx / best_dist
+            if kinked:
+                dy, dx = wy / best_dist, wx / best_dist
+            else:
+                dy, dx = 0.6 * dy + 0.4 * wy / best_dist, 0.6 * dx + 0.4 * wx / best_dist
             norm = (dy * dy + dx * dx) ** 0.5
             dy, dx = dy / norm, dx / norm
             cy, cx = best[0], best[1]
@@ -1123,10 +1341,21 @@ class LaneDetector:
         if getattr(self, 'expected_pos', None) is not None:
             hinted = int(max(0, min(config.LANE_COUNT - 1, math.floor(self.expected_pos))))
             order = [hinted] + [c for c in order if c != hinted]
+        side = getattr(self, 'expected_side', None)
         for cand in order:
             if not 0 <= cand < config.LANE_COUNT:
                 continue
             lc, rc = lane_pair(cand)
+            if side:
+                # 2026-12-12 (user's rule): turning a corner only the OUTSIDE tape stays in view, so a lone
+                # line is that boundary. Without this, in a lane whose two tapes share a colour the lone
+                # outside line was taken as the inside one and the offset was a whole lane out.
+                lines = by_name[rc] if side > 0 else by_name[lc]
+                prev = self._prev_right if side > 0 else self._prev_left
+                pick = self._nearest(lines, prev, y_bot, width)
+                if pick is not None:
+                    return (None, pick, cand) if side > 0 else (pick, None, cand)
+                continue
             left = self._nearest(by_name[lc], self._prev_left, y_bot, width)
             others = [line for line in by_name[rc] if line is not left]   # same colour both sides: not the same line
             right = self._nearest(others, self._prev_right, y_bot, width)
@@ -1174,9 +1403,23 @@ class LaneDetector:
         out = frame.copy()
         h, w = out.shape[:2]
         d = self.debug
+        if getattr(config, "OVERLAY_ONLY", "") == "violet":
+            v = None if d is None else d.get("violet_mask")
+            if v is not None:
+                roi_top = d.get("roi_top", 0)
+                sel = v > 0
+                region = out[roi_top:roi_top + v.shape[0], :v.shape[1]]
+                region[sel] = (0.3 * region[sel] + self._np.array([255, 0, 255]) * 0.7).astype(self._np.uint8)
+                n = int(sel.sum())
+            else:
+                n = 0
+            lo, hi = getattr(config, "CORNER_MARK_HSV", ((0, 0, 0), (0, 0, 0)))
+            self._label(out, f"VIOLET MASK ONLY: {n} px  hue {lo[0]}-{hi[0]} sat>{lo[1]} val>{lo[2]}", (255, 0, 255))
+            return out
         if d is None:
             self._label(out, "NO LANE", (0, 0, 255))
             return out
+        self._tint_curve_tape(out, w, h, d)
         y_bot = h - 1
         lane = d.get("lane", 0)
         disp = getattr(config, "TAPE_DISPLAY", {"red": ("red", "#ff6c69", (0, 0, 255)),
@@ -1197,7 +1440,7 @@ class LaneDetector:
                 for i in range(0, len(extra), 2):
                     y, x = extra[i]
                     cv2.circle(out, (int(round(x)), int(round(y))), 2, color, -1, cv2.LINE_AA)
-        if "center_bot" in d:
+        if "center_bot" in d and d.get("info") is not None:      # no lane centre in the corner zone
             cv2.line(out, (int(d["center_look"]), d["y_look"]),
                      (int(d["center_bot"]), y_bot), (0, 255, 0), 2)
         # 2026-12-09: the lane centre along the traced tape (bright green), and the point pure
@@ -1210,17 +1453,30 @@ class LaneDetector:
                 extra = getattr(line, 'curve_points', ()) if line else ()
                 if not line or len(extra) <= (line.fitted or len(line.points)) + 3:
                     continue
-                centre = []
-                for y, x in extra[::3]:
+                floor_pts = []
+                for y, x in extra:
                     p = self._to_floor(x, y, w, h, pose)
                     if p is None or p[1] <= 0:
                         continue
-                    q = self._to_image(p[0] + sign * config.LANE_WIDTH_CM / 2.0, p[1], w, h, pose)
+                    # thin to ~2 cm steps along the tape so the tangent below is not noise
+                    if floor_pts and (p[0] - floor_pts[-1][0]) ** 2 + (p[1] - floor_pts[-1][1]) ** 2 < 4.0:
+                        continue
+                    floor_pts.append(p)
+                centre = []
+                half = sign * config.LANE_WIDTH_CM / 2.0
+                for i, p in enumerate(floor_pts):
+                    # 2026-12-12: offset along the local right-hand normal of the traced tape (near to
+                    # far), so the centre stays beside the tape round a corner instead of shifting in x.
+                    a = floor_pts[max(i - 3, 0)]
+                    b = floor_pts[min(i + 3, len(floor_pts) - 1)]
+                    tx, tz = b[0] - a[0], b[1] - a[1]
+                    n = (tx * tx + tz * tz) ** 0.5
+                    nx, nz = (tz / n, -tx / n) if n > 1e-6 else (1.0, 0.0)
+                    q = self._to_image(p[0] + half * nx, p[1] + half * nz, w, h, pose)
                     if q is not None:
                         centre.append((int(round(q[0])), int(round(q[1]))))
                 if len(centre) >= 2:
                     cv2.polylines(out, [self._np.array(centre, self._np.int32)], False, (80, 255, 80), 2, cv2.LINE_AA)
-                break
             try:
                 import controller
                 aim = controller.latest.get("aim")
@@ -1233,11 +1489,14 @@ class LaneDetector:
                     cv2.circle(out, (int(round(q[0])), int(round(q[1]))), 2, (0, 0, 0), -1, cv2.LINE_AA)
         if getattr(config, "LANE_DRAW_COURSE", 1) and d.get("course") is not None:
             self._draw_course(out, w, h, d["course"], disp, lane)
+        self._draw_corner(out, w, h, d)
+        self._draw_curve_start(out, w, h, d)
         cv2.line(out, (w // 2, y_bot - 20), (w // 2, y_bot), (255, 255, 255), 2)
 
         info = d["info"]
         if info is None:
-            self._label(out, "NO LANE", (0, 0, 255))
+            end = d.get("lane_end_cm")
+            self._label(out, "NO LANE" if end is None else f"LANE ENDS {end / 2.54:.0f} in ahead: corner zone", (0, 0, 255))
         else:
             side = "R" if info.offset > 0 else "L"
             turn = "R" if info.heading > 0 else "L"
@@ -1253,6 +1512,226 @@ class LaneDetector:
                     f"head {abs(math.degrees(info.heading)):.0f} {turn}  [{l}|{r}]{nb}")
             self._label(out, text, (0, 255, 0))
         return out
+
+    def kink_row(self, line, mask, roi_top, h):
+        """2026-12-12 (user: 'the curve starts where the yellow goes in'): the row where the tape leaves
+        the fitted straight line. Per row, the WHOLE contiguous run of tape that contains the line is
+        taken (a window around the line biased the centre towards it and put the corner a tape-width
+        late); its centre and width are compared with the rows below. The corner is the first row,
+        scanning near to far, where the centre has moved off the line or the run has widened (the
+        two legs merge at the vertex), held for CORNER_KINK_ROWS rows. None = runs straight to the end."""
+        np = self._np
+        if line is None or mask is None:
+            return None
+        need = int(getattr(config, "CORNER_KINK_ROWS", 3))
+        top = max(roi_top, int(line.y_top) - 12)
+        start = min(int(line.y_bottom), int(line.y_top) + 24)
+        widths, off_rows, last_on = [], 0, None
+        for y in range(start, top - 1, -1):           # near to far
+            r = y - roi_top
+            if r < 0 or r >= mask.shape[0]:
+                break
+            row = mask[r] > 0
+            x_fit = line.x_at(y)
+            xi = int(round(x_fit))
+            if not (0 <= xi < row.shape[0]):
+                break
+            # the run containing the line (or the nearest tape within 6 px)
+            if not row[xi]:
+                near = np.nonzero(row[max(0, xi - 6):xi + 7])[0]
+                if len(near) == 0:
+                    off_rows += 1
+                    if off_rows >= need:
+                        return last_on
+                    continue
+                xi = max(0, xi - 6) + int(near[np.argmin(np.abs(near - (xi - max(0, xi - 6))))])
+            a = xi
+            while a > 0 and row[a - 1]:
+                a -= 1
+            b = xi
+            while b < row.shape[0] - 1 and row[b + 1]:
+                b += 1
+            width = b - a + 1
+            centre = 0.5 * (a + b)
+            ref = sorted(widths)[len(widths) // 2] if len(widths) >= 4 else width
+            tol = max(3.0, 0.35 * ref)
+            widened = len(widths) >= 4 and width > 1.8 * ref
+            if abs(centre - x_fit) > tol or widened:
+                off_rows += 1
+                if off_rows >= need:
+                    return last_on
+            else:
+                off_rows = 0
+                last_on = float(y)
+                widths.append(width)
+        return None
+
+    def mask_for(self, d, which):
+        """The colour mask that holds this boundary's tape: masks are per COLOUR (left_mask = first colour,
+        right_mask = second), not per side; in a lane whose two tapes share a colour both boundaries live
+        in the same mask. which = "left" or "right" boundary of the current lane."""
+        lane = self._lane if self._lane is not None else d.get("lane", 0)
+        lc, rc = lane_pair(lane)
+        colour = lc if which == "left" else rc           # "red" = first colour channel, "yellow" = second
+        return d.get("left_mask") if colour == "red" else d.get("right_mask")
+
+    def mark_contact(self, line, violet, roi_top, h):
+        """2026-12-12: how the followed tape meets the purple corner marker.
+        ("ends", row): the tape's straight fit stops at purple (the INSIDE tape of the corner): row = the
+        purple's row at the tape, i.e. the corner. ("crosses", row): purple crosses the tape inside the
+        fitted run and the tape continues beyond (the OUTSIDE tape). None: no purple near this tape."""
+        np = self._np
+        if line is None or violet is None:
+            return None
+        w = violet.shape[1]
+        near = int(getattr(config, "CORNER_MARK_NEAR_PX", 14))
+        rows_with = []
+        for y in range(int(line.y_bottom), max(roi_top, int(line.y_top) - 14) - 1, -1):
+            r = y - roi_top
+            if r < 0 or r >= violet.shape[0]:
+                continue
+            xf = int(round(line.x_at(y)))
+            a, b = max(0, xf - near), min(w, xf + near + 1)
+            if a < b and np.count_nonzero(violet[r, a:b]) >= 3:
+                rows_with.append(y)
+        if not rows_with:
+            return None
+        row = max(rows_with)                       # nearest row where purple touches the tape's line
+        beyond = int(getattr(config, "CORNER_MARK_BEYOND_ROWS", 8))
+        if line.y_top <= row - beyond:
+            return ("crosses", float(row))         # the fit goes on past the purple: outside tape
+        return ("ends", float(row))                # the fit stops at the purple: inside tape; the corner is where it meets it
+
+    def kink_side(self, line, mask, roi_top, h, row):
+        """2026-12-12: at a kink, the side the tape turns to: -1 left, +1 right, 0 = the tape just
+        vanishes there (behind a wheel, at the frame edge, a mask gap): NOT a corner. Counts mask pixels
+        beyond the straight run on each side in the rows at and just above the kink."""
+        np = self._np
+        if line is None or mask is None or row is None:
+            return 0
+        side_px = int(getattr(config, "CORNER_LEG_SIDE_PX", 40))
+        need = int(getattr(config, "CORNER_LEG_MIN_PX", 25))
+        band = float(getattr(config, "LANE_TAPE_MAX_WIDTH_PX", 45)) / 2.0
+        left_n = right_n = 0
+        w = mask.shape[1]
+        legs = mask > 0
+        violet = self.debug.get("violet_mask") if self.debug else None
+        if violet is not None and violet.shape == mask.shape:
+            legs = legs | (violet > 0)                 # the corner marker colour is a leg too
+        for y in range(int(row) - 6, int(row) + 2):
+            r = y - roi_top
+            if r < 0 or r >= mask.shape[0]:
+                continue
+            x_fit = line.x_at(y)
+            a = int(max(0, x_fit - band - side_px)); b = int(max(0, x_fit - band))
+            c = int(min(w, x_fit + band + 1)); d = int(min(w, x_fit + band + side_px + 1))
+            left_n += int(np.count_nonzero(legs[r, a:b]))
+            right_n += int(np.count_nonzero(legs[r, c:d]))
+        if max(left_n, right_n) < need:
+            return 0
+        if left_n >= 2 * right_n:
+            return -1
+        if right_n >= 2 * left_n:
+            return 1
+        return 0
+
+    def _tint_curve_tape(self, out, w, h, d):
+        """2026-12-12 (user): tape that is NOT on a fitted straight lane line, i.e. the sideways legs
+        and the corner region, tinted blue on the video; the straight parts keep their colour."""
+        np = self._np
+        roi_top = d.get("roi_top", 0)
+        masks = [m for m in (d.get("left_mask"), d.get("right_mask")) if m is not None]
+        if not masks:
+            return
+        tape = np.zeros((h, w), bool)
+        violet = d.get("violet_mask")
+        for m in masks + ([violet] if violet is not None else []):
+            tape[roi_top:roi_top + m.shape[0], :m.shape[1]] |= m > 0
+        if not tape.any():
+            return
+        straight = np.zeros((h, w), bool)
+        half = float(getattr(config, "LANE_TAPE_MAX_WIDTH_PX", 45)) / 2.0
+        rows = np.arange(h, dtype=float)
+        lines = [d.get("left"), d.get("right")] + list(d.get("left_extra", ())) + list(d.get("right_extra", ()))
+        flat = float(getattr(config, "CORNER_FLAT_SLOPE", 2.5))
+        band = float(getattr(config, "CORNER_TINT_HALF_PX", half))   # full tape width below the kink; nothing above it
+        for line in lines:
+            if line is None or abs(line.slope) >= flat:
+                continue
+            mask = self.mask_for(d, "left") if line is d.get("left") else self.mask_for(d, "right") if line is d.get("right") else None
+            kink = self.kink_row(line, mask, roi_top, h) if mask is not None else None
+            y0 = max(0, int(kink if kink is not None else line.y_top) - 1); y1 = min(h - 1, int(line.y_bottom) + 1)
+            xs = line.slope * rows[y0:y1 + 1] + line.intercept
+            lo = np.clip(np.floor(xs - band).astype(int), 0, w - 1)
+            hi = np.clip(np.ceil(xs + band).astype(int), 0, w - 1)
+            for r, a, b in zip(range(y0, y1 + 1), lo, hi):
+                straight[r, a:b + 1] = True
+        curve = tape & ~straight
+        if curve.any():
+            out[curve] = (0.35 * out[curve] + np.array([255, 110, 0]) * 0.65).astype(np.uint8)
+
+    def _draw_corner(self, out, w, h, d):
+        """2026-12-12 (user): the sighted corner in blue: sideways legs the fitter found, a dot at the
+        inside tape's vertex, an arrow the way the course turns, and the distance."""
+        cv2 = self._cv2
+        blue = (255, 120, 0)
+        reading = d.get("corner_net")
+        if reading is not None:
+            name = {0: "none", -1: "L", 1: "R"}[reading.direction]
+            text = f"net {name} {reading.p:.2f}" + (f" {reading.distance_cm / 2.54:.0f} in" if reading.direction else "")
+            cv2.putText(out, text, (w - 118, h - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 255, 255), 1, cv2.LINE_AA)
+        flat = float(getattr(config, "CORNER_FLAT_SLOPE", 2.5))
+        for key in ("left_extra", "right_extra", "left", "right"):
+            lines = d.get(key)
+            for line in ([lines] if key in ("left", "right") else list(lines or ())):
+                if line is not None and abs(line.slope) >= flat and len(line.points) >= 20:
+                    xs = [x for _y, x in line.points]
+                    y0, y1 = line.y_top, line.y_bottom
+                    cv2.line(out, (int(min(xs)), int(round(line.x_at(0) * 0 + (y0 + y1) / 2))),
+                             (int(max(xs)), int(round((y0 + y1) / 2))), blue, 2, cv2.LINE_AA)
+        direction = d.get("corner_dir") or 0
+        sight = d.get("corner_sight")
+        if direction == 0 and sight is None:
+            return
+        inside = d.get("left") if direction < 0 else d.get("right") if direction > 0 else None
+        if inside is not None:
+            mask = self.mask_for(d, "left" if direction < 0 else "right")
+            kink = self.kink_row(inside, mask, d.get("roi_top", 0), h)
+            y_v = kink if kink is not None else inside.y_top - float(getattr(config, "CORNER_VERTEX_ROWS", 0.0))
+            x_v = inside.x_at(y_v)
+            cx, cy = int(round(x_v)), int(round(y_v))
+            cv2.circle(out, (cx, cy), 6, blue, 2, cv2.LINE_AA)
+            tip = (cx + (-28 if direction < 0 else 28), cy)
+            cv2.arrowedLine(out, (cx, cy), tip, blue, 2, cv2.LINE_AA, tipLength=0.4)
+            if sight is not None:
+                text = f"corner {'L' if direction < 0 else 'R'} {sight.distance_cm / 2.54:.0f} in"
+                tx = max(2, min(w - 90, cx - 40))
+                cv2.putText(out, text, (tx, max(12, cy - 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.42, blue, 1, cv2.LINE_AA)
+
+    def _draw_curve_start(self, out, w, h, d):
+        """2026-12-12 (user: 'paint where the curve starts with another color'): for each followed tape,
+        the row where it leaves its straight fit (kink_row) is marked in MAGENTA: a filled dot on the
+        tape, a short crossbar, and 'curve' above it. Drawn whenever a kink is found, whether or not a
+        corner has been sighted, so the page shows what the finder thinks on every frame."""
+        cv2 = self._cv2
+        magenta = (255, 0, 255)
+        roi_top = d.get("roi_top", 0)
+        for key in ("left", "right"):
+            line = d.get(key)
+            if line is None:
+                continue
+            mask = self.mask_for(d, key)
+            kink = self.kink_row(line, mask, roi_top, h) if mask is not None else None
+            if kink is None:
+                continue
+            cx, cy = int(round(line.x_at(kink))), int(round(kink))
+            if not (0 <= cx < w and 0 <= cy < h):
+                continue
+            cv2.line(out, (cx - 12, cy), (cx + 12, cy), magenta, 2, cv2.LINE_AA)
+            cv2.circle(out, (cx, cy), 5, magenta, -1, cv2.LINE_AA)
+            cv2.circle(out, (cx, cy), 5, (0, 0, 0), 1, cv2.LINE_AA)
+            cv2.putText(out, "curve", (max(2, min(w - 40, cx - 18)), max(10, cy - 9)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.4, magenta, 1, cv2.LINE_AA)
 
     def _label(self, img, text, color):
         cv2 = self._cv2

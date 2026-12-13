@@ -64,6 +64,14 @@ TUNE_GROUPS = [
         ('LANE_CHANGE_TIMEOUT_S', 'Give up after (s)', 2, 30, 0.5),
         ('MERGE_POSE_HEADING_GATE', 'Heading disagreement allowed (rad)', 0.05, 1, 0.01),
     ]),
+    ("Corner", [
+        ('CORNER_ANGLE_DEG', 'Corner: degrees to turn on the gyro', 60, 130, 1),
+        ('CORNER_START_LATER_CM', 'Corner: start the arc later (+) or earlier (-), cm', -25, 25, 1),
+        ('CORNER_RADIUS_LEFT_CM', 'Corner: planned radius of a left turn (cm, = left lock)', 25, 50, 1),
+        ('CORNER_RADIUS_RIGHT_CM', 'Corner: planned radius of a right turn (cm, = right lock)', 30, 60, 1),
+        ('CORNER_COAST_S', 'Corner: release the lock this early (s x turn rate)', 0, 0.6, 0.05),
+        ('CORNER_EXIT_MAX_CM', 'Corner: stop if no lane this far after the turn (cm)', 20, 120, 5),
+    ]),
     ("Bends", [
         ('FOLLOW_WHITE_LINES', 'Steer along the middle of the white lines (1) or not (0)', 0, 1, 1),
         ('WHITE_LINE_GAIN', 'Steering gain on the white-line middle', 0.5, 1.5, 0.05),

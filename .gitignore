@@ -7,3 +7,4 @@ drive-settings.json
 .hue-calibration-*
 __pycache__/
 *.pyc
+.venv/

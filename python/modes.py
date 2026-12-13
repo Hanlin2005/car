@@ -131,7 +131,7 @@ def _middle_for(planner):
     """The middle of the white lines, only while plainly following the lane it was worked out for."""
     import vision
     from planner import FOLLOW_LANE, SLOW
-    if planner.state not in (FOLLOW_LANE, SLOW) or planner.cornering:
+    if planner.state not in (FOLLOW_LANE, SLOW):
         return None
     middle = vision.latest_middle()
     return middle if middle is not None and middle["lane"] == planner.lane_index else None
@@ -141,7 +141,7 @@ def _bend_for(planner):
     """The lane middle laid down for a bend (vision.latest_bend), on the same terms as _middle_for."""
     import vision
     from planner import FOLLOW_LANE, SLOW
-    if planner.state not in (FOLLOW_LANE, SLOW) or planner.cornering:
+    if planner.state not in (FOLLOW_LANE, SLOW):
         return None
     bend = vision.latest_bend()
     return bend if bend is not None and bend["lane"] == planner.lane_index else None
@@ -354,9 +354,9 @@ def _run_drive(stop_event, script=None):
     from controller import LaneFollower
     from corner import CornerTurn
     from ackermann import GyroTrim, angle_for_kappa, clamp_angle
-    from launch import Launcher, ObstacleThrottle, StallBoost
+    from launch import BendPace, Launcher, ObstacleThrottle, StallBoost
     from lidar import Lidar
-    from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, Planner
+    from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, STOP, Planner
     from startup_view import StartupView
 
     import hardware
@@ -369,6 +369,7 @@ def _run_drive(stop_event, script=None):
     cornering = CornerTurn()
     launcher = Launcher()
     obstacle_throttle = ObstacleThrottle()
+    bend_pace = BendPace()
     stall_boost = StallBoost()
     startup_view = StartupView()
     trim = GyroTrim()
@@ -466,7 +467,7 @@ def _run_drive(stop_event, script=None):
                 ahead[o.lane_index] = (o.forward_cm, o.lane_pos)
         # Tell the detector where the pose says the car is across the course, so a lone tape line is
         # read as the edge of the lane the car is actually in (see lane_detector._locate).
-        if cornering.active:
+        if cornering.active or follower.bend_used:
             hint = None
         elif mapped is not None:
             hint = mapped.x / config.LANE_WIDTH_TRUE_CM
@@ -479,7 +480,7 @@ def _run_drive(stop_event, script=None):
             tracking_lane = planner.lane_index
         elif not cornering.active and planner.phase == "settle":
             tracking_lane = planner.merge_tracking_lane()
-        vision.set_lane_hint(hint, tracking_lane)
+        vision.set_lane_hint(hint, tracking_lane, cornering.outside_side)
         request = take_lane_request()
         if script is not None:
             request = script.request(now, planner, lane) or request
@@ -533,7 +534,6 @@ def _run_drive(stop_event, script=None):
             moving=advance_path and not observe,
             allowed=planner.state in (FOLLOW_LANE, SLOW) and not follower.lane_lost,
             steer=follower.steer, lane_index=planner.lane_index)
-        planner.cornering = cornering.active
         if was_cornering and not cornering.active and turn is None:
             follower.reset()                # back to the camera, with a fresh lock on the new lane
         left, right = turn if turn is not None else follower.update(
@@ -546,6 +546,17 @@ def _run_drive(stop_event, script=None):
             middle=_middle_for(planner),
             bend=_bend_for(planner), odometer=(wheel_cm if wheel_fresh else None, inertial.yaw(now)),
             gyro_yaw_rate=measured if turn_rate.source == "imu" else None)
+        # Keep this lane selected through the bend, even when the straight camera fit jumps lanes.
+        bend_exit_lost = False
+        if config.BEND_PATH and config.VISION_CONTROL and planner.state in (FOLLOW_LANE, SLOW):
+            exit_aligned = (lane is not None and lane.lane_confirmed and lane.lane_index == planner.lane_index
+                            and lane.left_lane_exists and lane.right_lane_exists
+                            and abs(lane.heading) <= config.LANE_CHANGE_DONE_HEADING
+                            and abs(lane.offset) <= config.LANE_CHANGE_DONE_CAMERA_CM)
+            bend_exit_lost = bend_pace.update(follower.bend_used, exit_aligned, wheel_cm if wheel_fresh else None, now)
+        elif planner.state != STOP:
+            bend_pace.reset()
+        planner.cornering = cornering.active or bend_pace.active
         sharp = planner.turn_wheels(follower.steer, 0.0 if observe else base_duty,
                                      measured if turn_rate.source == "imu" else None)
         if sharp is not None:
@@ -559,16 +570,22 @@ def _run_drive(stop_event, script=None):
             if launcher.holding:
                 follower.hold_turn()
                 cornering.hold_turn()
-        if observe or base_duty <= 0.0 or planner.stop_reason or launcher.holding:
+        if observe or base_duty <= 0.0 or planner.stop_reason or launcher.holding or bend_pace.active:
             stall_boost.reset()
         else:
             # 2026-12-10 (user): at least MOVE_DUTY_MIN_PCT while driving; if stuck, push harder until it moves.
             left, right = stall_boost.apply(left, right, car_link.telemetry, elapsed)
-        if planner.stop_reason:
+        # Use the bend's own stall recovery below the normal duty floor. A stale encoder, an
+        # obstacle throttle, or loss of the bend path cannot give permission to increase duty.
+        can_boost_bend = (follower.bend_used and wheel_fresh and car_link.trusted_wheels()
+                          and close_duty is None and not launcher.holding and not observe
+                          and not planner.stop_reason and not bend_exit_lost)
+        left, right = bend_pace.apply_duty(left, right, wheel_cm if can_boost_bend else None, elapsed)
+        if planner.stop_reason or bend_exit_lost:
             left = right = level = 0.0
         # While ramping up from rest the car is not travelling yet.
         advance_path = level > 0.0 and not launcher.holding and (observe or left > 0.0 or right > 0.0)
-        if observe or base_duty <= 0.0:
+        if observe or base_duty <= 0.0 or bend_exit_lost:
             car_link.set_duty(0.0, 0.0)             # left/right stay as "what it would send"
         else:
             # Curvature -> front wheel angle, plus the gyro's small correction once rolling.
@@ -620,6 +637,10 @@ def _run_drive(stop_event, script=None):
             rec.add(frame_id, lane, follower, planner.state, left, right, turn_rate, cornering)
         if planner.stop_reason:
             detail = f"stopped: {planner.stop_reason}"
+            print(detail)
+            break
+        if bend_exit_lost:
+            detail = "stopped: could not confirm the lane after the bend"
             print(detail)
             break
         if cornering.failed:
@@ -714,13 +735,16 @@ def _run_drive(stop_event, script=None):
             stage_name = f"MERGE {str(planner.change_direction).upper()}: {phase}"
         elif planner.state == IDLE:
             stage_name = "waiting"
+        elif follower.bend_used:
+            stage_name = f"BEND {'RIGHT' if follower.bend_direction > 0 else 'LEFT'}: following remembered white lines"
+        elif bend_pace.active:
+            stage_name = "BEND: looking for the exit lane"
         elif follower.lane_lost and speed > 0:
             stage_name = "LANE LOST"
-        elif follower.bend_used:
-            stage_name = f"BEND {'RIGHT' if follower.bend_direction > 0 else 'LEFT'}: following the laid path"
         else:
             stage_name = f"FOLLOWING lane {planner.lane_index}"
-        stage.update(name=stage_name, turning=cornering.phase if cornering.active else None, lane=planner.lane_index,
+        turning = cornering.phase if cornering.active else "bend" if bend_pace.active else None
+        stage.update(name=stage_name, turning=turning, lane=planner.lane_index,
                      camera_cm=None if lane is None else round(lane.offset, 1),
                      camera_lane=None if lane is None else lane.lane_index,
                      pose_cm=round(pose.x, 1) if pose.locked else None)

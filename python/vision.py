@@ -22,7 +22,8 @@ from motionmap import inertial
 from startup_view import lane_coverage
 
 _lock = threading.Lock()
-_lane_hint = {"pos": None, "lane": None, "t": 0.0}  # position in lane widths and the planner's lane ID
+_lane_hint = {"pos": None, "lane": None, "side": None, "t": 0.0}  # position in lane widths, the planner's lane ID,
+                                                                  # and which boundary a lone line is (+1 right, -1 left, None = unknown)
 
 
 def latest_middle():
@@ -39,12 +40,13 @@ def latest_bend():
         return _state.get("bend")
 
 
-def set_lane_hint(pos, tracking_lane=None):
+def set_lane_hint(pos, tracking_lane=None, side=None):
     """Tell the detector where the car is across the course (lane widths from the left edge), or
     None. Fresh for 0.5 s. Used to break the tie when only one tape colour is in view."""
     with _lock:
         _lane_hint["pos"] = None if pos is None else float(pos)
         _lane_hint["lane"] = tracking_lane
+        _lane_hint["side"] = side
         _lane_hint["t"] = time.monotonic()
 _state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
           "birdseye": None, "tapemap": None, "obstacles": [], "obstacle_mask": None,
@@ -349,6 +351,7 @@ def _loop():
     last_draw = 0.0
     last_brightness = 0.0
     last_scene = 0.0
+    path_lane = None
     stats = {"n": 0, "t0": time.monotonic(), "detect": 0.0, "obst": 0.0,
              "draw": 0.0, "drawn": 0, "since_read": 0.0}
     jobs = queue.Queue(maxsize=1)
@@ -383,7 +386,9 @@ def _loop():
                 hint_fresh = time.monotonic() - _lane_hint["t"] < 0.5
                 hint = _lane_hint["pos"] if hint_fresh else None
                 tracking_lane = _lane_hint["lane"] if hint_fresh else None
+                side_hint = _lane_hint["side"] if hint_fresh else None
             detector.expected_pos = hint
+            detector.expected_side = side_hint
             lane = detector.detect(frame, hue_offset=offset)
             t_detect = time.monotonic()
             found = obstacles.detect(frame, detector, lane=lane)
@@ -470,6 +475,10 @@ def _loop():
                     scene["tracked_lane"] = lane_tracker.update(
                         tracking_lane, pose, shown_lines,
                         tapes.fresh_points() if tracking_lane is not None else (), seed, now, tapes.driven)
+                    if path_lane != tracking_lane:
+                        middle_line.clear()
+                        bends.clear()
+                        path_lane = tracking_lane
                     bend = None
                     if tracking_lane is None or pose is None:
                         middle_line.clear()
