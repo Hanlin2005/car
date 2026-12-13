@@ -40,6 +40,41 @@ class ObstacleThrottle:
         return self.duty
 
 
+class BendPace:
+    """Limit duty through a remembered bend until the camera sees an aligned exit."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.active = False
+        self._exit_frames = 0
+        self._lost_since = None
+        self._lost_at = None
+
+    def update(self, following_path, exit_aligned, wheel_cm, now):
+        """Return True when the car should stop short of an unconfirmed exit."""
+        if following_path:
+            self.reset()
+            self.active = True
+        elif self.active:
+            self._exit_frames = self._exit_frames + 1 if exit_aligned else 0
+            if self._exit_frames >= config.BEND_EXIT_FRAMES:
+                self.reset()
+            else:
+                if self._lost_since is None:
+                    self._lost_since, self._lost_at = now, wheel_cm
+                distance = abs(wheel_cm - self._lost_at) if None not in (wheel_cm, self._lost_at) else 0.0
+                return (distance >= config.BEND_RELOCK_MAX_CM
+                        or now - self._lost_since >= config.BEND_RELOCK_TIMEOUT_S)
+        return False
+
+    def limit(self, left, right):
+        if self.active:
+            return min(left, config.BEND_MAX_DUTY_PCT), min(right, config.BEND_MAX_DUTY_PCT)
+        return left, right
+
+
 class Launcher:
     def __init__(self):
         self.encoders_ok = True    # False after a ramp that saw no movement: stop looking for stalls
