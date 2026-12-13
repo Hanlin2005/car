@@ -351,6 +351,7 @@ def _loop():
     last_draw = 0.0
     last_brightness = 0.0
     last_scene = 0.0
+    path_lane = None
     stats = {"n": 0, "t0": time.monotonic(), "detect": 0.0, "obst": 0.0,
              "draw": 0.0, "drawn": 0, "since_read": 0.0}
     jobs = queue.Queue(maxsize=1)
@@ -474,6 +475,10 @@ def _loop():
                     scene["tracked_lane"] = lane_tracker.update(
                         tracking_lane, pose, shown_lines,
                         tapes.fresh_points() if tracking_lane is not None else (), seed, now, tapes.driven)
+                    if path_lane != tracking_lane:
+                        middle_line.clear()
+                        bends.clear()
+                        path_lane = tracking_lane
                     bend = None
                     if tracking_lane is None or pose is None:
                         middle_line.clear()

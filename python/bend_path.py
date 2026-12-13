@@ -257,7 +257,9 @@ class BendPath:
             if len(points) < 5:
                 continue
             side = _path_side(points, laid, half) if laid is not None and len(laid) >= 2 else None
-            if side is None:
+            if side is None and not self.active:
+                # Mid-turn, the car can face a neighboring line. Only accept a boundary of the
+                # remembered lane until we come out of the bend.
                 side = _head_side(points, half)
             if side is None:
                 continue

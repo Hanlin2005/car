@@ -131,7 +131,7 @@ def _middle_for(planner):
     """The middle of the white lines, only while plainly following the lane it was worked out for."""
     import vision
     from planner import FOLLOW_LANE, SLOW
-    if planner.state not in (FOLLOW_LANE, SLOW) or planner.cornering:
+    if planner.state not in (FOLLOW_LANE, SLOW):
         return None
     middle = vision.latest_middle()
     return middle if middle is not None and middle["lane"] == planner.lane_index else None
@@ -141,7 +141,7 @@ def _bend_for(planner):
     """The lane middle laid down for a bend (vision.latest_bend), on the same terms as _middle_for."""
     import vision
     from planner import FOLLOW_LANE, SLOW
-    if planner.state not in (FOLLOW_LANE, SLOW) or planner.cornering:
+    if planner.state not in (FOLLOW_LANE, SLOW):
         return None
     bend = vision.latest_bend()
     return bend if bend is not None and bend["lane"] == planner.lane_index else None
@@ -466,7 +466,7 @@ def _run_drive(stop_event, script=None):
                 ahead[o.lane_index] = (o.forward_cm, o.lane_pos)
         # Tell the detector where the pose says the car is across the course, so a lone tape line is
         # read as the edge of the lane the car is actually in (see lane_detector._locate).
-        if cornering.active:
+        if cornering.active or follower.bend_used:
             hint = None
         elif mapped is not None:
             hint = mapped.x / config.LANE_WIDTH_TRUE_CM
@@ -533,7 +533,6 @@ def _run_drive(stop_event, script=None):
             moving=advance_path and not observe,
             allowed=planner.state in (FOLLOW_LANE, SLOW) and not follower.lane_lost,
             steer=follower.steer, lane_index=planner.lane_index)
-        planner.cornering = cornering.active
         if was_cornering and not cornering.active and turn is None:
             follower.reset()                # back to the camera, with a fresh lock on the new lane
         left, right = turn if turn is not None else follower.update(
@@ -546,6 +545,8 @@ def _run_drive(stop_event, script=None):
             middle=_middle_for(planner),
             bend=_bend_for(planner), odometer=(wheel_cm if wheel_fresh else None, inertial.yaw(now)),
             gyro_yaw_rate=measured if turn_rate.source == "imu" else None)
+        # Keep this lane selected through the bend, even when the straight camera fit jumps lanes.
+        planner.cornering = cornering.active or follower.bend_used
         sharp = planner.turn_wheels(follower.steer, 0.0 if observe else base_duty,
                                      measured if turn_rate.source == "imu" else None)
         if sharp is not None:
@@ -717,10 +718,11 @@ def _run_drive(stop_event, script=None):
         elif follower.lane_lost and speed > 0:
             stage_name = "LANE LOST"
         elif follower.bend_used:
-            stage_name = f"BEND {'RIGHT' if follower.bend_direction > 0 else 'LEFT'}: following the laid path"
+            stage_name = f"BEND {'RIGHT' if follower.bend_direction > 0 else 'LEFT'}: following remembered white lines"
         else:
             stage_name = f"FOLLOWING lane {planner.lane_index}"
-        stage.update(name=stage_name, turning=cornering.phase if cornering.active else None, lane=planner.lane_index,
+        turning = cornering.phase if cornering.active else "bend" if follower.bend_used else None
+        stage.update(name=stage_name, turning=turning, lane=planner.lane_index,
                      camera_cm=None if lane is None else round(lane.offset, 1),
                      camera_lane=None if lane is None else lane.lane_index,
                      pose_cm=round(pose.x, 1) if pose.locked else None)

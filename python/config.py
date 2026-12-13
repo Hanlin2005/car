@@ -438,7 +438,7 @@ CORNER_NET = 0               # 2026-12-12: the trained corner network (python/co
 CORNER_NET_MIN_P = 0.80      # the network's class probability a sighting needs
 CORNER_NET_MAX_CM = 85.0     # ignore network distances beyond this (the kink is not in view farther out)
 CORNER_NET_THREADS = 1       # OpenCV threads for the network (it is small: ~6 ms on the Pi 4 on one thread)
-CORNER_TURN = 1              # 2026-12-12: on again for the mat corners (full-lock arc on the gyro). 0 = follow the visible lane only
+CORNER_TURN = 0              # 1 = use the scripted gyro turn. The remembered white lines steer with BEND_PATH.
 CORNER_POSE = (265.0, 109.3, 5.54)   # 2026-12-12 IMX219 on the Pi 5: same pose as FLOOR_POSE. Webcam was (296.0, 161.5, 4.45)
                              # 19-79 cm, rms 2.2 cm. The old FLOOR_POSE (694/138/4.6) reads 11-18 cm long under 60 cm. Used by
                              # the corner sighting only until the lane code is re-verified with it (HFOV would be 57 deg, not 31).
@@ -565,7 +565,7 @@ WHITE_LINE_LOOKAHEAD_CM = 40.0   # 2026-12-10: the white-line aim is the lane mi
                              # 28.6 (PURE_PURSUIT_LOOKAHEAD_CM) almost never had a point there.
 WHITE_LINE_GAIN = 1.0        # curvature gain while doing that (1 = the circle through the aim point)
 WHITE_LINE_MAX_AGE_S = 0.35  # ignore a middle point older than this
-BEND_PATH = 0                # 2026-12-10: 1 = in a bend, follow the lane middle laid down on the wheel-and-gyro map
+BEND_PATH = 1                # 1 = in a bend, follow the white-line middle laid down on the wheel-and-gyro map
                              # (bend_path.py) and keep following it while the camera loses the lines, as a lane
                              # change follows its planned path. 0 = bends steered as before.
 BEND_PATH_LOOKAHEAD_CM = 40.0  # pure pursuit along the laid middle, this far from the rear axle, after moving the car
