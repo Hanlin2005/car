@@ -570,13 +570,17 @@ def _run_drive(stop_event, script=None):
             if launcher.holding:
                 follower.hold_turn()
                 cornering.hold_turn()
-        if observe or base_duty <= 0.0 or planner.stop_reason or launcher.holding:
+        if observe or base_duty <= 0.0 or planner.stop_reason or launcher.holding or bend_pace.active:
             stall_boost.reset()
         else:
             # 2026-12-10 (user): at least MOVE_DUTY_MIN_PCT while driving; if stuck, push harder until it moves.
             left, right = stall_boost.apply(left, right, car_link.telemetry, elapsed)
-        # The ordinary minimum and stall boost must not raise duty above the bend cap.
-        left, right = bend_pace.limit(left, right)
+        # Use the bend's own stall recovery below the normal duty floor. A stale encoder, an
+        # obstacle throttle, or loss of the bend path cannot give permission to increase duty.
+        can_boost_bend = (follower.bend_used and wheel_fresh and car_link.trusted_wheels()
+                          and close_duty is None and not launcher.holding and not observe
+                          and not planner.stop_reason and not bend_exit_lost)
+        left, right = bend_pace.apply_duty(left, right, wheel_cm if can_boost_bend else None, elapsed)
         if planner.stop_reason or bend_exit_lost:
             left = right = level = 0.0
         # While ramping up from rest the car is not travelling yet.
