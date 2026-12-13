@@ -2,7 +2,7 @@
 
 CAMERA_SOURCE = "usb" (Raspberry Pi + HBV-W202012HD): a plain V4L2 webcam on
 /dev/video<CAMERA_INDEX>, asked for MJPEG so USB 2 keeps up.
-CAMERA_SOURCE = "csi" (Uno Q Media Carrier): the notes below.
+CAMERA_SOURCE = "csi" (IMX219 on the Pi 5, or the Uno Q Media Carrier): the notes below.
 
 A CSI camera does not show up as a plain /dev/video webcam; libcamera turns
 the raw sensor data into images. OpenCV reads it through a GStreamer
@@ -21,7 +21,8 @@ import config
 
 def _pipeline_caps():
     # Scale before converting so videoconvert only touches the small frame.
-    sensor = (f"width={config.CAMERA_SENSOR_WIDTH},height={config.CAMERA_SENSOR_HEIGHT},"
+    # NV12 is named because the Pi 5 will not settle on a format by itself ("not-negotiated").
+    sensor = (f"format=NV12,width={config.CAMERA_SENSOR_WIDTH},height={config.CAMERA_SENSOR_HEIGHT},"
               f"framerate={config.CAMERA_FPS}/1")
     size = f"width={config.FRAME_WIDTH},height={config.FRAME_HEIGHT}"
     return (f"libcamerasrc ! video/x-raw,{sensor} ! videoscale "

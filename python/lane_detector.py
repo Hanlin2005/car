@@ -150,7 +150,6 @@ class LaneDetector:
         # The last frame's results, for drawing on the web page.
         self.debug = None
 
-    @property
     def _ensure_corner_net(self):
         """Load the corner network the first time it is wanted (config.CORNER_NET); None if it cannot load."""
         if self._corner_net is None and getattr(config, "CORNER_NET", 0) and self._cv2 is not None:
@@ -163,6 +162,7 @@ class LaneDetector:
                 self._corner_net = False
         return self._corner_net or None
 
+    @property
     def horizon_row(self):
         """Learned image row where the lane lines meet, or None before both are seen."""
         return self._horizon

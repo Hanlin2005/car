@@ -187,7 +187,7 @@ IMU_RATE_HZ = 50             # how often the Pi polls the sensor
 IMU_MAX_FAILURES = 50        # consecutive read errors before the sensor is reopened
 
 # --- Camera ---
-CAMERA_SOURCE = "usb"        # "usb" = USB webcam (HBV-W202012HD on the Pi), "csi" = UNO Media Carrier camera via libcamera
+CAMERA_SOURCE = "csi"        # "csi" = IMX219 ribbon camera on the Pi 5 (2026-12-12, NOT CALIBRATED: lens angle and poses are the webcam's), "usb" = USB webcam
 CAMERA_INDEX = "/dev/v4l/by-id/usb-Suyin_HD_Camera_200910120001-video-index0"   # the webcam by its stable id: after a USB hub reset it came back as /dev/video1
                              # (2026-12-08). An int (0 = /dev/video0) still works here.
 CAMERA_USB_MJPG = True       # ask the webcam for MJPEG: USB 2 bandwidth limits raw YUYV to a few fps at 640x480
@@ -241,7 +241,7 @@ LANE_SECOND_FROM_REL = True  # second colour = HSV gate AND local-contrast mask 
 # blob at least this wide AND this tall in the lane ROI, filling at least this fraction of its box,
 # is erased from the colour mask before lines are fitted. Tape is a thin strip: narrow, or sparse
 # in its bounding box when it runs diagonally.
-LANE_SOLID_MIN_W_PX = 40
+LANE_SOLID_MIN_W_PX = 75   # 2026-12-12 IMX219: tape right in front of the car is wider in its picture (was 40)
 LANE_SOLID_MIN_H_PX = 25
 LANE_SOLID_MIN_FILL = 0.45
 # 2026-12-10: the obstacle boxes are the same red as the red tape. 1 = before lines are fitted, erase the
@@ -280,7 +280,7 @@ LANE_PRIOR_TOL = 0.6         # lane widths: a floor-fit position farther than th
                              # only believed when both tape colours support it (lane_detector._locate)
 LANE_SWITCH_HYST = 0.15      # lane widths past a line before the detector calls it the next lane (no flip-flop on the line)
 LANE_REF_BEHIND_CAMERA_CM = 0  # judge the lane at this point behind the camera (0 = camera; set to the camera-to-axle distance to judge at the wheels)
-CAMERA_HEADING_TRIM_RAD = 0.035  # 2026-12-10 23:40: was 0.08 (measured with the wrong lane horizon, see
+CAMERA_HEADING_TRIM_RAD = 0.0   # 2026-12-12 IMX219 on the Pi 5: new mount, no trim measured. Webcam was 0.035
                                  # LANE_HORIZON_FIXED_FRAC); runs since 22:51 read 0.04 rad right at the lane middle. 22:50: On 8 straight stretches of the mat runs
                                  # (558 cm) the camera read 0.080 rad (4.6 deg) further left than the car drove (camera
                                  # turned on its mount?). It parked lane following ~3-9 cm right and made left changes end
@@ -318,12 +318,12 @@ RIDGE_BLUE_HUES = (95, 130)       # blue calibration strips: this hue ...
 RIDGE_BLUE_MIN_SAT = 120          # ... and at least this saturated (the pink tape's blue cast is ~40-110)
 RIDGE_MIN_BLOB_PX = 12            # tape blobs smaller than this are specks
 RIDGE_MIN_ELONGATION = 3.0        # a blob must be this many times longer than wide (ceiling-light glare is round)
-LANE_ROI_TOP = 0.6           # 2026-12-10 22:25: was 0.48. The floor starts ~row 145 of 240 now; above it the orange door
+LANE_ROI_TOP = 0.52   # 2026-12-12 IMX219 on the Pi 5: the floor starts at row ~110 of 240 now (was 0.6 for the webcam)
                              # frame read as a red line in the middle of the lane.
 LANE_MAX_WIDTH_FRAC = 2.5    # widest first pair accepted (fraction of image width): the webcam sits low,
                              # so one lane is wider than the picture on the bottom row
 LANE_TAPE_MIN_ROWS = 12      # a line needs this many image rows of tape
-LANE_TAPE_MAX_WIDTH_PX = 45  # a run wider than this in one row is not tape
+LANE_TAPE_MAX_WIDTH_PX = 70   # 2026-12-12 IMX219: tape right in front of the car is wider in its picture (was 45)
 LANE_TAPE_TOL_PX = 3.0       # how far a run's middle may sit from a line and belong to it
 LANE_TAPE_MAX_GAP_ROWS = 8   # a bigger break than this ends a line
 LANE_TAPE_MAX_LINES = 3      # most lines looked for per colour
@@ -342,11 +342,11 @@ LANE_FORGET_S = 1.0           # no lane lines at all for this long (the car was 
                              # width and horizon, so the first good frame after it is put down relearns them.
 LANE_DEFAULT_WIDTH_FRAC = 1.4   # lane width guess (fraction of image width) before both lines seen
 LANE_MIN_WIDTH_FRAC = 0.4       # narrower than this = bad detection, don't learn it (a real lane is ~0.7-0.9 here)
-LANE_HORIZON_FRAC = 0.43     # horizon row guess (fraction of image height); learned once both lines are seen
+LANE_HORIZON_FRAC = 0.455   # 2026-12-12 IMX219 on the Pi 5: row 109.3. Webcam was 0.43
 LANE_HORIZON_MIN_FRAC = 0.28 # only learn a horizon inside this band of the image height. A wrong
 LANE_HORIZON_MAX_FRAC = 0.52 # pair mid lane-change once taught row 52 of 240 (true ~105) and the
                              # floor fit then rejected the real pair until the next Run (2026-11-22).
-CAMERA_HFOV_DEG = 31         # 2026-12-12 01:30: back to 31 after a wobbly straight run with 56.8 (focal 296 from the corner fit): the
+CAMERA_HFOV_DEG = 62.2   # 2026-12-12 IMX219 on the Pi 5: lens spec; f*height 1468 agrees with wheel travel (1460). Webcam was 31
                              # smaller focal nearly doubles the camera heading the controller was tuned on. The corner sighting uses CORNER_POSE.
 SHOW_LANES = True            # draw the detected lines on the camera video
 
@@ -365,6 +365,7 @@ OBSTACLE_MIN_AREA_FRAC = 0.002   # blobs smaller than 0.2% of the frame are nois
 OBSTACLE_MAX_ASPECT = 2.5    # wider than 2.5x its height = a streak on the floor, not an object
 OBSTACLE_MIN_FILL = 0.30     # blob must fill this much of its bounding box (a diagonal tape line fills ~0.1)
 OBSTACLE_BOTTOM_WIDTH_FRAC = 0.6   # floor-contact row = lowest row still this wide (cuts the reflection tail under a box)
+OBSTACLE_MIN_HEIGHT_CM = 2.5   # 2026-12-12: a blob standing less tall than this is tape on the floor, not a box (boxes ~5 cm)
 OBSTACLE_MAX_RANGE_CM = 250   # blobs that map farther than this on the floor are dropped
 SHOW_OBSTACLES = True        # draw obstacle boxes on the camera video
 
@@ -438,7 +439,7 @@ CORNER_NET_MIN_P = 0.80      # the network's class probability a sighting needs
 CORNER_NET_MAX_CM = 85.0     # ignore network distances beyond this (the kink is not in view farther out)
 CORNER_NET_THREADS = 1       # OpenCV threads for the network (it is small: ~6 ms on the Pi 4 on one thread)
 CORNER_TURN = 1              # 2026-12-12: on again for the mat corners (full-lock arc on the gyro). 0 = follow the visible lane only
-CORNER_POSE = (296.0, 161.5, 4.45)   # 2026-12-12 (focal px, horizon row, lens height cm) fitted to 9 tape-measured kink rows,
+CORNER_POSE = (265.0, 109.3, 5.54)   # 2026-12-12 IMX219 on the Pi 5: same pose as FLOOR_POSE. Webcam was (296.0, 161.5, 4.45)
                              # 19-79 cm, rms 2.2 cm. The old FLOOR_POSE (694/138/4.6) reads 11-18 cm long under 60 cm. Used by
                              # the corner sighting only until the lane code is re-verified with it (HFOV would be 57 deg, not 31).
 CORNER_SIGHT_TAIL = 0        # 2026-12-12 02:40: off. The tail walk fired on 2 of 10 frames at speed and wandered (see
@@ -552,7 +553,8 @@ BASE_DUTY_PCT = 60.0         # duty % both wheels share in lane following (page 
 BEND_FEEDFORWARD = 0.0       # lane following steers into a visible bend ahead: this fraction of speed * curvature (0 = off).
                              # 2026-12-09: 0 -> 0.5, the car steered for the chord and reached curves late
 BEND_AIM = 0.0               # 2026-12-09: pure pursuit's target moves onto the visible curve at the lookahead
-FOLLOW_WHITE_LINES = 0       # 2026-12-10: 1 = lane following steers at the middle of the white lines shown on the
+# 2026-12-12 (user): on again. With the IMX219's wide view the aim was there on ~95% of replayed frames, mostly from two lines.
+FOLLOW_WHITE_LINES = 1       # 2026-12-10: 1 = lane following steers at the middle of the white lines shown on the
                              # page when it can (else the pink-line aim, as before); 0 = never. Turned on 12-10
                              # evening at the user's request, after FLOOR_POSE was measured (it was off because
                              # one mapped line alone pointed the wrong way with the old camera calibration).
@@ -664,7 +666,7 @@ CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as no
 # 2026-12-10: the camera has tilted since the 12-08 fit below (it read a 62 cm box as 41). Same values
 # as FLOOR_POSE; on the 20:04 run, distance + wheel travel then stayed constant within 2 cm.
 # Previous: (586.7, 107.8, 5.7)
-OBSTACLE_POSE = (694.0, 138.0, 4.6)   # was fitted 2026-12-08 HBV USB camera on the new chassis, lens 5.7 cm up: fitted to the orange box at
+OBSTACLE_POSE = (265.0, 109.3, 5.54)   # 2026-12-12 IMX219 on the Pi 5: not checked against a box yet. Webcam was (694.0, 138.0, 4.6)
                                       # 33/50.8/76.2/101.6 cm (rows 209/174/151/141), rms 0.9 %. Implied HFOV ~31 deg.
 # Obstacle horizon = the lane detector's learned horizon row + this. None = use the fixed row above.
 # 2026-12-06: fitted from the box at 80 cm reading 83 with the lane horizon at 122 (fixed row 123.9).
@@ -674,7 +676,7 @@ OBSTACLE_POSE = (694.0, 138.0, 4.6)   # was fitted 2026-12-08 HBV USB camera on 
 # 12-40 in and the two lane tapes 7.5 in apart (calibration/floor_640x480.png). Roll -1.1 deg is not modelled.
 # OBSTACLE_POSE now holds the same values. None = the old way
 # (horizon and scale learned by the lane detector).
-FLOOR_POSE = (694.0, 138.0, 4.6)   # 2026-12-12 01:30: reverted with CAMERA_HFOV_DEG (see there). The tape-measured pose is CORNER_POSE.
+FLOOR_POSE = (265.0, 109.3, 5.54)   # 2026-12-12 IMX219 on the Pi 5: horizon and height from 139 yellow pairs of run 190521. Webcam was (694.0, 138.0, 4.6)
 # 2026-12-10 23:40: the lane detector reads heading where the two lines cross its horizon row. It learned
 # that row from line pairs only inside rows 67-125, but the measured horizon is row 138, so it sat at ~122:
 # off centre the lines tilt unevenly and a wrong row turns offset into heading (0.008-0.011 rad per cm,

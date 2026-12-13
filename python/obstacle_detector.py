@@ -118,6 +118,14 @@ class ObstacleDetector:
                     rejected.append(["above floor", x, y, bw, bh])
                     continue
                 lateral, forward = floor
+                # 2026-12-12: tape lies flat, a box stands up. If this blob stood where it meets the floor,
+                # how tall would it be? A short end of red tape near the picture's edge passed every shape
+                # test above and stopped three runs as a "second obstacle".
+                lens_row = h / 2 - pose[0] * math.tan(pose[1])
+                height = pose[2] * (bottom_row - y) / max(bottom_row - lens_row, 1.0)
+                if height < getattr(config, "OBSTACLE_MIN_HEIGHT_CM", 0.0):
+                    rejected.append(["flat", x, y, bw, bh, round(height, 1)])
+                    continue
                 edge = LaneDetector._to_floor(x, bottom_row, w, h, pose)
                 half_width = lateral - edge[0] if edge is not None else 0.0
                 if forward > config.OBSTACLE_MAX_RANGE_CM:
