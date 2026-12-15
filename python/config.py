@@ -696,7 +696,7 @@ CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as no
 # 2026-12-10: the camera has tilted since the 12-08 fit below (it read a 62 cm box as 41). Same values
 # as FLOOR_POSE; on the 20:04 run, distance + wheel travel then stayed constant within 2 cm.
 # Previous: (586.7, 107.8, 5.7)
-OBSTACLE_POSE = (265.0, 89.4, 5.34)   # 2026-12-14: new camera attachment; horizon and height from the two yellow tapes of a live frame (vanishing row 89.4, width slope 3.57 px/row). Provisional until checked with a ruler. Was (265.0, 105.2, 3.40)   # 2026-12-13: box at 20 in -> foot row 125, 40 in -> row 115 (and run 165551 odometry agrees): K=f*h=1016, horizon 105. Was (265, 109.3, 5.54), which read ~2x far. Webcam was (694.0, 138.0, 4.6)
+OBSTACLE_POSE = (265.0, 104.8, 5.43)  # Current camera pitch and height estimated from the 19.05 cm tape spacing.
                                       # 33/50.8/76.2/101.6 cm (rows 209/174/151/141), rms 0.9 %. Implied HFOV ~31 deg.
 # Obstacle horizon = the lane detector's learned horizon row + this. None = use the fixed row above.
 # 2026-12-06: fitted from the box at 80 cm reading 83 with the lane horizon at 122 (fixed row 123.9).
@@ -706,7 +706,7 @@ OBSTACLE_POSE = (265.0, 89.4, 5.34)   # 2026-12-14: new camera attachment; horiz
 # 12-40 in and the two lane tapes 7.5 in apart (calibration/floor_640x480.png). Roll -1.1 deg is not modelled.
 # OBSTACLE_POSE now holds the same values. None = the old way
 # (horizon and scale learned by the lane detector).
-FLOOR_POSE = (265.0, 89.4, 5.34)   # 2026-12-14: new camera attachment, measured from the tapes of a live frame (see OBSTACLE_POSE). Was (265.0, 109.3, 5.54)   # 2026-12-12 IMX219 on the Pi 5: horizon and height from 139 yellow pairs of run 190521. Webcam was (694.0, 138.0, 4.6)
+FLOOR_POSE = OBSTACLE_POSE   # Shared calibration for obstacle ranging and tape geometry.
 # 2026-12-10 23:40: the lane detector reads heading where the two lines cross its horizon row. It learned
 # that row from line pairs only inside rows 67-125, but the measured horizon is row 138, so it sat at ~122:
 # off centre the lines tilt unevenly and a wrong row turns offset into heading (0.008-0.011 rad per cm,

@@ -606,7 +606,12 @@ function drawScene(ctx, scene, perspective) {
     }
   }
   for (const [x, z] of [...(scene?.objects ?? [])].sort((a, b) => b[1] - a[1])) {
-    box(x, z, 6, 6, 6, "#ffae67", "#c76d34", "#9d4927");
+    box(x, z + 3, 6, 6, 6, "#ffae67", "#c76d34", "#9d4927");
+    const [px, py] = project([x, z, 7]);
+    ctx.font = "11px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffc99a";
+    ctx.fillText(Math.round(z) + " cm", px, py - 3);
   }
   ctx.fillStyle = "#61d8ee";
   for (const point of scene?.lidar_map ?? []) {

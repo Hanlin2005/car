@@ -16,7 +16,6 @@ import time
 from pathlib import Path
 
 import config
-import birdseye
 import lanepath
 from motionmap import inertial
 from startup_view import lane_coverage
@@ -136,14 +135,9 @@ def latest_scene():
         return {**scene, "remembered_objects": _state["obstacle_memory"], "lidar_map": _state["lidar_map"]}
 
 
-def _scene_geometry(detector, obstacles, frame, captured_at):
+def _scene_geometry(detector, obstacles, frame, captured_at, pose):
     """Camera-relative locations in centimeters, with +x right and +z forward."""
     h, w = frame.shape[:2]
-    horizon = detector.horizon_row
-    if horizon is None:
-        horizon = config.LANE_HORIZON_FRAC * h
-    lane_px = detector.lane_width_px or config.LANE_DEFAULT_WIDTH_FRAC * w
-    pose = birdseye.camera_pose(w, h, horizon, lane_px)
     debug = detector.debug
     lane = debug.get("lane")
     from lane_detector import lane_pair
@@ -288,7 +282,7 @@ def _draw_views(cv2, birdseye, job):
         # Warped before the camera-only overlays (path, aim, text)
         # go on; the top-down view draws its own: the fitted lane
         # lines carried to the car, then the planned path and aim.
-        top_img = birdseye.render(shown, detector)
+        top_img = birdseye.render(shown, detector, pose=obstacles.floor_pose)
         lanepath.draw_lane_lines(top_img, detector, birdseye, frame.shape[1], frame.shape[0], lane)
         views["birdseye"] = jpeg(lanepath.draw_birdseye(top_img, plan, birdseye), 60)
     if plan is not None:
@@ -404,7 +398,7 @@ def _loop():
             inertial.observe(lane, found, t_obst)
             scene = None
             if t_read - last_scene >= 0.10:
-                scene = _scene_geometry(detector, found, frame, t_read)
+                scene = _scene_geometry(detector, found, frame, t_read, obstacles.floor_pose)
                 last_scene = t_read
 
             # Publish what the controller needs NOW, before any drawing or JPEG

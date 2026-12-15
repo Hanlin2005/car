@@ -58,16 +58,17 @@ class BirdsEye:
         return (int(round(self.size[0] / 2 + x_m * self.scale)),
                 int(round((self.ahead - z_m) * self.scale)))
 
-    def render(self, frame, detector):
-        """Warp the frame (with its lane overlay) onto the floor. Returns a BGR image."""
+    def render(self, frame, detector, pose=None):
+        """Warp the frame onto the floor using the obstacle projection when available."""
         cv2, np = self._cv2, self._np
         h, w = frame.shape[:2]
-        horizon = detector.horizon_row
-        if horizon is None:
-            horizon = config.LANE_HORIZON_FRAC * h
-        lane_px = detector.lane_width_px or config.LANE_DEFAULT_WIDTH_FRAC * w
         out = np.zeros((self.size[1], self.size[0], 3), np.uint8)
-        pose = camera_pose(w, h, horizon, lane_px)
+        if pose is None:
+            horizon = detector.horizon_row
+            if horizon is None:
+                horizon = config.LANE_HORIZON_FRAC * h
+            lane_px = detector.lane_width_px or config.LANE_DEFAULT_WIDTH_FRAC * w
+            pose = camera_pose(w, h, horizon, lane_px)
         if pose is None:
             self._text(out, "Horizon too low to map the floor", (0, 0, 255))
             return out

@@ -47,6 +47,7 @@ class ObstacleDetector:
         self._kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
         self.obstacles = []      # nearest first
         self.mask = None         # last orange mask (full frame), for the preview
+        self.floor_pose = None  # exact projection used for this frame's ranges
         self.debug = {}          # why blobs were dropped on the last frame, for /status
 
     def detect(self, frame, lane_detector, lane=None):
@@ -72,7 +73,7 @@ class ObstacleDetector:
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self._kernel, iterations=2)
         self.mask = mask
 
-        pose = self._pose(lane_detector, w, h)
+        pose = self.floor_pose = self._pose(lane_detector, w, h)
         min_area = config.OBSTACLE_MIN_AREA_FRAC * w * h
         found = []
         rejected = []
@@ -228,6 +229,8 @@ class ObstacleDetector:
             # read a 140 cm box at 235). Follow the live horizon the tape lines give, shifted
             # by the calibrated difference between the two; fixed row until one is learned.
             focal, horizon, cam_h = config.OBSTACLE_POSE
+            focal *= w / config.FRAME_WIDTH
+            horizon *= h / config.FRAME_HEIGHT
             learned = lane_detector.horizon_row
             if learned is not None and getattr(config, "OBSTACLE_HORIZON_OFFSET", None) is not None:
                 horizon = learned + config.OBSTACLE_HORIZON_OFFSET
