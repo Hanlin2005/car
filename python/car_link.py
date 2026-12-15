@@ -12,6 +12,8 @@ telemetry = hardware.telemetry
 
 def trusted_wheels():
     """Telemetry keys of the encoders config.ODOM_WHEELS says to believe."""
+    if not config.WHEEL_ENCODERS_ENABLED:
+        return ()
     choice = str(getattr(config, "ODOM_WHEELS", "both")).lower()
     return {"left": ("left_dist",), "right": ("right_dist",), "none": ()}.get(choice, ("left_dist", "right_dist"))
 

@@ -46,21 +46,28 @@ References for the electrical limits and pin numbering are the
 [TI DRV8833 datasheet](https://www.ti.com/lit/ds/symlink/drv8833.pdf)
 and [Raspberry Pi GPIO documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#gpio).
 
+## Running without encoders
+
+Leave the encoder inputs disconnected and keep `WHEEL_ENCODERS_ENABLED = False`
+in `python/config.py`. Manual driving and individual motor tests use open-loop
+control. Lane following, merge tests, and distance or speed calibration tests
+are unavailable in this configuration.
+
 ## First run
 
 1. Run `bash pi/setup.sh`, then log out and back in. The Pi already on
    the car has the GPIO18 hardware PWM overlay. For a fresh Pi 5, add
    `dtoverlay=pwm,pin=18,func=2` to `/boot/firmware/config.txt` and reboot
    for hardware-timed steering.
-2. Leave motor power disconnected, start the app, and turn the rear
-   wheels forward by hand. Check that both distances increase in the
+2. To use encoders, set `WHEEL_ENCODERS_ENABLED = True`. Leave motor power
+   disconnected, start the app, and turn the rear wheels forward by hand. Check that both distances increase in the
    dashboard’s `/status` JSON under `wheel_distance_cm`. If a wheel reads backward, check A/B and the encoder
    direction setting in `python/pi_drive.py`.
 3. Raise the wheels clear of the floor before connecting motor power.
    Use a brief low-duty manual command to check each direction. Swap a
    reversed motor's two output leads with power disconnected. Check
    steering centre and clearance at both locks.
-4. Check encoder distance over a measured roll and adjust `CM_PER_TICK`
+4. If using encoders, check encoder distance over a measured roll and adjust `CM_PER_TICK`
    if needed. The speed-to-duty calibration was inherited from the car's
    previous setup. Verify it before using closed-loop speed control.
 

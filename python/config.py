@@ -21,6 +21,7 @@ WHEEL_BASE_CM = 13.97        # wheel centre to wheel centre, tape-measured: 5.5 
                              # heading reads ~17% larger. If turns come out short, re-run the turn
                              # test and set the value it prints.
 TRACK_CM = 13.97             # rear wheel centre to centre (old chassis value; measure on the new one)
+WHEEL_ENCODERS_ENABLED = False  # Set True after wiring and checking both encoders.
 CM_PER_TICK = 0.0935          # wheel circumference / encoder ticks per revolution.
                              # Calibrated 2026-11-19 from two tape-measured straight runs.
                              # Speeds before that date were really 1.9x what the numbers said.

@@ -86,7 +86,7 @@ def start():
     _drive = drive
     set_mode(config.MODE)
     _started = True
-    print("Pi GPIO drive ready (DRV8833 and wheel encoders).")
+    print(f"Pi GPIO drive ready. Wheel encoders: {config.WHEEL_ENCODERS_ENABLED}.")
 
 
 def pump(camera_brightness=None):
@@ -197,7 +197,7 @@ def lamp_state():
 def set_speed_control(enabled):
     """Turn the per-wheel encoder speed controller on or off. All driving modes."""
     with _lock:
-        _pending["speed_control"] = bool(enabled)
+        _pending["speed_control"] = bool(enabled) and config.WHEEL_ENCODERS_ENABLED
 
 
 def speed_control_enabled():
@@ -208,7 +208,7 @@ def speed_control_enabled():
 def set_straight_hold(enabled):
     """Turn encoder-difference straightening on or off. Manual driving only."""
     with _lock:
-        _pending["straight_hold"] = bool(enabled)
+        _pending["straight_hold"] = bool(enabled) and config.WHEEL_ENCODERS_ENABLED
 
 
 def straight_hold_enabled():

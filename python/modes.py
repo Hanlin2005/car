@@ -63,6 +63,11 @@ MODES = collections.OrderedDict([
                    True)),
 ])
 
+if not config.WHEEL_ENCODERS_ENABLED:
+    # Distance-based manoeuvres and encoder calibration require measured travel.
+    for name in ("drive", "merge_test", "straight_test", "duty_test"):
+        del MODES[name]
+
 _lock = threading.RLock()
 _selected = config.MODE if config.MODE in MODES else "web"
 _running = None           # name of the mode running now, or None

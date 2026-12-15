@@ -59,8 +59,9 @@ class PiDrive:
             for pair in MOTOR_INPUTS:
                 for pin in pair:
                     gpio.gpio_claim_output(self.handle, pin, 0)
-            for index, (a, b, direction) in enumerate(ENCODER_INPUTS):
-                self._encoder(index, a, b, direction)
+            if config.WHEEL_ENCODERS_ENABLED:
+                for index, (a, b, direction) in enumerate(ENCODER_INPUTS):
+                    self._encoder(index, a, b, direction)
         except BaseException:
             self.close()
             raise
@@ -124,7 +125,7 @@ class PiDrive:
         speed_guess = max(0, FEEDFORWARD_SLOPE * mean + FEEDFORWARD_INTERCEPT)
         shift = speed_guess * spread / FEEDFORWARD_SLOPE
         left_speed, right_speed = map(abs, self.speeds)
-        if min(left_speed, right_speed) >= 2:
+        if config.WHEEL_ENCODERS_ENABLED and min(left_speed, right_speed) >= 2:
             error = spread * (left_speed + right_speed) - (right_speed - left_speed)
             self.diff_integral = clip(self.diff_integral + 0.8 * error * dt, 15)
             shift += clip(0.3 * error + self.diff_integral, 20)
