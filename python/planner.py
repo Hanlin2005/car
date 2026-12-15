@@ -1218,8 +1218,7 @@ class Planner:
             self.turn_command = 0.0
             return None
         turn = self.turn
-        # 2026-12-10 (user): the sharp pass keeps the drive duty when TURN_KEEP_SPEED is on.
-        duty = base_duty if getattr(config, "TURN_KEEP_SPEED", 0) else min(base_duty, config.AVOID_TURN_DUTY_PCT)
+        duty = min(base_duty, config.AVOID_TURN_DUTY_PCT)
         speed = max(config.NOMINAL_SPEED_CMPS, 1.0)
         if self.phase == "straight":
             error = turn.angle - turn.side * self.mapped.heading
@@ -1239,7 +1238,12 @@ class Planner:
         target_heading = max(-turn.angle, min(turn.angle, target_heading))
         heading = turn.side * self.mapped.heading
         rate = -turn.side * (gyro_rate or 0.0)
-        demand = config.CORNER_HEADING_GAIN * (heading - target_heading) + config.HEADING_DAMPING * rate
+        # Brake the rotation while the servo is still unwinding. With a right
+        # turn, for example, a left yaw rate reduces the projected right heading.
+        lead = min(0.25, config.STEER_DELAY_S)
+        projected_heading = heading + rate * lead
+        demand = (config.CORNER_HEADING_GAIN * (projected_heading - target_heading)
+                  + config.HEADING_DAMPING * rate)
         demand = max(-speed / turn.turn_out_radius, min(speed / turn.turn_back_radius, demand))
         step = config.AVOID_TURN_RETURN_RATE * min(max(dt, 0.0), 0.1)
         self.turn_command += max(-step, min(step, turn.side * demand - self.turn_command))
@@ -1298,7 +1302,6 @@ class Planner:
                 self.path.settling = True
                 self.turn = None
                 self.turn_command = 0.0
-                self.short_pass = False        # straight again: full duty steers more smoothly
                 self._follow_next = False      # a sharp pass settles onto its held position as before
                 self.phase = "settle"
                 self._phase_t0 = now

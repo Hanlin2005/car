@@ -160,7 +160,7 @@ LANE_CHANGE_RAMP_S = 0.6     # the target slides over to the next lane over this
 LANE_CHANGE_SPEED_FRAC = 1.0  # 2026-12-10 22:45: was 0.85; full cruise duty so a change is quicker (user: too slow). lane changes run at this fraction of cruise. Pure pursuit's turn rate scales
                              # with speed, so at half speed the car only crabbed ~3 cm/s and timed out.
 TURN_KEEP_SPEED = 1          # 2026-12-10 (user): no slowing in lane changes, the sharp pass round a box or corners: they keep
-                             # the drive duty (no SLOW_FRACTION near a box, no AVOID_TURN_DUTY_PCT / CORNER_DUTY_PCT cap, no
+                             # the drive duty (no SLOW_FRACTION near a box, no CORNER_DUTY_PCT cap, no
                              # approach braking while changing lane). Too-close stops still apply. 0 = slow down as before.
 LANE_CHANGE_HANDOVER_CM = 30.0  # 2026-12-10 22:50: back to 30 (15 handed over still 9 cm off centre). in the new lane this far but not centred (a bend): finish the change anyway
 AVOID_SAME_RANGE_CM = 25.0      # a second box is remembered once two sightings agree this closely ...
@@ -399,7 +399,7 @@ AVOID_WEAVE_GAP_CM = 90      # a box in the destination lane closer than this be
 AVOID_YAW_PREVIEW_S = 0.4    # check footprint as measured and commanded turns develop
 AVOID_CLEARANCE_CM = 2.0     # clearance beyond the outer wheel and the observed obstacle edge
 # The sharp pass, used when the smooth curve does not fit: turn on one wheel, drive straight, turn back.
-AVOID_TURN_DUTY_PCT = 74.0   # steady duty cap while executing the sharp obstacle pass
+AVOID_TURN_DUTY_PCT = 74.0   # drive duty cap through a sharp obstacle pass and its settling phase
 AVOID_BLOCKED_STOP_CM = 40.0   # no free lane or no safe path: wait this far short of the obstacle
 BLOCKED_RELEASE_FRAMES = 12    # 2026-12-14: parked for an obstacle, the car drives on only after this many clean frames (both tapes, nothing within AVOID_BLOCKED_STOP_CM)
 OBSTACLE_NEAR_AREA_PX = 3000   # 2026-12-14: a blob this big (px, of 320x240) counts as an obstacle even when a side edge clips it: a box under the nose, not a chair off the track

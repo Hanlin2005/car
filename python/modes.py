@@ -546,6 +546,9 @@ def _run_drive(stop_event, script=None):
             float("inf") if keep_speed else planner.approach_distance, forward_speed, elapsed)
         if close_duty is not None:
             base_duty = close_duty
+        sharp_pass = planner.state == CHANGE_LANE and planner.short_pass
+        if sharp_pass:
+            base_duty = min(base_duty, config.AVOID_TURN_DUTY_PCT)
         nominal = config.NOMINAL_SPEED_CMPS if level > 0 else 0.0
         set_lane_availability(planner.left_available, planner.right_available)
         # Lane changes steer harder or softer by the page's Merge slider
@@ -591,6 +594,9 @@ def _run_drive(stop_event, script=None):
         else:
             # 2026-12-10 (user): at least MOVE_DUTY_MIN_PCT while driving; if stuck, push harder until it moves.
             left, right = stall_boost.apply(left, right, car_link.telemetry, elapsed)
+        if sharp_pass and max(left, right) > config.AVOID_TURN_DUTY_PCT:
+            scale = config.AVOID_TURN_DUTY_PCT / max(left, right)
+            left, right = left * scale, right * scale
         if planner.stop_reason:
             left = right = level = 0.0
         # While ramping up from rest the car is not travelling yet.
