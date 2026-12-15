@@ -65,7 +65,6 @@ TRIM_BAND_CM = 6.35          # only integrate when the error is smaller than thi
 # comes from the camera only (POSE_FROM_ENCODERS = False), and that turned the camera's noise
 # into steering (simulation: 3-4 cm swing with damping 0.35-0.7, about 1 cm with 0).
 HEADING_DAMPING = 0.0        # rad/s of turn per rad/s of heading rate (was 0.7 with the encoder pose)
-HEADING_RATE_FILTER = 0.4    # 0-1, how much each new heading-rate sample counts
 # False: predict lane pose with measured forward speed and gyro yaw, then correct with the
 # camera. The planner's distance for merges and blind travel uses nominal speed in this mode.
 # True: predict from left/right encoder distances and correct with the camera.

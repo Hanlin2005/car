@@ -297,13 +297,13 @@ _PAGE = r"""<!DOCTYPE html>
     </div>
 
     <div class="opt" data-modes="drive merge_test web straight_test duty_test motor1_test motor2_test">
-      <h3>Encoder correction</h3>
+      <h3>Speed regulation</h3>
       <label class="check">
         <input id="speed-control" type="checkbox">
-        Encoder correction on top of the measured PWM line
+        Regulate average wheel speed
         <span id="speed-control-label" class="state">Off</span>
       </label>
-      <p class="note">Off (normal): each wheel's PWM comes only from the speed line measured with the Car Benchmark app (the encoders are not used to set the speed). On: the wheel encoders also add a correction (PI) on top. Applies to every driving mode.</p>
+      <p class="note">For speed commands, encoder readings adjust both motors equally to regulate average speed.</p>
     </div>
 
     <div class="opt" data-modes="web" id="manual">
@@ -315,10 +315,10 @@ _PAGE = r"""<!DOCTYPE html>
       </label>
       <label class="check">
         <input id="straight-hold" type="checkbox">
-        Straight driving via encoder difference
+        Keep straight using the gyro
         <span id="straight-hold-label" class="state">Off</span>
       </label>
-      <p class="note">On while driving straight: the wheel that has travelled further is slowed. Turning leaves this off.</p>
+      <p class="note">Corrects unwanted rotation while driving straight. Steering input overrides it.</p>
       <div class="pad">
         <span></span>
         <button type="button" data-dir="forward">Forward</button>

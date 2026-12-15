@@ -378,7 +378,7 @@ def _run_drive(stop_event, script=None):
     stall_boost = StallBoost()
     obstacle_memory = ObstacleMemory()
     trim = GyroTrim()
-    turn_rate = TurnRate()      # the turn rate the car is really making: gyro, camera as backup
+    turn_rate = TurnRate()
     lidar = Lidar()
     vision.reset_lane_track()
     take_lane_request()
@@ -514,8 +514,12 @@ def _run_drive(stop_event, script=None):
             request = script.request(now, planner, lane) or request
         if request and planner.state in (IDLE, FOLLOW_LANE, SLOW):
             planner.request(request)
+        measured = turn_rate.update(
+            hardware.imu, follower.camera_turn_rate(now), not advance_path or config.BASE_DUTY_PCT <= 0, now,
+            compare=(planner.state in (FOLLOW_LANE, SLOW) and not planner.avoiding
+                     and lane is not None and lane.lane_confirmed))
         state, speed, target = planner.update(lane, obstacles, drive_tel, ahead=ahead,
-                                              yaw_rate=turn_rate.rate, objects=cam_obstacles,
+                                              yaw_rate=measured, objects=cam_obstacles,
                                               wheel_cm=wheel_cm, mapped=mapped, turn_command=follower.turn_target,
                                               obstacle_frame=cam_time)
         # Duty slider at 0: observe. Everything runs as if driving, and only the wheel command
@@ -543,12 +547,6 @@ def _run_drive(stop_event, script=None):
         if close_duty is not None:
             base_duty = close_duty
         nominal = config.NOMINAL_SPEED_CMPS if level > 0 else 0.0
-        # Which turn rate is the car making? Gyro first, camera as backup; the gyro's rest offset
-        # is learned while the wheels are stopped (before GO, or observing).
-        still = planner.state == IDLE or observe or base_duty <= 0.0
-        measured = turn_rate.update(hardware.imu, follower.camera_turn_rate(now), still, now,
-                                    compare=(planner.state in (FOLLOW_LANE, SLOW) and not planner.avoiding
-                                             and lane is not None and lane.lane_confirmed))
         set_lane_availability(planner.left_available, planner.right_available)
         # Lane changes steer harder or softer by the page's Merge slider
         # (with the planned path on, the slider sets the path length instead).
@@ -604,8 +602,7 @@ def _run_drive(stop_event, script=None):
             # Curvature -> front wheel angle, plus the gyro's small correction once rolling.
             # The sharp-pass controller already uses gyro feedback.
             rolling = not launcher.holding and sharp is None and not (turn is not None and cornering.rotating)
-            correction = trim.update(forward_speed if rolling else 0.0, follower.kappa_cmd,
-                                     measured if turn_rate.source == "imu" else None, elapsed)
+            correction = trim.update(nominal if rolling else 0.0, follower.kappa_cmd, measured, elapsed)
             car_link.drive(max(left, right), clamp_angle(angle_for_kappa(follower.kappa_cmd) + correction))
         turn_info.update(wanted=follower.turn_target, measured=turn_rate.rate, source=turn_rate.source)
         if (config.PLAN_SHOW and planner.state != IDLE and turn is None

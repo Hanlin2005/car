@@ -13,6 +13,7 @@ import steering
 MOTOR_INPUTS = ((17, 27), (22, 25))  # forward, reverse
 ENCODER_INPUTS = ((5, 6, 1), (13, 19, 1))  # A, B, direction
 PWM_HZ = 1000
+PWM_MAX_DUTY = 98
 PWM_CYCLES = 150  # finite burst, so a stalled pump stops refreshing drive
 FEEDFORWARD_SLOPE = 0.95
 FEEDFORWARD_INTERCEPT = -26.8
@@ -51,9 +52,7 @@ class PiDrive:
         self.last_ticks = (0, 0)
         self.speeds = (0, 0)
         self.distances = (0, 0)
-        self.diff_integral = 0
-        self.speed_integral = [0, 0]
-        self.straight_ref = None
+        self.speed_integral = 0.0
         self.active_pins = [None, None]
         try:
             for pair in MOTOR_INPUTS:
@@ -97,13 +96,9 @@ class PiDrive:
                             for i in (1, 2))
         return dt
 
-    def power(self, kind, value, angle, dt, speed_control, straight_hold):
-        if kind != "duty":
-            self.diff_integral = 0
-        if kind != "speed":
-            self.speed_integral = [0, 0]
-        if kind != "speed" or not straight_hold or angle != 0:
-            self.straight_ref = None
+    def power(self, kind, value, angle, dt, speed_control):
+        if kind != "speed" or not speed_control or value == 0:
+            self.speed_integral = 0.0
         if kind == "raw":
             return value, angle
         if kind == "stop" or value == 0:
@@ -111,45 +106,27 @@ class PiDrive:
 
         spread = 0.5 * steering.TRACK_CM * math.tan(math.radians(angle)) / steering.WHEELBASE_CM
         if kind == "speed":
-            left, right = value * (1 - spread), value * (1 + spread)
-            if straight_hold and angle == 0:
-                drift = self.distances[0] - self.distances[1]
-                if self.straight_ref is None:
-                    self.straight_ref = drift
-                trim = clip(4 * (drift - self.straight_ref), 0.5 * abs(value))
-                left, right = left - trim, right + trim
-            return tuple(self._speed_power(i, target, dt, speed_control)
-                         for i, target in enumerate((left, right)))
-
-        mean = min(100, abs(value))
-        speed_guess = max(0, FEEDFORWARD_SLOPE * mean + FEEDFORWARD_INTERCEPT)
-        shift = speed_guess * spread / FEEDFORWARD_SLOPE
-        left_speed, right_speed = map(abs, self.speeds)
-        if config.WHEEL_ENCODERS_ENABLED and min(left_speed, right_speed) >= 2:
-            error = spread * (left_speed + right_speed) - (right_speed - left_speed)
-            self.diff_integral = clip(self.diff_integral + 0.8 * error * dt, 15)
-            shift += clip(0.3 * error + self.diff_integral, 20)
+            left = (abs(value) * (1 - spread) - FEEDFORWARD_INTERCEPT) / FEEDFORWARD_SLOPE + 8
+            right = (abs(value) * (1 + spread) - FEEDFORWARD_INTERCEPT) / FEEDFORWARD_SLOPE
+            left, right = min(PWM_MAX_DUTY, left), min(PWM_MAX_DUTY, right)
+            if speed_control:
+                measured = sum(self.speeds) / 2
+                error = value - measured
+                if abs(error) < 8:
+                    self.speed_integral = clip(self.speed_integral + 2.5 * error * dt, 50)
+                correction = math.copysign(1, value) * (3 * error + self.speed_integral) / 2.55
+                # Give both wheels the same adjustment, limited by shared headroom.
+                correction = max(-min(left, right), min(PWM_MAX_DUTY - max(left, right), correction))
+                left, right = left + correction, right + correction
         else:
-            self.diff_integral = 0
-        floor = min(mean, 45)
-        left, right = max(floor, mean - shift), max(floor, mean + shift)
-        excess = max(0, max(left, right) - 100)
-        return math.copysign(max(0, left - excess), value), math.copysign(max(0, right - excess), value)
-
-    def _speed_power(self, index, target, dt, enabled):
-        if target == 0:
-            self.speed_integral[index] = 0
-            return 0
-        power = min(100, (abs(target) - FEEDFORWARD_INTERCEPT) / FEEDFORWARD_SLOPE
-                    + (8 if index == 0 else 0))
-        if enabled:
-            error = target - self.speeds[index]
-            if abs(error) < 8:
-                self.speed_integral[index] = clip(self.speed_integral[index] + 2.5 * error * dt, 50)
-            power += math.copysign(1, target) * (3 * error + self.speed_integral[index]) / 2.55
-        else:
-            self.speed_integral[index] = 0
-        return math.copysign(max(0, power), target)
+            mean = min(100, abs(value))
+            speed_guess = max(0, FEEDFORWARD_SLOPE * mean + FEEDFORWARD_INTERCEPT)
+            shift = speed_guess * spread / FEEDFORWARD_SLOPE
+            floor = min(mean, 45)
+            left, right = max(floor, mean - shift), max(floor, mean + shift)
+            excess = max(0, max(left, right) - 100)
+            left, right = max(0, left - excess), max(0, right - excess)
+        return math.copysign(left, value), math.copysign(right, value)
 
     def output(self, left, right):
         for index, duty in enumerate((left, right)):
@@ -163,7 +140,7 @@ class PiDrive:
                 pin = MOTOR_INPUTS[index][duty < 0]
                 self.active_pins[index] = pin
                 # Keep a low part of each cycle even at full duty so a burst ends low.
-                self.gpio.tx_pwm(self.handle, pin, PWM_HZ, min(abs(duty), 98), 0, PWM_CYCLES)
+                self.gpio.tx_pwm(self.handle, pin, PWM_HZ, min(abs(duty), PWM_MAX_DUTY), 0, PWM_CYCLES)
 
     def close(self):
         try:

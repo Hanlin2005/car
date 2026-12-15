@@ -2,8 +2,7 @@
 
 LaneFollower tracks a straight lane-center path in 2D:
 
-  1. Wheel encoders update a lane-frame pose (x = right of center, theta =
-     heading). See odometry.py.
+  1. Encoder travel and gyro rotation advance the lane-frame pose.
   2. A good camera reading nudges that pose toward the measured offset and
      heading (not a full rewrite every frame).
   3. Pure pursuit aims PURE_PURSUIT_LOOKAHEAD_CM ahead on the path x = target
@@ -145,8 +144,6 @@ class LaneFollower:
         self.trim = 0.0            # integral trim applied to the target offset (see TRIM_KI)
         self._last_target = None
         # Filtered rate of change of the fused heading, for damping.
-        self._prev_theta = None
-        self._theta_rate = 0.0
         # Turn rate seen by the camera (rad/s, + = turning left), from the lane heading of
         # consecutive frames that both saw both lines. See _camera_turn_rate.
         self._cam_theta = None
@@ -304,7 +301,6 @@ class LaneFollower:
             self._offset = None
             self._rejects = 0
             self.trim = 0.0
-            self._prev_theta = None
             self._cam_t = self._cam_rate_t = None
         self.bend_used = bend_aim is not None
         self.bend_direction = int(bend.get("direction", 0)) if self.bend_used else 0
@@ -316,7 +312,7 @@ class LaneFollower:
 
         if telemetry is not None and config.POSE_FROM_ENCODERS:
             if self.pose.locked:
-                self.pose.predict(telemetry)
+                self.pose.predict(telemetry, -(gyro_yaw_rate or 0.0) * dt)
             else:
                 # Seed encoder baselines so the first lock does not get a huge Δ.
                 self.pose.capture_baseline(telemetry)
@@ -460,7 +456,6 @@ class LaneFollower:
             target_omega = -speed * self.kappa
             self._omega += _clamp(target_omega - self._omega, config.MAX_OMEGA_RATE * dt)
             self.omega = self._omega
-            self._prev_theta = None
             return self.steer(self._omega / max(abs(speed), 1.0), base_duty)
         latest["aim"] = self.aim
         self.kappa = _curvature(self.aim)
@@ -473,7 +468,6 @@ class LaneFollower:
             self.aim = (aim[0], aim[1] - config.CAMERA_TO_REAR_AXLE_CM)      # shown from the camera on the page
             latest["aim"] = self.aim
             self._omega = self.omega = _clamp(kappa * speed, config.MAX_OMEGA)
-            self._prev_theta, self._theta_rate = self.pose.theta, 0.0
             return self.steer(kappa, base_duty)
         if config.LANE_CHANGE_STANLEY and map_tracking and path is not None:
             kappa = ackermann.clamp_kappa(
@@ -484,7 +478,6 @@ class LaneFollower:
                                if getattr(path[0], "settling", False) else None)))
             # Kept up to date so lane following takes over from the same turn rate.
             self._omega = self.omega = _clamp(kappa * speed, config.MAX_OMEGA)
-            self._prev_theta, self._theta_rate = self.pose.theta, 0.0
             return self.steer(kappa, base_duty)
         # PURSUIT_GAIN_SCALE tunes straight-lane corrections. On a real curve the point's own curvature is wanted.
         scale = config.WHITE_LINE_GAIN if self.middle_used else config.PURSUIT_GAIN_SCALE
@@ -494,15 +487,9 @@ class LaneFollower:
         ff = getattr(config, "BEND_FEEDFORWARD", 0.0)
         if ff and bend is not None and merge_lane is None and getattr(bend, "bend_direction", 0):
             target_omega += -ff * speed * min(bend.bend_curvature, 1.0 / 25.0) * bend.bend_direction
-        # Damping: oppose the heading's rate of change. theta + is nose right;
-        # omega + turns left (theta down). A swing to the right (rate > 0)
-        # gets a left turn added, which also softens the controller's own turns.
-        if self._prev_theta is not None:
-            raw_rate = (self.pose.theta - self._prev_theta) / dt
-            a = config.HEADING_RATE_FILTER
-            self._theta_rate = (1.0 - a) * self._theta_rate + a * raw_rate
-            target_omega += config.HEADING_DAMPING * self._theta_rate
-        self._prev_theta = self.pose.theta
+        # Counter rotation measured by the gyro (+ = left, like target_omega).
+        if gyro_yaw_rate is not None:
+            target_omega -= config.HEADING_DAMPING * gyro_yaw_rate
         # What pure pursuit asks for (a lane change asks for more, within its own cap), eased in at
         # MAX_OMEGA_RATE. Those limits are written as yaw rates at the nominal speed; the command is
         # the curvature, omega / speed, clamped in steer() to what the front wheels can do.

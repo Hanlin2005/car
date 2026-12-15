@@ -1,4 +1,4 @@
-"""2D pose of the car in the lane frame, from wheel encoders + camera fixes.
+"""2D pose of the car in the lane frame, from forward wheel travel, gyro heading changes, and camera fixes.
 
 Lane frame (matches lane_detector / controller):
   x      right of the lane center, in real cm
@@ -10,7 +10,6 @@ x and theta back toward what the camera sees so drift does not run away.
 
 import math
 
-import config
 import lanepath
 
 
@@ -33,8 +32,8 @@ class LanePose:
         except (KeyError, TypeError, ValueError):
             pass
 
-    def predict(self, telemetry):
-        """Advance the pose using encoder distance since the last call."""
+    def predict(self, telemetry, dtheta):
+        """Advance by mean encoder travel and the gyro heading change."""
         try:
             left = float(telemetry["left_dist"])
             right = float(telemetry["right_dist"])
@@ -50,8 +49,6 @@ class LanePose:
         if abs(dl) > 50 or abs(dr) > 50:      # cm
             return
         ds = 0.5 * (dl + dr)
-        # Vision heading +: nose right. Right wheel farther => turn left => theta down.
-        dtheta = (dl - dr) / max(config.WHEEL_BASE_CM, 0.1)
         self.advance(ds, dtheta)
 
     def advance(self, ds, dtheta):

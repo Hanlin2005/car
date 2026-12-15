@@ -5,6 +5,8 @@ import threading
 import time
 
 import config
+from ackermann import GyroTrim
+from turnrate import TurnRate
 from motionmap import inertial
 
 telemetry = {
@@ -53,7 +55,7 @@ _pending = {
     "stamp": 0.0,            # when the program last set the command
     "mode": "idle",
     "speed_control": False,  # encoder PI on top of the measured PWM line, web page toggle
-    "straight_hold": False,  # encoder-difference straightening, web page toggle
+    "straight_hold": False,  # gyro steering correction during straight manual driving
     "all_lights": False,
     "rear1": False,
     "rear2": False,
@@ -65,6 +67,8 @@ _steering = None          # steering.Steering on the Pi (GPIO18 hardware PWM); N
 _servo_failed = False
 _angle = 0.0              # the wheel angle now commanded, after the rate limit
 _last_steer_t = None
+_manual_rate = TurnRate()
+_manual_trim = GyroTrim()
 COMMAND_STALE_S = 0.25     # the program has not refreshed the command this long: stop and centre
 
 def start():
@@ -96,14 +100,13 @@ def pump(camera_brightness=None):
     with _lock:
         mode = _pending["mode"]
         speed_control = _pending["speed_control"]
-        straight_hold = _pending["straight_hold"] and mode == "web"
     now = time.monotonic()
     try:
         dt = _drive.sample(now)
         telemetry.update(left_speed=_drive.speeds[0], right_speed=_drive.speeds[1],
                          left_dist=_drive.distances[0], right_dist=_drive.distances[1], t=now)
         kind, a, b = _next_command(now, mode)
-        _drive.output(*_drive.power(kind, a, b, dt, speed_control, straight_hold))
+        _drive.output(*_drive.power(kind, a, b, dt, speed_control))
     except BaseException:
         _drive.output(0, 0)
         raise
@@ -130,6 +133,7 @@ def _next_command(now, mode):
     with _lock:
         kind, speed, target = _pending["kind"], _pending["speed"], _pending["angle"]
         left, right, stamp = _pending["left"], _pending["right"], _pending["stamp"]
+        straight_hold = mode == "web" and _pending["straight_hold"]
     dt = min(0.2, now - _last_steer_t) if _last_steer_t is not None else 0.05
     _last_steer_t = now
     if mode == "idle":
@@ -140,7 +144,17 @@ def _next_command(now, mode):
     if kind != "stop" and now - stamp > COMMAND_STALE_S:
         kind = "stop"
     if kind == "raw":
+        _manual_trim.reset()
         return kind, left, right
+    if straight_hold:
+        rate = _manual_rate.update(imu, None, kind == "stop" or speed == 0, now, compare=False)
+    else:
+        rate = None
+    if kind == "speed" and target == 0 and straight_hold:
+        correction = _manual_trim.update(abs(speed), 0.0, rate, dt)
+        target += correction if speed >= 0 else -correction
+    else:
+        _manual_trim.reset()
     if kind == "stop" or speed == 0.0:
         target = 0.0
         if _steering is None or not _steering.on:     # never start the servo just to say stop
@@ -195,7 +209,7 @@ def lamp_state():
 
 
 def set_speed_control(enabled):
-    """Turn the per-wheel encoder speed controller on or off. All driving modes."""
+    """Enable shared PWM correction from average encoder speed in speed mode."""
     with _lock:
         _pending["speed_control"] = bool(enabled) and config.WHEEL_ENCODERS_ENABLED
 
@@ -206,9 +220,9 @@ def speed_control_enabled():
 
 
 def set_straight_hold(enabled):
-    """Turn encoder-difference straightening on or off. Manual driving only."""
+    """Enable gyro steering correction during straight manual driving."""
     with _lock:
-        _pending["straight_hold"] = bool(enabled) and config.WHEEL_ENCODERS_ENABLED
+        _pending["straight_hold"] = bool(enabled)
 
 
 def straight_hold_enabled():

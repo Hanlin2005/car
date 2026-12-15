@@ -1,15 +1,7 @@
 """The turn rate the car is actually making, in rad/s (+ = turning left).
 
-The BNO085's gyroscope is the measurement: it is fast and does not depend on seeing the tape. It
-has a small constant offset (bias), which is measured while the wheels are stopped. The camera's
-turn rate (the lane heading changing between frames, see controller.py) is the second source:
-
-  * it takes over when the gyro is missing or stale,
-  * it is compared with the gyro while both are valid. If they keep disagreeing in SIGN the gyro is
-    not trusted any more (feeding a wrong-signed rate to the PID would make the car spin up), the
-    camera is used instead, and a message says so.
-
-Nothing here knows about wheel speeds or duty cycles.
+The BNO085 rate along the vertical axis is the feedback measurement. Camera
+heading changes are used only to check the gyro sign.
 """
 
 import math
@@ -24,7 +16,7 @@ class TurnRate:
         self.have_bias = False
         self.raw = None              # last gyro reading after the sign, before bias removal
         self.rate = None             # the turn rate to use now, None = no usable source
-        self.source = "none"         # "imu", "camera" or "none"
+        self.source = "none"         # "imu" or "none"
         self._filtered = 0.0
         self._have_filtered = False
         # camera vs gyro, for the sign check
@@ -86,9 +78,6 @@ class TurnRate:
             self.rate, self.source = self._filtered, "imu"
             if compare and config.GYRO_SIGN_CHECK:
                 self._compare(self._filtered, camera_rate)
-        elif camera_rate is not None:
-            self._have_filtered = False
-            self.rate, self.source = camera_rate, "camera"
         else:
             self._have_filtered = False
             self.rate, self.source = None, "none"

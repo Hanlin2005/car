@@ -32,7 +32,7 @@ def set_wheel_speeds(left, right):
 
 
 def set_speed_control(enabled):
-    """Turn the per-wheel encoder speed controller on or off."""
+    """Turn shared average-speed regulation on or off."""
     hardware.set_speed_control(enabled)
 
 
@@ -41,7 +41,7 @@ def speed_control_enabled():
 
 
 def set_straight_hold(enabled):
-    """Turn encoder-difference straightening on or off while driving straight."""
+    """Turn gyro correction during straight manual driving on or off."""
     hardware.set_straight_hold(enabled)
 
 
