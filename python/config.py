@@ -411,7 +411,10 @@ AVOID_SPARE_CM = 4.0         # aim this much past the clearance when the box rea
 AVOID_TOUCH_CM = -1.5        # during the sharp pass, stop only if the car gets this close to the box.
                              # Negative = tolerate that much modelled overlap: the footprint's rear corner is a
                              # sharp rectangle and the pose is only good to a few cm (was 0.5).
-AVOID_TURN_DONE_RAD = 0.08   # the turn back is finished when the heading is this close to the lane
+AVOID_TURN_DONE_RAD = 0.08   # heading tolerance before handing over to lane following
+AVOID_TURN_DONE_LATERAL_CM = 2.0      # axle must also reach the planned passing position
+AVOID_TURN_RETURN_LOOKAHEAD_CM = 26.0  # aim back along the lane as lateral error closes
+AVOID_TURN_RETURN_RATE = 4.0          # maximum return turn-rate command change, rad/s²
 AVOID_PREFER_SIDE = "right"  # from the middle lane, pass on this side unless the box clearly sits on
                              # it (its position is more than AVOID_SIDE_MARGIN from the lane centre)
 AVOID_SIDE_MARGIN = 0.20     # lane widths. Below this the box counts as centred and the preference wins

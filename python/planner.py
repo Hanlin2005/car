@@ -1170,16 +1170,23 @@ class Planner:
                 return None
         return path
 
+    def _turn_lateral_error(self):
+        """Signed axle distance still needed toward the passing side."""
+        turn = self.turn
+        heading = self.mapped.heading
+        center = (self.lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
+        axle = self.mapped.x - config.CORNER_CAMERA_TO_AXLE_CM * math.sin(heading)
+        return turn.side * (center + turn.target - axle)
+
     def _advance_turn(self, yaw_rate):
         """Move the sharp pass on a phase from the gyro pose. True when it is finished.
-        Each phase ends on the measured angle or position, so wheel speed and slip do not matter."""
+        Predict actuator lag when starting to unwind. Hand over on measured
+        lateral position, heading and rotation once the car has straightened."""
         turn = self.turn
         heading = self.mapped.heading
         angle = turn.side * heading                       # turned toward the passing side
         rate = -turn.side * (yaw_rate or 0.0)             # gyro + = left
-        center = (self.lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
-        axle = self.mapped.x - config.CORNER_CAMERA_TO_AXLE_CM * math.sin(heading)
-        left_to_go = turn.side * (center + turn.target - axle)
+        left_to_go = self._turn_lateral_error()
         # The servo answers STEER_DELAY_S late (2026-12-10 21:47: with only the 0.15 s coast lead the
         # car kept full lock 0.2 s too long on the way back and swung into the box it was passing).
         # Switch each phase on where the car will be when the wheels actually answer.
@@ -1199,10 +1206,12 @@ class Planner:
             self.phase = "turn_back"
         elif self.phase == "turn_out" and angle_then >= turn.angle:
             self.phase = "straight"
-        return (self.phase == "turn_back"
-                and angle - max(0.0, -rate) * lead <= config.AVOID_TURN_DONE_RAD)
+        return (self.phase == "turn_back" and yaw_rate is not None
+                and abs(left_to_go) <= config.AVOID_TURN_DONE_LATERAL_CM
+                and abs(angle) <= config.AVOID_TURN_DONE_RAD
+                and abs(yaw_rate) <= config.LANE_CHANGE_DONE_YAW_RATE)
 
-    def turn_wheels(self, steer, base_duty, gyro_rate=None):
+    def turn_wheels(self, steer, base_duty, gyro_rate=None, dt=0.05):
         """(left, right) duty while turning sharply past an obstacle, or None when not doing that.
         steer is LaneFollower.steer(kappa, duty)."""
         if self.turn is None or self.state != CHANGE_LANE or self.mapped is None or base_duty <= 0:
@@ -1218,10 +1227,23 @@ class Planner:
             wanted -= config.HEADING_DAMPING * (gyro_rate or 0.0)
             self.turn_command = max(-config.MAX_OMEGA, min(config.MAX_OMEGA, wanted))
             return steer(self.turn_command / speed, duty)
-        outward = self.phase == "turn_out"
-        curve = -turn.side / turn.turn_out_radius if outward else turn.side / turn.turn_back_radius
-        self.turn_command = curve * speed
-        return steer(curve, duty)
+        if self.phase == "turn_out":
+            curve = -turn.side / turn.turn_out_radius
+            self.turn_command = curve * speed
+            return steer(curve, duty)
+
+        # Keep a small heading into the destination until the axle has
+        # crossed far enough. Ramp the return instead of commanding full lock.
+        error = self._turn_lateral_error()
+        target_heading = math.atan2(error, config.AVOID_TURN_RETURN_LOOKAHEAD_CM)
+        target_heading = max(-turn.angle, min(turn.angle, target_heading))
+        heading = turn.side * self.mapped.heading
+        rate = -turn.side * (gyro_rate or 0.0)
+        demand = config.CORNER_HEADING_GAIN * (heading - target_heading) + config.HEADING_DAMPING * rate
+        demand = max(-speed / turn.turn_out_radius, min(speed / turn.turn_back_radius, demand))
+        step = config.AVOID_TURN_RETURN_RATE * min(max(dt, 0.0), 0.1)
+        self.turn_command += max(-step, min(step, turn.side * demand - self.turn_command))
+        return steer(self.turn_command / speed, duty)
 
     def _lane_target(self):
         """Stay out at the passing position until the obstacle is behind."""

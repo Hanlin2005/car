@@ -574,8 +574,7 @@ def _run_drive(stop_event, script=None):
             gyro_yaw_rate=measured if turn_rate.source == "imu" else None)
         # Keep this lane selected through the bend, even when the straight camera fit jumps lanes.
         planner.cornering = cornering.active or follower.bend_used
-        sharp = planner.turn_wheels(follower.steer, 0.0 if observe else base_duty,
-                                     measured if turn_rate.source == "imu" else None)
+        sharp = planner.turn_wheels(follower.steer, 0.0 if observe else base_duty, measured, elapsed)
         if sharp is not None:
             left, right = sharp
         if observe or base_duty <= 0.0:
