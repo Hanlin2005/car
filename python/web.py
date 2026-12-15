@@ -931,6 +931,13 @@ function showLive(data) {
     else if (w.kind === "speed") lines.push("speed L " + w.left.toFixed(0) + "  R " + w.right.toFixed(0) + " cm/s");
     else lines.push("wheels stopped");
   }
+  const encoder = data.wheel_distance_cm;
+  if (encoder) {
+    lines.push("");
+    lines.push(data.wheel_encoders_enabled
+      ? "Encoders (cm)  Left " + fx(encoder.left, 1) + "  Right " + fx(encoder.right, 1)
+      : "Encoders disabled");
+  }
   liveBox.innerHTML = lines.join("\n");
 }
 
@@ -2061,6 +2068,7 @@ class _Handler(BaseHTTPRequestHandler):
             "right": _command["right"],
             "blocked": _command["blocked"] or _front_blocked(),
             "estop": bool(hardware.telemetry.get("estop")),
+            "wheel_encoders_enabled": config.WHEEL_ENCODERS_ENABLED,
             "wheel_distance_cm": {
                 "left": hardware.telemetry["left_dist"],
                 "right": hardware.telemetry["right_dist"],
