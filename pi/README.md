@@ -48,7 +48,7 @@ and [Raspberry Pi GPIO documentation](https://www.raspberrypi.com/documentation/
 
 ## Running without encoders
 
-Leave the encoder inputs disconnected and keep `WHEEL_ENCODERS_ENABLED = False`
+Leave the encoder inputs disconnected and set `WHEEL_ENCODERS_ENABLED = False`
 in `python/config.py`. Manual driving and individual motor tests use open-loop
 control. Lane following, merge tests, and distance or speed calibration tests
 are unavailable in this configuration.

@@ -210,10 +210,15 @@ class LaneDetector:
         else:
             # Blur before converting: red's hue wraps from 179 to 0, so blurring
             # in HSV would average red pixels into a nonsense hue.
-            hsv = cv2.cvtColor(cv2.GaussianBlur(roi, (5, 5), 0), cv2.COLOR_BGR2HSV)
+            blur = config.LANE_HSV_BLUR
+            color_roi = cv2.GaussianBlur(roi, (blur, blur), 0) if blur else roi
+            hsv = cv2.cvtColor(color_roi, cv2.COLOR_BGR2HSV)
             if hue_offset:
                 hsv[:, :, 0] = (hsv[:, :, 0].astype(np.int16) + hue_offset) % 180
             red_mask = self._mask(hsv, config.LEFT_LINE_HSV_RANGES)      # red
+            if config.LANE_RED_CLOSE:
+                kernel = cv2.getStructuringElement(cv2.MORPH_RECT, config.LANE_RED_CLOSE)
+                red_mask = cv2.morphologyEx(red_mask, cv2.MORPH_CLOSE, kernel)
             yellow_mask = self._mask(hsv, config.RIGHT_LINE_HSV_RANGES)  # yellow
             if config.LANE_RELATIVE_COLOR and (cv2.countNonZero(red_mask) + cv2.countNonZero(yellow_mask)
                                                < config.LANE_REL_FALLBACK_PX):
@@ -260,7 +265,8 @@ class LaneDetector:
                 keep = np.zeros(n_cc, bool)
                 keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= min_px
                 violet_mask = np.where(keep[labels], 255, 0).astype(np.uint8)
-        reds = self._tape_lines(red_mask, roi_top)
+        red_max_slope = config.LANE_RED_MAX_SLOPE if self._net is None and self._ridge is None else None
+        reds = self._tape_lines(red_mask, roi_top, max_slope=red_max_slope)
         yellows = self._tape_lines(yellow_mask, roi_top)
         if getattr(config, "LANE_SHARED_VANISHING", 0):
             reds, yellows = self._share_vanishing_point(reds, yellows, h)
@@ -1162,7 +1168,7 @@ class LaneDetector:
 
         return [constrained(l) for l in reds], [constrained(l) for l in yellows]
 
-    def _tape_lines(self, mask, roi_top):
+    def _tape_lines(self, mask, roi_top, max_slope=None):
         """Straight lines through the tape centreline samples (RANSAC).
 
         Straight lines are picked out of the samples one at a time, so a reflection or door
@@ -1176,7 +1182,8 @@ class LaneDetector:
         all_ys, all_xs = ys, xs
         rng = np.random.default_rng(1)             # same picture, same answer
         lines = []
-        max_slope = getattr(config, "LANE_LINE_MAX_SLOPE", 3.0)
+        if max_slope is None:
+            max_slope = config.LANE_LINE_MAX_SLOPE
         while len(lines) < config.LANE_TAPE_MAX_LINES and len(ys) >= config.LANE_TAPE_MIN_ROWS:
             a, b = rng.integers(0, len(ys), (2, config.LANE_TAPE_TRIES))
             length = np.hypot(ys[a] - ys[b], xs[a] - xs[b])

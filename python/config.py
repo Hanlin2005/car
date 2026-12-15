@@ -21,7 +21,7 @@ WHEEL_BASE_CM = 13.97        # wheel centre to wheel centre, tape-measured: 5.5 
                              # heading reads ~17% larger. If turns come out short, re-run the turn
                              # test and set the value it prints.
 TRACK_CM = 13.97             # rear wheel centre to centre (old chassis value; measure on the new one)
-WHEEL_ENCODERS_ENABLED = False  # Set True after wiring and checking both encoders.
+WHEEL_ENCODERS_ENABLED = True   # Both wheel encoders are connected on this car.
 CM_PER_TICK = 0.0935          # wheel circumference / encoder ticks per revolution.
                              # Calibrated 2026-11-19 from two tape-measured straight runs.
                              # Speeds before that date were really 1.9x what the numbers said.
@@ -228,8 +228,10 @@ CAMERA_WHITE_BALANCE = True
 # The pink tape can have a blue cast under the hallway lights.
 # 2026-12-10 22:25: red | yellow course again (user): the red/yellow ranges used until 12-06 (commit 8811a2e).
 # Checked on live frames of the black mat: both yellow lines and both red lines found, lane middle steady.
-LEFT_LINE_HSV_RANGES = [((0, 50, 80), (19, 255, 255)), ((165, 50, 80), (179, 255, 255))]   # red
-RIGHT_LINE_HSV_RANGES = [((26, 50, 100), (45, 255, 255))]                                 # yellow
+LEFT_LINE_HSV_RANGES = [((0, 85, 65), (9, 255, 255)), ((160, 30, 65), (179, 255, 255))]  # red tape on the mat
+RIGHT_LINE_HSV_RANGES = [((22, 75, 90), (48, 255, 255))]  # yellow tape on the mat
+LANE_HSV_BLUR = 0          # The distant red strips are only a few pixels wide in the CSI image.
+LANE_RED_CLOSE = (9, 3)    # Join small gaps along the shallow red outer strips.
 # The pink | neon hallway course (12-08 to 12-10):
 # LEFT_LINE_HSV_RANGES = [((110, 22, 185), (175, 160, 255))]
 # The outer tape channel covers green, neon yellow and bright amber strips.
@@ -256,7 +258,7 @@ LANE_BOX_BELOW_PX = 6        # and this far below its foot (the bottom edge the 
 # Second way to find the tape, for dim or washed-out light where the fixed
 # ranges above miss it: tape whose colour differs enough from the floor next to
 # it (Lab units, floor noise is about 2-3). Used together with the ranges above.
-LANE_RELATIVE_COLOR = True
+LANE_RELATIVE_COLOR = False
 LANE_REL_SECOND = "green"    # what the second colour is in Lab: "yellow" (b up) or "green" (a down)
 LANE_REL_GREEN = 4.5         # how far a has to fall below the local floor for green (tile floor noise ~2.8 at p99)
 LANE_REL_YELLOW = 7.0        # how far the yellow (b) has to rise above the local floor
@@ -302,7 +304,7 @@ TRAIN_PHOTO_PERIOD_S = 0.5   # at most one photo this often
 TRAIN_PHOTO_MIN_CHANGE = 3.0 # mean pixel change (32x24 thumbnail) below which a frame is a repeat and skipped
 TRAIN_PHOTO_QUALITY = 85     # JPEG quality
 TRAIN_PHOTO_MAX_MB = 500     # stop saving when the folder reaches this
-LANE_USE_NET = True          # 2026-12-10 22:38: mat network (red/yellow, yolo/mat1210) for the black-mat course (user). False = HSV colour finder. Hallway pink/neon model: lane_net_hallway_v2.onnx
+LANE_USE_NET = False         # Use the calibrated red/yellow color masks on the mat.
 LANE_NET_THREADS = 2         # 2026-12-10: OpenCV threads for the lane network only (Pi 4: 1 = 62 ms, 2 = 44 ms)
 LANE_NET_YELLOW_HUES = (40, 95)   # lane_net.py: tape pixels with this hue are the second (neon yellow-green) colour;
                                   # everything else the network marks as tape is the first (pink). Same hues as RIGHT_LINE_HSV_RANGES.
@@ -325,6 +327,7 @@ LANE_ROI_TOP = 0.435  # 2026-12-14: keep this ~15 rows below FLOOR_POSE's horizo
                              # frame read as a red line in the middle of the lane.
 LANE_MAX_WIDTH_FRAC = 2.5    # widest first pair accepted (fraction of image width): the webcam sits low,
                              # so one lane is wider than the picture on the bottom row
+LANE_RED_MAX_SLOPE = 7.0     # Red outer strips can cross the frame near the horizon.
 LANE_TAPE_MIN_ROWS = 12      # a line needs this many image rows of tape
 LANE_TAPE_MAX_WIDTH_PX = 70   # 2026-12-12 IMX219: tape right in front of the car is wider in its picture (was 45)
 LANE_TAPE_TOL_PX = 3.0       # how far a run's middle may sit from a line and belong to it
