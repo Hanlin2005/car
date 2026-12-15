@@ -1,98 +1,79 @@
-# Raspberry Pi 4 + Arduino Uno R3
+# Raspberry Pi 5 with DRV8833
 
-Same program, different boards. The Pi runs `python/main.py` (camera, lane
-logic, page on port 8080). The Uno R3 runs `sketch_r3/sketch_r3.ino` (motors,
-encoders, VL53L1X stop, BH1750 lamps, BNO085). They talk over the Uno's USB
-cable at 115200 baud; the protocol is described at the top of the sketch.
-The older Arduino Uno Q build is on the `uno-q` branch.
+The Pi runs the car app, drives the two rear motors through the DRV8833,
+reads both wheel encoders, and controls the steering servo on GPIO18.
+The IMX219 camera connects through CSI. Start the app with
+`python3 python/main.py` and open port 8080 on the Pi.
 
-## Wiring differences from the Uno Q
+## Wiring
 
-Pin numbers are unchanged (`sketch_r3/pins.h` kept the Uno Q map),
-so the shield plugs into the R3 the same way. Two things differ:
+Disconnect power while wiring. The numbers below are **physical header
+pins**, with the corresponding BCM GPIO numbers shown separately.
 
-* **The Uno R3 is 5 V logic; the Uno Q was 3.3 V.** The DRV8833 inputs and
-  the encoders are fine at 5 V. The VL53L1X and BH1750 stay on the Uno's
-  SDA/SCL: power them from the Uno's 3.3V pin (both have 5 V tolerant I2C
-  pins on the usual breakout boards, and the Uno's internal pull-ups are
-  weak). **The BNO085 moves to the Pi** (next section); it is not 5 V tolerant.
-* **No lidar.** D0/D1 are now the USB serial link to the Pi. Nothing else
-  may be wired to D0 or D1.
-* **PWM is ~977 Hz instead of 20 kHz** (Uno R3 timer limits). The motors
-  will whine audibly. The speed feed-forward line in the sketch was measured
-  at 20 kHz; if the car runs clearly faster or slower than commanded, redo
-  the duty-cycle test and refit `FF_CMPS_PER_PCT` / `FF_INTERCEPT_CMPS`.
+| Device signal | Physical pin | BCM |
+| --- | ---: | ---: |
+| DRV8833 BIN1, left forward | 11 | 17 |
+| DRV8833 BIN2, left reverse | 13 | 27 |
+| DRV8833 AIN2, right forward | 15 | 22 |
+| DRV8833 AIN1, right reverse | 22 | 25 |
+| Left encoder A | 29 | 5 |
+| Left encoder B | 31 | 6 |
+| Right encoder A | 33 | 13 |
+| Right encoder B | 35 | 19 |
+| Steering servo signal | 12 | 18 |
+| Common ground | 6 | GND |
 
-## BNO085 on the Pi
+- Connect the left motor across **BOUT1/BOUT2** and the right motor across
+  **AOUT1/AOUT2**. Connect the motor supply positive to **VM** and negative
+  to driver GND. Use a supply within the breakout and motor ratings.
+  The DRV8833 chip's operating VM range is 2.7–10.8 V.
+- Power the Pi over USB-C. Power the servo from a separate regulated
+  supply rated for the servo's voltage and stall current. Join Pi GND,
+  driver GND, both encoder grounds, and servo supply ground. Keep the power
+  rails separate.
+- The Pi inputs accept **3.3 V signals only**. Power the encoders from
+  3.3 V only if their specification allows it. If the encoders require
+  5 V, use an appropriate 5 V-to-3.3 V interface on all four A/B outputs.
+  Open-drain outputs can use pull-ups to 3.3 V if the encoder module has
+  no pull-ups to 5 V. Verify the output voltage before connecting GPIOs.
+- If the breakout needs an external **nSLEEP** drive, tie its logic input
+  high at 3.3 V according to the breakout documentation. Breakouts with
+  an onboard pull-up can use their existing enable circuit. Fit 10 kΩ
+  pull-downs from the four motor inputs to ground to hold them low during
+  boot and when the GPIO lines are released.
 
-The Pi's GPIO is 3.3 V, so the IMU connects directly. The BNO085 stretches
-the I2C clock, which the Pi's hardware I2C silently corrupts, so `setup.sh`
-adds a software I2C bus on two GPIOs (`dtoverlay=i2c-gpio,bus=3`). Wire:
+References for the electrical limits and pin numbering are the
+[TI DRV8833 datasheet](https://www.ti.com/lit/ds/symlink/drv8833.pdf)
+and [Raspberry Pi GPIO documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#gpio).
 
-| BNO085 | Pi header pin |
-| --- | --- |
-| VIN / 3V3 | pin 1 (3.3 V) |
-| GND | pin 6 |
-| SDA | pin 16 (GPIO 23) |
-| SCL | pin 18 (GPIO 24) |
+## First run
 
-After the reboot, `i2cdetect -y 3` should show `4a`. `python/imu.py` reads
-the gyro, game rotation vector and linear acceleration at 50 Hz and fills
-the same fields the sketch used to send, so nothing downstream changes.
-`config.IMU_SOURCE`: `"pi"` (this), `"mcu"` (sketch reads it, needs a level
-shifter and `IMU_ON_MCU 1` in the sketch), `"off"`. Keep the sensor mounted
-the same way as before so `IMU_FORWARD_AXIS` still holds.
+1. Run `bash pi/setup.sh`, then log out and back in. The Pi already on
+   the car has the GPIO18 hardware PWM overlay. For a fresh Pi 5, add
+   `dtoverlay=pwm,pin=18,func=2` to `/boot/firmware/config.txt` and reboot
+   for hardware-timed steering.
+2. Leave motor power disconnected, start the app, and turn the rear
+   wheels forward by hand. Check that both distances increase in the
+   dashboard’s `/status` JSON under `wheel_distance_cm`. If a wheel reads backward, check A/B and the encoder
+   direction setting in `python/pi_drive.py`.
+3. Raise the wheels clear of the floor before connecting motor power.
+   Use a brief low-duty manual command to check each direction. Swap a
+   reversed motor's two output leads with power disconnected. Check
+   steering centre and clearance at both locks.
+4. Check encoder distance over a measured roll and adjust `CM_PER_TICK`
+   if needed. The speed-to-duty calibration was inherited from the car's
+   previous setup. Verify it before using closed-loop speed control.
 
-Power: the Pi needs 5 V / 3 A on its USB-C (a power bank is fine). The Uno
-powers from the Pi's USB. The motor battery goes only to the DRV8833 VM,
-with its negative tied to Uno GND.
+Motor commands expire after 250 ms and each PWM refresh is a finite
+150 ms burst. A stop clears the PWM and lets the wheels coast. The
+shield's ToF stop, light sensor and lamp outputs are unavailable with
+this wiring. Camera-based obstacle handling still runs in drive mode.
 
-Camera: the HBV-W202012HD USB webcam plugs into the Pi. It is /dev/video0
-unless something else is plugged in (`ls /dev/video*`,
-`v4l2-ctl --list-formats-ext -d /dev/video0`). `config.CAMERA_SOURCE = "usb"`.
+The BNO085 is optional and off by default. To reuse the Pi's existing
+hardware I²C setup, wire a 3.3 V-compatible breakout to SDA GPIO2
+(pin 3), SCL GPIO3 (pin 5) and common ground, install its driver
+dependencies, and set `IMU_SOURCE = "pi"` with `IMU_I2C_BUS = 1`.
 
-## Setup
-
-```bash
-git clone <repo> ~/car && cd ~/car
-bash pi/setup.sh          # apt packages, arduino-cli, AVR core, libraries; adds you to dialout
-# log out and back in (group change), then:
-bash pi/flash.sh          # compile + upload sketch_r3 to the Uno
-python3 python/main.py    # page at http://<pi-ip>:8080
-```
-
-`pi/car.service` starts it on boot if you want that.
-
-## Serial messages (115200 baud, one line each)
-
-Pi to Arduino, about 20 times a second:
-
-    D,mode,speedCtl,straightHold,allLights,camBright,camThr,rear1,rear2,head,kind,a,b
-
-| kind | a | b |
-| --- | --- | --- |
-| 0 stop | unused | unused |
-| 1 speed | cm/s at the middle of the rear axle | front wheel angle, degrees, + = left |
-| 2 duty | motor power, -100 to 100 % | front wheel angle, degrees, + = left |
-| 3 raw | left motor % | right motor % (motor tests only) |
-
-`mode`: 0 idle, 1 web, 2 drive, 4 straight test, 5 light test, 6 other. The rest are on/off
-switches and lamp states. The lane follower drives with kind 2.
-
-The steering servo is on the Pi (GPIO18), so the Pi moves it, at most 150 degrees a second. The
-Arduino uses the angle only to split the rear wheel speeds. If no valid line arrives for 250 ms the
-Arduino stops the motors. It cannot centre the steering: if the Pi program stops refreshing a
-command for 1 s the Pi stops and centres, but if the Pi itself dies the wheels stay where they are.
-
-Arduino to Pi: `T` (wheel speeds, distances, emergency stop), `S` (sensors), `E` (encoder timing).
-
-## Checks
-
-* `python3 -m serial.tools.miniterm /dev/ttyACM0 115200` after flashing:
-  you should see `# uno r3 car sketch ready` then `T,...`, `S,...`, `I,...`
-  lines streaming. Stop miniterm before running main.py.
-* `# VL53L1X not found` / `# BH1750 not found` at boot means that sensor is
-  unplugged or on the wrong voltage; the car still drives.
-* The page's status shows the link (port, lines received, bad lines).
-* Motor test, light test and the duty-cycle test work as before (`MODE` in
-  `config.py` or the page).
+The dashboard reads `drive-settings.json` and `hue-calibration.json`
+from the app directory if present. Copy those files from the existing
+deployment if you want to carry over its saved dashboard tuning.

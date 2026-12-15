@@ -180,11 +180,9 @@ ESTOP_DISTANCE_CM = 15
 # wall, so the stop is off for those; "web" blocks forward itself instead.
 
 # --- Microcontroller link ---
-SERIAL_PORT = None           # None = first /dev/ttyACM* or /dev/ttyUSB*; or e.g. "/dev/ttyACM0"
-SERIAL_BAUD = 115200         # must match SERIAL_BAUD in sketch_r3/sketch_r3.ino
 
 # --- IMU (BNO085) ---
-IMU_SOURCE = "pi"            # "pi" = on the Pi's I2C (python/imu.py), "mcu" = read by the sketch, "off"
+IMU_SOURCE = "off"           # Set to "pi" if the optional BNO085 is installed.
 IMU_I2C_BUS = 1  # 2026-12-13: moved SDA/SCL to pins 3/5 (hardware bus) while debugging; was 3              # /dev/i2c-3 = software I2C from dtoverlay=i2c-gpio (pi/README.md)
 IMU_ADDRESS = 0x4A
 IMU_RATE_HZ = 50             # how often the Pi polls the sensor

@@ -1,6 +1,6 @@
 # Optional: start the car on boot.  sudo cp pi/car.service /etc/systemd/system/ && sudo systemctl enable --now car
 [Unit]
-Description=Autonomous car (Raspberry Pi + Uno R3)
+Description=Autonomous car (Raspberry Pi GPIO)
 After=network.target
 
 [Service]

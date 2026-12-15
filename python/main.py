@@ -1,4 +1,4 @@
-"""Autonomous car on a Raspberry Pi with an Arduino Uno R3 (sketch_r3/sketch_r3.ino).
+"""Autonomous car on a Raspberry Pi with direct GPIO motor control.
 Run: python3 main.py
 """
 
@@ -21,18 +21,20 @@ def main():
     modes.install_log()
     tuning.load()
     hardware.start()
-    import web
-    if config.MODE == "web":
-        modes.run()
-    threading.Thread(target=web.serve, name="web", daemon=True).start()
     try:
+        import web
+        if config.MODE == "web":
+            modes.run()
+        threading.Thread(target=web.serve, name="web", daemon=True).start()
         while True:
             _app_loop()
     except KeyboardInterrupt:
         print("\nStopping.")
     finally:
-        modes.stop()
-        hardware.shutdown()
+        try:
+            modes.stop()
+        finally:
+            hardware.shutdown()
 
 
 if __name__ == "__main__":

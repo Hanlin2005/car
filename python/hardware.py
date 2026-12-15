@@ -1,17 +1,6 @@
-"""The link to the microcontroller: an Arduino Uno R3 running sketch_r3/sketch_r3.ino over
-USB serial. The Pi drives the steering servo itself (steering.py).
+"""Raspberry Pi wheel, steering and telemetry interface."""
 
-pump() sends one line about 20 times a second (full format at the top of the sketch):
-
-    D,mode,speedCtl,straightHold,allLights,camBright,camThr,rear1,rear2,head,kind,a,b
-
-kind 0 stop; 1: a = speed cm/s, b = front wheel angle in degrees (+ = left); 2: a = duty percent,
-b = wheel angle; 3: a, b = left and right duty percent for the motor tests, steering untouched.
-The Arduino splits the rear wheel speeds from the angle and stops the motors after 250 ms without
-a valid line. The servo is on the Pi, so the Pi centres it when the program stops refreshing.
-"""
-
-import glob
+import math
 import threading
 import time
 
@@ -37,11 +26,10 @@ sensors = {
     "lights_on": False,
 }
 
-# The BNO085 gyroscope, read by the sketch. Rates are rad/s about the sensor's own axes; t is the
-# monotonic time this reading arrived here (None = never). ok False = the sensor was not found.
+# Optional BNO085 readings. Rates are rad/s about the sensor's axes.
 imu = {"ok": False, "gx": 0.0, "gy": 0.0, "gz": 0.0, "qw": 1.0, "qx": 0.0, "qy": 0.0, "qz": 0.0,
        "t": None, "count": 0,
-       "heard": None}            # t: last fresh reading. heard: last message from the sketch
+       "heard": None}            # Last fresh sample and last response from the IMU.
 
 lidar_stats = {
     "front": float("inf"),
@@ -72,232 +60,53 @@ _pending = {
     "head": False,
 }
 _started = False
-_serial = None
+_drive = None
 _steering = None          # steering.Steering on the Pi (GPIO18 hardware PWM); None until the first command
 _servo_failed = False
 _angle = 0.0              # the wheel angle now commanded, after the rate limit
 _last_steer_t = None
-COMMAND_STALE_S = 1.0     # the program has not refreshed the command this long: stop and centre
-
-# Serial protocol mode numbers (must match the enum in sketch_r3/sketch_r3.ino).
-MODE_CODES = {"idle": 0, "web": 1, "drive": 2, "straight_test": 4,
-              "light_test": 5}
-MODE_OTHER = 6
-
-
-def _on_telemetry(left_speed, right_speed, left_dist, right_dist, front, estop):
-    telemetry["left_speed"] = float(left_speed)
-    telemetry["right_speed"] = float(right_speed)
-    telemetry["left_dist"] = float(left_dist)
-    telemetry["right_dist"] = float(right_dist)
-    telemetry["tof_front"] = float(front)
-    telemetry["estop"] = bool(estop)
-    telemetry["t"] = time.monotonic()
-
-
-def _on_timing(left_pd, left_ab, right_pd, right_ab):
-    telemetry["left_pd"] = float(left_pd)
-    telemetry["left_ab"] = float(left_ab)
-    telemetry["right_pd"] = float(right_pd)
-    telemetry["right_ab"] = float(right_ab)
-
-
-def _on_sensors(tof_cm, lux, lights_on):
-    sensors["tof_cm"] = float(tof_cm)
-    sensors["lux"] = float(lux)
-    sensors["lights_on"] = bool(lights_on)
-
-
-def _on_imu(ok, gx, gy, gz, qw, qx, qy, qz, count):
-    imu["heard"] = time.monotonic()      # the sketch is talking, whatever the sensor is doing
-    imu["ok"] = bool(ok)
-    imu["gx"] = float(gx)
-    imu["gy"] = float(gy)
-    imu["gz"] = float(gz)
-    imu["qw"], imu["qx"], imu["qy"], imu["qz"] = float(qw), float(qx), float(qy), float(qz)
-    # The sketch repeats its last values 50 times a second whether or not the sensor said anything
-    # new. Only a rising report count makes them fresh; a silent sensor must go stale.
-    if int(count) != imu["count"]:
-        imu["count"] = int(count)
-        imu["t"] = time.monotonic()
-
-
-def _on_lidar(front, back, left, right, good, bad, nbytes):
-    def cm(value):
-        value = float(value)
-        return value if value >= 0 else float("inf")
-
-    lidar_stats["front"] = cm(front)
-    lidar_stats["back"] = cm(back)
-    lidar_stats["left"] = cm(left)
-    lidar_stats["right"] = cm(right)
-    lidar_stats["good"] = int(good)
-    lidar_stats["bad"] = int(bad)
-    lidar_stats["bytes"] = int(nbytes)
-    lidar_stats["updates"] += 1
-    lidar_stats["error"] = ""
-
-
-def _find_serial_port():
-    port = getattr(config, "SERIAL_PORT", None)
-    if port:
-        return port
-    for pattern in ("/dev/ttyACM*", "/dev/ttyUSB*", "/dev/cu.usbmodem*", "/dev/cu.usbserial*"):
-        found = sorted(glob.glob(pattern))
-        if found:
-            return found[0]
-    return None
-
-
-class _SerialLink:
-    """USB serial to the Uno R3. A reader thread parses the telemetry lines; send()
-    writes one command line. Reconnects on its own if the cable or the board drops."""
-
-    def __init__(self, baud):
-        self.baud = baud
-        self.port = None
-        self._ser = None
-        self._lock = threading.Lock()
-        self._handlers = {
-            "T": (_on_telemetry, 6),
-            "S": (_on_sensors, 3),
-            "E": (_on_timing, 4),
-            "I": (_on_imu, 9),
-            "N": (inertial.sample, 8),
-        }
-        self.lines = 0
-        self.bad = 0
-        self.error = ""
-        threading.Thread(target=self._reader, name="serial", daemon=True).start()
-
-    def _open(self):
-        import serial
-        port = _find_serial_port()
-        if port is None:
-            raise OSError("no /dev/ttyACM* or /dev/ttyUSB*: is the Uno plugged into the Pi?")
-        ser = serial.Serial(port, self.baud, timeout=1.0)
-        # Opening the port resets an Uno R3 (DTR). Give the bootloader a moment.
-        time.sleep(2.0)
-        ser.reset_input_buffer()
-        self.port = port
-        return ser
-
-    def _reader(self):
-        while True:
-            try:
-                ser = self._open()
-            except Exception as exc:          # pyserial or OS error, both mean "not yet"
-                msg = f"Uno R3 serial: {exc}"
-                if msg != self.error:
-                    print(msg)
-                    self.error = msg
-                time.sleep(1.0)
-                continue
-            with self._lock:
-                self._ser = ser
-            print(f"Uno R3 on {self.port} at {self.baud} baud.")
-            self.error = ""
-            try:
-                while True:
-                    raw = ser.readline()
-                    if not raw:
-                        continue
-                    self._dispatch(raw)
-            except Exception as exc:
-                self.error = f"Uno R3 serial lost: {exc}"
-                print(self.error)
-            with self._lock:
-                self._ser = None
-            try:
-                ser.close()
-            except Exception:
-                pass
-            imu["ok"] = False
-            time.sleep(1.0)
-
-    def _dispatch(self, raw):
-        try:
-            line = raw.decode("ascii", "replace").strip()
-        except Exception:
-            self.bad += 1
-            return
-        if not line:
-            return
-        if line[0] in "IN" and config.IMU_SOURCE != "mcu":
-            return                                # the Pi reads the IMU itself (python/imu.py)
-        if line[0] == "#":
-            print(f"Uno R3: {line[1:].strip()}")
-            return
-        parts = line.split(",")
-        entry = self._handlers.get(parts[0])
-        if entry is None or len(parts) != entry[1] + 1:
-            self.bad += 1
-            return
-        try:
-            values = [float(v) for v in parts[1:]]
-        except ValueError:
-            self.bad += 1
-            return
-        self.lines += 1
-        entry[0](*values)
-
-    def send(self, line):
-        with self._lock:
-            ser = self._ser
-        if ser is None:
-            return
-        try:
-            ser.write((line + "\n").encode("ascii"))
-        except Exception as exc:
-            self.error = f"Uno R3 serial write failed: {exc}"
-
-    def connected(self):
-        with self._lock:
-            return self._ser is not None
-
+COMMAND_STALE_S = 0.25     # the program has not refreshed the command this long: stop and centre
 
 def start():
-    """Open the link to the microcontroller. Call before the main loop."""
-    global _started, _serial
+    """Claim the Pi GPIO and start the optional IMU."""
+    global _started, _drive
     if _started:
         return
-    with _lock:
-        _pending["mode"] = config.MODE if config.MODE in (
-            "web", "drive", "straight_test", "duty_test",
-            "motor_test", "lidar_test", "light_test", "sensor_test",
-            "motor1_test", "motor2_test",
-        ) else "idle"
+    import lgpio
+    from pi_drive import PiDrive, gpio_chip
+
+    drive = PiDrive(lgpio, gpio_chip(lgpio))
     try:
-        import serial  # noqa: F401  (pyserial)
-    except ImportError:
-        raise SystemExit("pyserial is missing: sudo apt install python3-serial")
-    _serial = _SerialLink(config.SERIAL_BAUD)
-    if config.IMU_SOURCE == "pi":
-        import imu as pi_imu
-        pi_imu.start(imu, inertial.sample)
+        if config.IMU_SOURCE == "pi":
+            import imu as pi_imu
+            pi_imu.start(imu, inertial.sample)
+    except BaseException:
+        drive.close()
+        raise
+    _drive = drive
+    set_mode(config.MODE)
     _started = True
-    print("Uno R3: waiting for the microcontroller on USB serial (pin numbers are in sketch_r3/pins.h).")
+    print("Pi GPIO drive ready (DRV8833 and wheel encoders).")
 
 
 def pump(camera_brightness=None):
-    """Forward the latest command to the sketch. Call this from the main loop."""
-    if _serial is None:
+    """Refresh motor PWM and publish encoder telemetry from the main loop."""
+    if _drive is None:
         return
     with _lock:
         mode = _pending["mode"]
         speed_control = _pending["speed_control"]
-        straight_hold = _pending["straight_hold"]
-        all_lights = _pending["all_lights"]
-        rear1 = _pending["rear1"]
-        rear2 = _pending["rear2"]
-        head = _pending["head"]
-    brightness = float(-1 if camera_brightness is None else camera_brightness)
-    kind, a, b = _next_command(time.monotonic(), mode)
-    kind_code = {"speed": 1, "duty": 2, "raw": 3}.get(kind, 0)
-    _serial.send("D,%d,%d,%d,%d,%.1f,%.1f,%d,%d,%d,%d,%.2f,%.2f" % (
-        MODE_CODES.get(mode, MODE_OTHER), speed_control, straight_hold, all_lights,
-        brightness, config.CAMERA_LIGHT_THRESHOLD, rear1, rear2, head,
-        kind_code, a, b))
+        straight_hold = _pending["straight_hold"] and mode == "web"
+    now = time.monotonic()
+    try:
+        dt = _drive.sample(now)
+        telemetry.update(left_speed=_drive.speeds[0], right_speed=_drive.speeds[1],
+                         left_dist=_drive.distances[0], right_dist=_drive.distances[1], t=now)
+        kind, a, b = _next_command(now, mode)
+        _drive.output(*_drive.power(kind, a, b, dt, speed_control, straight_hold))
+    except BaseException:
+        _drive.output(0, 0)
+        raise
 
 
 def _servo():
@@ -306,7 +115,7 @@ def _servo():
     if _steering is None and not _servo_failed:
         import steering
         try:
-            _steering = steering.Steering(None)
+            _steering = steering.Steering(_drive.handle)
         except Exception as error:
             print(f"Steering servo unavailable ({error}); the car will not drive itself.")
             _servo_failed = True
@@ -314,8 +123,7 @@ def _servo():
 
 
 def _next_command(now, mode):
-    """Move the servo toward the commanded angle (rate limited) and return (kind, a, b) for the
-    Arduino. Idle releases the servo; a stop or a stale command stops the wheels and centres."""
+    """Rate-limit steering and return the current motor command."""
     global _angle, _last_steer_t
     import ackermann
     import steering
@@ -360,7 +168,7 @@ def set_mode(name):
 
 
 def set_lamps(rear1, rear2, head):
-    """Drive the three lamp pins. The sketch applies this only in light test."""
+    """Retain the page state for optional lamps."""
     with _lock:
         _pending["rear1"] = bool(rear1)
         _pending["rear2"] = bool(rear2)
@@ -409,9 +217,12 @@ def straight_hold_enabled():
 
 
 def _command(kind, speed=0.0, angle=0.0, left=0.0, right=0.0):
+    speed, angle, left, right = map(float, (speed, angle, left, right))
+    if not all(map(math.isfinite, (speed, angle, left, right))):
+        kind, speed, angle, left, right = "stop", 0, 0, 0, 0
     with _lock:
-        _pending.update(kind=kind, speed=float(speed), angle=float(angle), left=float(left),
-                        right=float(right), stamp=time.monotonic())
+        _pending.update(kind=kind, speed=speed, angle=angle, left=left,
+                        right=right, stamp=time.monotonic())
 
 
 def drive(duty_pct, angle_deg):
@@ -467,9 +278,26 @@ def stop():
 def shutdown():
     stop()
     set_mode("idle")
-    pump()
-    if _steering is not None:
-        _steering.release()
+    try:
+        if _drive is not None:
+            _drive.output(0, 0)
+    finally:
+        try:
+            if _steering is not None:
+                _steering.release()
+        finally:
+            _close_drive()
+
+
+def _close_drive():
+    global _drive, _started, _steering, _servo_failed, _last_steer_t, _angle
+    try:
+        if _drive is not None:
+            _drive.close()
+    finally:
+        _drive = _steering = _last_steer_t = None
+        _started = _servo_failed = False
+        _angle = 0.0
 
 
 def _wait(seconds, stop_event):

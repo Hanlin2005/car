@@ -229,7 +229,7 @@ _PAGE = r"""<!DOCTYPE html>
       <div id="lanes" class="hidden">
         <p class="note">Merge with the Left / Right buttons on the video. A greyed button means that lane is not in view, not clear, or the car is already at that edge. Each change prints its time, heading, overshoot and a verdict below.</p>
       </div>
-      <p class="note">Settings, by group. Click a group to open it. Changes apply immediately and are saved on the Arduino.</p>
+      <p class="note">Settings, by group. Click a group to open it. Changes apply immediately and are saved on the Pi.</p>
       <div id="tune"></div>
     </div>
 
@@ -2053,6 +2053,10 @@ class _Handler(BaseHTTPRequestHandler):
             "right": _command["right"],
             "blocked": _command["blocked"] or _front_blocked(),
             "estop": bool(hardware.telemetry.get("estop")),
+            "wheel_distance_cm": {
+                "left": hardware.telemetry["left_dist"],
+                "right": hardware.telemetry["right_dist"],
+            },
             "front": _front_cm(),
             "tof_cm": hardware.sensors["tof_cm"],
             "lux": hardware.sensors["lux"],
@@ -2151,7 +2155,7 @@ def _urls(port):
         ip = sock.getsockname()[0]
         sock.close()
         if ip and not ip.startswith("127.") and ip != config.CAR_IP:
-            print(f"Note: the Uno Q is on {ip} now, not CAR_IP {config.CAR_IP}.", flush=True)
+            print(f"Note: the Pi is on {ip} now, not CAR_IP {config.CAR_IP}.", flush=True)
             found.append(f"http://{ip}:{port}")
     except OSError:
         pass

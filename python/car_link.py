@@ -1,7 +1,6 @@
 """Wheel commands and encoder readings.
 
-hardware.py talks to the Uno Q microcontroller. This is the small API the
-rest of the program uses: set a speed, set a raw duty cycle, or read telemetry.
+hardware.py drives the motors and reads the encoders directly on the Pi.
 """
 
 import config
