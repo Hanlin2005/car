@@ -311,6 +311,7 @@ def _run_mode(name, stop_event):
             # of showing whatever a run taught it last.
             import vision
             vision.reset_lane_track()
+            vision.set_obstacle_memory(())
         except Exception:
             pass
         with _lock:
@@ -361,8 +362,8 @@ def _run_drive(stop_event, script=None):
     from ackermann import GyroTrim, angle_for_kappa, clamp_angle
     from launch import Launcher, ObstacleThrottle, StallBoost
     from lidar import Lidar
-    from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, Planner
-    from startup_view import StartupView
+    from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, Planner, mapped_obstacle_lanes
+    from obstacle_memory import ObstacleMemory
 
     import hardware
     from turnrate import TurnRate
@@ -375,7 +376,7 @@ def _run_drive(stop_event, script=None):
     launcher = Launcher()
     obstacle_throttle = ObstacleThrottle()
     stall_boost = StallBoost()
-    startup_view = StartupView()
+    obstacle_memory = ObstacleMemory()
     trim = GyroTrim()
     turn_rate = TurnRate()      # the turn rate the car is really making: gyro, camera as backup
     lidar = Lidar()
@@ -461,24 +462,26 @@ def _run_drive(stop_event, script=None):
         # Camera obstacles: the nearest one in each lane, as (forward_cm, lane_pos).
         ahead = {}
         cam_time, cam_obstacles = vision.latest_obstacles()
-        if now - cam_time >= config.CAMERA_OBSTACLE_STALE_S:
+        camera_fresh = now - cam_time < config.CAMERA_OBSTACLE_STALE_S
+        if not camera_fresh:
             cam_obstacles = ()
-        # 2026-12-13: the startup view's dead-reckoned estimates of boxes seen during the countdown carry
-        # the early (reflection-shortened) ranges and were still being emitted 1.7 s after GO, in the
-        # middle of the first pass, one of them 14 cm "dead ahead" (replay of run 183847). Half a second
-        # covers the frames lost as the car sets off.
-        if now <= go_at + getattr(config, "STARTUP_VIEW_AFTER_GO_S", 0.5):
-            cam_obstacles = startup_view.observe(cam_obstacles, mapped, cam_time, now)
+        two_tapes = (camera_fresh and lane is not None and lane.lane_confirmed
+                     and lane.left_lane_exists and lane.right_lane_exists)
+        cam_obstacles = obstacle_memory.update(
+            cam_obstacles, None if cornering.active or follower.bend_used else mapped, cam_time,
+            learn=two_tapes and abs(mapped.heading if mapped else math.inf) < 0.15,
+            view_clear=two_tapes)
+        vision.set_obstacle_memory(obstacle_memory.diagram)
         for o in cam_obstacles:
             # A blob cut off at a side edge of the image has no usable range (2026-12-13 run 193143:
             # a chair off the track read 12 cm in the destination lane and stopped the weave).
-            if o.lane_index is None or o.forward_cm is None or (
+            if o.forward_cm is None or (o.lane_index is None and o.map_box is None) or (
                     o.clipped and not o.clipped_bottom and o.area < getattr(config, "OBSTACLE_NEAR_AREA_PX", 3000)):
                 continue
             # 2026-12-14: a box is filed under every lane its width reaches into, not only the lane of
             # its centre (a box on a line, or a barrier across two lanes, blocks both).
-            lanes = {o.lane_index}
-            if o.lane_pos is not None:
+            lanes = mapped_obstacle_lanes(o) if o.map_box else {o.lane_index}
+            if o.map_box is None and o.lane_pos is not None:
                 # ... less the sideways uncertainty at that range, so a box that merely kisses a line does not claim
                 # the lane beyond it (run 021755 replay: the first box claimed lane 0 and no side was free).
                 reach = max(0.0, o.half_width_cm - max(3.0, getattr(config, 'AVOID_LATERAL_ERR_FRAC', 0.05) * o.forward_cm))

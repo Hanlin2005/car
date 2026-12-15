@@ -51,7 +51,7 @@ def set_lane_hint(pos, tracking_lane=None, side=None):
 _state = {"id": 0, "time": 0.0, "lane": None, "jpeg": None, "frame": None,
           "birdseye": None, "tapemap": None, "obstacles": [], "obstacle_mask": None,
           "obstacle_debug": {}, "color_preview": None, "brightness": None, "brightness_time": 0.0,
-          "scene": None}
+          "scene": None, "obstacle_memory": ()}
 _stream_wanted = 0.0      # monotonic time the camera video was last asked for
 _birdseye_wanted = 0.0    # monotonic time the top-down view was last asked for
 _map_wanted = 0.0         # the same for the tape map
@@ -122,10 +122,17 @@ def camera_brightness():
         return _state["brightness"] if time.monotonic() - _state["brightness_time"] < 1.0 else None
 
 
+def set_obstacle_memory(boxes):
+    with _lock:
+        _state["obstacle_memory"] = boxes
+
+
 def latest_scene():
     with _lock:
         scene = _state["scene"]
-        return scene if scene is not None and time.monotonic() - scene["t"] < 1.0 else None
+        if scene is None or time.monotonic() - scene["t"] >= 1.0:
+            return None
+        return {**scene, "remembered_objects": _state["obstacle_memory"]}
 
 
 def _scene_geometry(detector, obstacles, frame, captured_at):

@@ -602,6 +602,14 @@ function drawScene(ctx, scene, perspective) {
   for (const [x, z] of [...(scene?.objects ?? [])].sort((a, b) => b[1] - a[1])) {
     box(x, z, 6, 6, 6, "#ffae67", "#c76d34", "#9d4927");
   }
+  for (const {corners, visible} of scene?.remembered_objects ?? []) {
+    if (corners.every(([, z]) => z < -carLength || z > range)) continue;
+    const footprint = corners.map(([x, z]) => [x, Math.max(-carLength, z)]);
+    path(footprint, "rgba(255, 139, 60, 0.25)", 0, true);
+    if (!visible) ctx.setLineDash([5, 4]);
+    path([...footprint, footprint[0]], "#ff9d5c", 2);
+    ctx.setLineDash([]);
+  }
   box(0, -carLength / 2, carWidth, carLength, 4, "#9be5dd", "#367d83", "#448f95");
   path([[-2.4, -5, 4.1], [0, -1, 4.1], [2.4, -5, 4.1]], "#153d47", 2);
 }

@@ -34,6 +34,8 @@ class Obstacle:
     half_width_cm: float = 0.0  # half the blob width projected onto the floor
     clipped: bool = False      # a cropped box cannot give a reliable new range
     clipped_bottom: bool = False  # it reaches the bottom of the image, so it may really be under the nose
+    ground_edges_cm: tuple | None = None
+    map_box: tuple | None = None  # confirmed world left, right, front, back
 
 
 class ObstacleDetector:
@@ -100,6 +102,7 @@ class ObstacleDetector:
                 continue                       # a diagonal line (tape), not a solid blob
             forward = lateral = None
             half_width = 0.0
+            ground_edges = None
             # The floor contact row. On a glossy floor the box's reflection (or its shadow) hangs
             # below it as a narrowing tail that the colour range half-catches, which read a 98 cm
             # box as 77 (2026-12-08). The bottom edge is the lowest row where the blob is still at
@@ -129,6 +132,15 @@ class ObstacleDetector:
                     continue
                 edge = LaneDetector._to_floor(x, bottom_row, w, h, pose)
                 half_width = lateral - edge[0] if edge is not None else 0.0
+                # The lower face gives a better width than the entire orange
+                # silhouette when a tall box is near the edge of the image.
+                base_y = min(bh - 1, bottom_row - y)
+                base_x = np.nonzero(blob[max(0, base_y - 4):base_y + 1].any(axis=0))[0]
+                if base_x.size >= 2:
+                    endpoints = tuple(LaneDetector._to_floor(x + px, bottom_row, w, h, pose)
+                                      for px in (base_x[0], base_x[-1] + 1))
+                    if all(point is not None for point in endpoints):
+                        ground_edges = tuple(point[0] for point in endpoints)
                 if forward > config.OBSTACLE_MAX_RANGE_CM:
                     rejected.append(["far", x, y, bw, bh, round(forward, 1)])
                     continue
@@ -152,7 +164,7 @@ class ObstacleDetector:
             clipped_bottom = y + bh == h
             clipped = x == 0 or x + bw == w or clipped_bottom
             found.append(Obstacle(x, y, bw, bh, area, forward, lateral, lane_pos, lane_index,
-                                  half_width, clipped, clipped_bottom))
+                                  half_width, clipped, clipped_bottom, ground_edges))
         self.debug = {
             "frame": [int(w), int(h), str(frame.dtype)],
             "mask_px": int(cv2.countNonZero(mask)),

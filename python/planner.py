@@ -43,6 +43,52 @@ def _half_car_width():
     return max(config.CAR_WIDTH_CM, config.WHEEL_BASE_CM + config.CAR_WHEEL_WIDTH_CM) / 2
 
 
+
+def mapped_obstacle_lanes(obj):
+    """Lane centers whose planned wheel corridor overlaps this confirmed box."""
+    left, right, _, _ = obj.map_box
+    width = _half_car_width() + config.AVOID_CLEARANCE_CM
+    return {i for i in range(config.LANE_COUNT)
+            if left <= (i + 0.5) * config.LANE_WIDTH_TRUE_CM + width
+            and right >= (i + 0.5) * config.LANE_WIDTH_TRUE_CM - width}
+
+
+def _mapped_front(obj, pose):
+    """Check the car footprint swept straight ahead from the current pose."""
+    left, right, front, _ = obj.map_box
+    s, c = math.sin(pose.heading), math.cos(pose.heading)
+    axle_x, axle_z, _ = lanepath.wheel_section(pose.x, pose.z, s, c)
+    box = PassObstacle(obj, pose.heading, 0)
+    box.center, box.remaining = (left + right) / 2, front
+    sweep = config.AVOID_BLOCKED_STOP_CM
+    # The normal avoidance margin is used to select a lane. Here the
+    # measured wheel envelope and contact margin protect an already tight pass.
+    if any(not box._rectangle_clear(cx + sweep / 2 * s, cz + sweep / 2 * c, s, c,
+                                    length + sweep / 2, width, 0.25)
+           for cx, cz, length, width in _footprint(axle_x, axle_z, s, c)):
+        return max(0.0, front - pose.z)
+    return INF
+
+
+def _gap_target(objects, pose, lane_index):
+    """Center a straight pass between overlapping, confirmed side obstacles."""
+    center = (lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
+    around = [o.map_box for o in objects if o.map_box[3] >= pose.z - config.CAR_LENGTH_CM
+              and o.map_box[2] <= pose.z + config.SLOW_DISTANCE_CM]
+    left = [b for b in around if b[1] <= center]
+    right = [b for b in around if b[0] >= center]
+    if not left or not right:
+        return 0.0
+    a = max(left, key=lambda b: b[1])
+    b = min(right, key=lambda b: b[0])
+    if min(a[3], b[3]) < max(a[2], b[2]):
+        return 0.0
+    gap = b[0] - a[1]
+    if not 2 * (_half_car_width() + 0.25) <= gap <= config.LANE_WIDTH_TRUE_CM + 4:
+        return 0.0
+    offset = 0.5 * (a[1] + b[0]) - center
+    return offset * lanepath.lane_scale() if abs(offset) >= 0.75 else 0.0
+
 def _footprint(axle_x, axle_z, sin_h, cos_h):
     """The car as two rectangles (centre x, centre z, half length, half width): the strip between
     the outer wheel edges, including tire length, and the narrower chassis for rear swing."""
@@ -287,6 +333,7 @@ class Planner:
         self.turn = None               # lanepath.TurnPath while turning sharply past an obstacle
         self._turn_odom = None         # (wheel cm, time) at the last sharp-pass step, for its speed
         self.tight = False             # passing on a TurnPath: only actual contact stops the car
+        self.gap_target = 0.0
         self.hold_offset = 0.0         # cm from the lane centre to hold until the obstacle is behind
         self.turn_command = 0.0        # rad/s asked for by the sharp pass, + = left
         self.mapped = None
@@ -377,7 +424,10 @@ class Planner:
         # (2026-12-14 run 082546: an 80x156 px box at 16 cm was dropped as "clipped", the car saw nothing,
         # released its wait and pushed the box along).
         near_area = getattr(config, "OBSTACLE_NEAR_AREA_PX", 3000)
-        ranged = [o for o in objects if o.forward_cm is not None
+        remembered = [o for o in objects if o.map_box is not None] if mapped is not None else []
+        self.gap_target = (_gap_target(remembered, mapped, self.lane_index)
+                           if remembered and self.state != CHANGE_LANE and not self.cornering else 0.0)
+        ranged = [o for o in objects if o.map_box is None and o.forward_cm is not None
                   and (not o.clipped or o.clipped_bottom or o.area >= near_area)]
         # 2026-12-14 run 085534: two boxes on the lane lines either side (the gate is 19 cm, the wheels
         # span 16.5) read with their edges 0.05 cm inside the wheel line, widths over-read ~2 cm close
@@ -402,13 +452,19 @@ class Planner:
                 # the lane line drove into the box it was ignoring).
                 visible_front = min((o.forward_cm for o in ranged
                                      if abs(o.lateral_cm) <= _half_car_width()), default=INF)
-        self.front = min(self.front, visible_front, pass_front)
+        remembered_front = min((_mapped_front(o, mapped) for o in remembered
+                                if not (self.tight and self.pass_obstacle is not None
+                                        and self.pass_obstacle.matches(
+                                            o.lane_pos * config.LANE_WIDTH_TRUE_CM,
+                                            self.pass_obstacle._along_lane(o, mapped.heading)))),
+                               default=INF)
+        self.front = min(self.front, visible_front, pass_front, remembered_front)
         self.approach_distance = self.front
         if (self.pass_obstacle is not None and not self.pass_obstacle.passed
                 and self.pass_obstacle.side_clear_frames < config.LANE_JUMP_FRAMES):
             self.approach_distance = min(self.approach_distance, max(0.0, self.pass_obstacle.remaining))
         if self.turn is not None:
-            self.front = pass_front        # the camera and lidar see the very box being turned around
+            self.front = min(pass_front, remembered_front)  # keep checking other mapped boxes
         self._set_available(lane, obstacles)
 
         if self._hold:
@@ -430,9 +486,9 @@ class Planner:
                 and self.front <= config.ESTOP_DISTANCE_CM):
             # 2026-12-13: a camera blob cut off at the image edge cannot give a range (the red tape under
             # the car read as a box 11 cm ahead). Only the lidar, the tracked box and whole blobs stop us here.
-            whole_front = min((o.forward_cm for o in objects if o.forward_cm is not None and not o.clipped
+            whole_front = min((o.forward_cm for o in ranged if not o.clipped
                                and abs(o.lateral_cm) <= corridor + o.half_width_cm), default=INF)
-            if min(obstacles.front, pass_front, whole_front) <= config.ESTOP_DISTANCE_CM:
+            if min(obstacles.front, pass_front, whole_front, remembered_front) <= config.ESTOP_DISTANCE_CM:
                 self._fail("insufficient obstacle clearance")
                 return self.state, 0.0, 0.0
 
@@ -545,8 +601,10 @@ class Planner:
         for obj in objects:
             if obj.forward_cm is None or obj.lateral_cm is None:
                 continue
-            if (obj.lane_index != path_lane
-                    and abs(obj.lateral_cm) > corridor + obj.half_width_cm):
+            if obj.map_box is not None:
+                if path_lane not in mapped_obstacle_lanes(obj) and _mapped_front(obj, pose) == INF:
+                    continue
+            elif obj.lane_index != path_lane and abs(obj.lateral_cm) > corridor + obj.half_width_cm:
                 continue
             if primary is not None and not primary.passed:
                 if pose is not None:
@@ -1168,7 +1226,7 @@ class Planner:
     def _lane_target(self):
         """Stay out at the passing position until the obstacle is behind."""
         passing = self.tight and self.pass_obstacle is not None and not self.pass_obstacle.passed
-        return self.hold_offset * lanepath.lane_scale() if passing else 0.0
+        return self.hold_offset * lanepath.lane_scale() if passing else self.gap_target
 
     def _change_speed(self, obstacles):
         """Drive level during a lane change, as a fraction of the base duty: 1 scaled down for a
