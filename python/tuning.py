@@ -76,6 +76,8 @@ TUNE_GROUPS = [
         ('FOLLOW_WHITE_LINES', 'Steer along the middle of the white lines (1) or not (0)', 0, 1, 1),
         ('WHITE_LINE_GAIN', 'Steering gain on the white-line middle', 0.5, 1.5, 0.05),
         ('WHITE_LINE_MIN_LINES', 'White lines needed to steer by them', 1, 2, 1),
+        ('BEND_PATH', 'Follow a confirmed centerline through bends (1 = on)', 0, 1, 1),
+        ('BEND_TARGET_SPEED_CMPS', 'Target rolling speed in a bend (cm/s)', 10, 50, 1),
         ('BEND_AIM', 'Aim on the curve at the lookahead (1) or on the straight fit (0)', 0, 1, 0.1),
         ('BEND_FEEDFORWARD', 'Steer into the bend ahead (fraction, 0 = off)', 0, 1.5, 0.05),
         ('BEND_BLIND_HOLD_CM', 'Keep the last bend this far with no camera (cm)', 0, 100, 5),

@@ -377,7 +377,7 @@ def _run_drive(stop_event, script=None):
     from controller import LaneFollower
     from corner import CornerTurn
     from ackermann import GyroTrim
-    from launch import Launcher, ObstacleThrottle, StallBoost
+    from launch import BendThrottle, Launcher, ObstacleThrottle, StallBoost
     from lidar import lidar
     from lidar_map import LidarMap
     from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, Planner, mapped_obstacle_lanes
@@ -394,6 +394,7 @@ def _run_drive(stop_event, script=None):
     launcher = Launcher()
     obstacle_throttle = ObstacleThrottle()
     stall_boost = StallBoost()
+    bend_throttle = BendThrottle()
     obstacle_memory = ObstacleMemory()
     trim = GyroTrim()
     turn_rate = TurnRate()
@@ -578,6 +579,19 @@ def _run_drive(stop_event, script=None):
             limit = min(duty_cap, config.OUTER_TAPE_DUTY_PCT)
             duty_cap += edge_recovery * (limit - duty_cap)
         base_duty = min(base_duty, duty_cap)
+        bend = _bend_for(planner)
+        rolling_bend = bool(config.BEND_PATH and bend is not None and bend["active"]
+                            and now - bend["time"] <= config.BEND_PATH_MAX_AGE_S and wheel_fresh)
+        # Keep obstacle and outer-edge caps as independent upper bounds. Bend
+        # duty is a rolling target that may rise if the tires stop moving.
+        bend_ceiling = base_duty
+        if planner.state not in (FOLLOW_LANE, SLOW) or cornering.active or not wheel_fresh:
+            bend_throttle.apply(0.0, False, 0.0, elapsed)
+            bend_duty = None
+        else:
+            bend_duty = bend_throttle.apply(base_duty, rolling_bend, forward_speed, elapsed)
+        if bend_duty is not None:
+            base_duty = bend_duty
         nominal = config.NOMINAL_SPEED_CMPS if level > 0 else 0.0
         set_lane_availability(planner.left_available, planner.right_available)
         # Lane changes steer harder or softer by the page's Merge slider
@@ -603,7 +617,7 @@ def _run_drive(stop_event, script=None):
             path=planner.follow_path(),
             mapped=mapped, forward_speed=max(0.0, min(config.WEB_MAX_SPEED, forward_speed)),
             middle=_middle_for(planner),
-            bend=_bend_for(planner), odometer=(wheel_cm if wheel_fresh else None, inertial.yaw(now)),
+            bend=bend, odometer=(wheel_cm if wheel_fresh else None, inertial.yaw(now)),
             gyro_yaw_rate=measured if turn_rate.source == "imu" else None)
         # Keep this lane selected through the bend, even when the straight camera fit jumps lanes.
         planner.cornering = cornering.active or follower.bend_used
@@ -612,18 +626,19 @@ def _run_drive(stop_event, script=None):
             left, right = sharp
         if observe or base_duty <= 0.0:
             launcher.reset()
-        elif close_duty is not None:
+        elif close_duty is not None or rolling_bend:
             launcher.skip(car_link.telemetry)
         else:
             left, right = launcher.apply(left, right, car_link.telemetry, elapsed)
             if launcher.holding:
                 follower.hold_turn()
                 cornering.hold_turn()
-        if observe or base_duty <= 0.0 or planner.stop_reason or launcher.holding:
+        if (observe or base_duty <= 0.0 or planner.stop_reason or launcher.holding
+                or not wheel_fresh or (bend_duty is not None and follower.lane_lost)):
             stall_boost.reset()
         else:
-            # 2026-12-10 (user): at least MOVE_DUTY_MIN_PCT while driving; if stuck, push harder until it moves.
-            left, right = stall_boost.apply(left, right, car_link.telemetry, elapsed)
+            left, right = stall_boost.apply(left, right, car_link.telemetry, elapsed,
+                                            ceiling=bend_ceiling if bend_duty is not None else None)
         if (sharp_pass or edge_recovery) and max(left, right) > duty_cap:
             scale = duty_cap / max(left, right)
             left, right = left * scale, right * scale
@@ -718,7 +733,8 @@ def _run_drive(stop_event, script=None):
         # means the tape ends there: nothing beyond it. A cover on a tape does not shorten the reach (the
         # piece beyond it is the long one). Stop at the end by odometry instead of 75 cm past it.
         if (getattr(config, "TAPE_END_STOP", 0) and planner.state in (FOLLOW_LANE, SLOW)
-                and not planner.avoiding and not cornering.active and lane is not None
+                and not planner.avoiding and not cornering.active and not rolling_bend
+                and not follower.bend_used and lane is not None
                 and lane.lane_confirmed and lane.left_lane_exists and lane.right_lane_exists
                 and abs(lane.heading) < config.LANE_CHANGE_DONE_HEADING
                 and lane.ahead_cm is not None and lane.ahead_cm < config.TAPE_END_REACH_CM):
@@ -728,6 +744,8 @@ def _run_drive(stop_event, script=None):
                 print(f"Tape ends {lane.ahead_cm:.0f} cm ahead: stopping there (end of track).")
         elif tape_end_at is None:
             tape_end_frames = 0
+        if rolling_bend:
+            tape_end_at = None
         if tape_end_at is not None and wheel_fresh and wheel_cm >= tape_end_at:
             car_link.set_wheel_speeds(0.0, 0.0)
             detail = f"end of track: the tape ended | lane {planner.lane_index}"

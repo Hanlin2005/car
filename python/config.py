@@ -591,15 +591,14 @@ WHITE_LINE_LOOKAHEAD_CM = 40.0   # 2026-12-10: the white-line aim is the lane mi
                              # 28.6 (PURE_PURSUIT_LOOKAHEAD_CM) almost never had a point there.
 WHITE_LINE_GAIN = 1.0        # curvature gain while doing that (1 = the circle through the aim point)
 WHITE_LINE_MAX_AGE_S = 0.35  # ignore a middle point older than this
-BEND_PATH = 0                # 2026-12-14 demo: 0, straight course only; a 1 ft cover on a tape read as a bend and the car steered for it (run 023818). Was 1. # 1 = in a bend, follow the white-line middle laid down on the wheel-and-gyro map
-                             # (bend_path.py) and keep following it while the camera loses the lines, as a lane
-                             # change follows its planned path. 0 = bends steered as before.
+BEND_PATH = 1                # follow a confirmed white-line centerline through bends
 BEND_PATH_LOOKAHEAD_CM = 40.0  # pure pursuit along the laid middle, this far from the rear axle, after moving the car
                              # on by STEER_DELAY_S. A closed-loop check (car turning no tighter than 44 cm right,
                              # 0.35 s late, 45 cm/s) stayed within 7 cm of a 20 cm radius bend's middle at 40; 25 cm
                              # went 16 cm off, and with no allowance for the delay it went 25 cm off.
 BEND_PATH_MAX_AGE_S = 2.0    # a laid middle the vision thread has not refreshed for this long is not followed
-BEND_DUTY_FRACTION = 0.90    # start a bend at 90% of the selected cruise duty; add power if stalled
+BEND_DUTY_FRACTION = 0.70    # reduce drive duty at bend entry, above the configured moving floor
+BEND_TARGET_SPEED_CMPS = 25.0  # rolling pace through a mapped bend
 BEND_RELOCK_MAX_CM = 10.0    # after the remembered path runs out, this far to find the exit lane
 BEND_RELOCK_TIMEOUT_S = 0.5  # ... or this long, whichever comes first
 BEND_EXIT_FRAMES = 3         # aligned camera readings in a row before restoring cruise duty

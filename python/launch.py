@@ -40,6 +40,36 @@ class ObstacleThrottle:
         return self.duty
 
 
+class BendThrottle:
+    """Approach a mapped bend at a rolling pace and ease back up on the exit."""
+
+    def __init__(self):
+        self.duty = None
+
+    def apply(self, cap, bending, speed, dt):
+        if cap <= 0:
+            self.duty = None
+            return None
+        elapsed = max(0.0, min(dt, 0.2))
+        floor = min(cap, config.MOVE_DUTY_MIN_PCT)
+        if bending:
+            if self.duty is None:
+                self.duty = cap * config.BEND_DUTY_FRACTION
+            # StallBoost handles breakaway below a rolling speed. While rolling,
+            # correct the pace slowly so changes in tire load do not cause a surge.
+            if speed >= 2.0:
+                error = config.BEND_TARGET_SPEED_CMPS - speed
+                rate = max(-18.0, min(12.0, error * 1.5))
+                self.duty += rate * elapsed
+        elif self.duty is not None:
+            self.duty += cap * config.BEND_RELEASE_PER_S * elapsed
+            if self.duty >= cap:
+                self.duty = None
+        if self.duty is not None:
+            self.duty = max(floor, min(cap, self.duty))
+        return self.duty
+
+
 class Launcher:
     def __init__(self):
         self.encoders_ok = True    # False after a ramp that saw no movement: stop looking for stalls
@@ -143,11 +173,12 @@ class StallBoost:
         self._ref = None
         self.active = False
 
-    def apply(self, left, right, telemetry, dt):
+    def apply(self, left, right, telemetry, dt, ceiling=None):
         if left <= 0.0 and right <= 0.0:
             self.reset()
             return left, right
-        floor = getattr(config, "MOVE_DUTY_MIN_PCT", 0.0)
+        top = config.DUTY_MAX_PCT if ceiling is None else min(config.DUTY_MAX_PCT, ceiling)
+        floor = min(top, config.MOVE_DUTY_MIN_PCT)
         left = max(left, floor) if left > 0.0 else left
         right = max(right, floor) if right > 0.0 else right
         if not getattr(config, "STALL_BOOST", 0):
@@ -158,7 +189,9 @@ class StallBoost:
             return left, right
         if self._ref is None:
             self._ref = dist
-        if max(abs(now - then) for now, then in zip(dist, self._ref)) >= config.STALL_MOVE_CM:
+        travel = tuple(now - then for now, then in zip(dist, self._ref))
+        movement = sum(travel) / len(travel) if ceiling is not None else max(map(abs, travel))
+        if movement >= config.STALL_MOVE_CM:
             # moving: keep the push for a moment, then ease it off slowly
             self._ref, self._still = dist, 0.0
             self.boost = max(0.0, self.boost - config.STALL_BOOST_DECAY_PCT_PER_S * dt)
@@ -171,7 +204,6 @@ class StallBoost:
                     print(f"Wheels not turning for {self._still:.1f} s: raising the power until they do.")
                 self.active = True
                 self.boost += config.STALL_BOOST_PCT_PER_S * dt
-        top = config.DUTY_MAX_PCT
         self.boost = min(self.boost, max(0.0, top - max(left, right)))   # never more than it takes to reach the top
         return (min(top, left + self.boost) if left > 0.0 else left,
                 min(top, right + self.boost) if right > 0.0 else right)
