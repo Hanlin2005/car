@@ -41,7 +41,7 @@ class ObstacleThrottle:
 
 
 class BendThrottle:
-    """Approach a mapped bend at a rolling pace and ease back up on the exit."""
+    """Creep through a mapped bend and ease back up on exit."""
 
     def __init__(self):
         self.duty = None
@@ -51,15 +51,15 @@ class BendThrottle:
             self.duty = None
             return None
         elapsed = max(0.0, min(dt, 0.2))
-        floor = min(cap, config.MOVE_DUTY_MIN_PCT)
+        floor = min(cap, config.BEND_ROLLING_MIN_PCT)
         if bending:
             if self.duty is None:
                 self.duty = cap * config.BEND_DUTY_FRACTION
-            # StallBoost handles breakaway below a rolling speed. While rolling,
-            # correct the pace slowly so changes in tire load do not cause a surge.
+            # Let the car coast down quickly with a small positive duty.
+            # At a standstill the separate breakaway ramp is in charge.
             if speed >= 2.0:
                 error = config.BEND_TARGET_SPEED_CMPS - speed
-                rate = max(-18.0, min(12.0, error * 1.5))
+                rate = max(-65.0, min(10.0, error * 2.5))
                 self.duty += rate * elapsed
         elif self.duty is not None:
             self.duty += cap * config.BEND_RELEASE_PER_S * elapsed
@@ -173,12 +173,12 @@ class StallBoost:
         self._ref = None
         self.active = False
 
-    def apply(self, left, right, telemetry, dt, ceiling=None):
+    def apply(self, left, right, telemetry, dt, ceiling=None, rolling_floor=None):
         if left <= 0.0 and right <= 0.0:
             self.reset()
             return left, right
         top = config.DUTY_MAX_PCT if ceiling is None else min(config.DUTY_MAX_PCT, ceiling)
-        floor = min(top, config.MOVE_DUTY_MIN_PCT)
+        floor = min(top, config.MOVE_DUTY_MIN_PCT if rolling_floor is None else rolling_floor)
         left = max(left, floor) if left > 0.0 else left
         right = max(right, floor) if right > 0.0 else right
         if not getattr(config, "STALL_BOOST", 0):

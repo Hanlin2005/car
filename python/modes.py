@@ -637,8 +637,10 @@ def _run_drive(stop_event, script=None):
                 or not wheel_fresh or (bend_duty is not None and follower.lane_lost)):
             stall_boost.reset()
         else:
-            left, right = stall_boost.apply(left, right, car_link.telemetry, elapsed,
-                                            ceiling=bend_ceiling if bend_duty is not None else None)
+            left, right = stall_boost.apply(
+                left, right, car_link.telemetry, elapsed,
+                ceiling=bend_ceiling if bend_duty is not None else None,
+                rolling_floor=config.BEND_ROLLING_MIN_PCT if bend_duty is not None else None)
         if (sharp_pass or edge_recovery) and max(left, right) > duty_cap:
             scale = duty_cap / max(left, right)
             left, right = left * scale, right * scale

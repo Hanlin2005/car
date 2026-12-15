@@ -592,13 +592,11 @@ WHITE_LINE_LOOKAHEAD_CM = 40.0   # 2026-12-10: the white-line aim is the lane mi
 WHITE_LINE_GAIN = 1.0        # curvature gain while doing that (1 = the circle through the aim point)
 WHITE_LINE_MAX_AGE_S = 0.35  # ignore a middle point older than this
 BEND_PATH = 1                # follow a confirmed white-line centerline through bends
-BEND_PATH_LOOKAHEAD_CM = 40.0  # pure pursuit along the laid middle, this far from the rear axle, after moving the car
-                             # on by STEER_DELAY_S. A closed-loop check (car turning no tighter than 44 cm right,
-                             # 0.35 s late, 45 cm/s) stayed within 7 cm of a 20 cm radius bend's middle at 40; 25 cm
-                             # went 16 cm off, and with no allowance for the delay it went 25 cm off.
+BEND_PATH_LOOKAHEAD_CM = 36.0  # pursuit distance from the rear axle at bend pace, with steer-delay preview
 BEND_PATH_MAX_AGE_S = 2.0    # a laid middle the vision thread has not refreshed for this long is not followed
-BEND_DUTY_FRACTION = 0.70    # reduce drive duty at bend entry, above the configured moving floor
-BEND_TARGET_SPEED_CMPS = 25.0  # rolling pace through a mapped bend
+BEND_DUTY_FRACTION = 0.48     # unload the motors as soon as a bend is confirmed
+BEND_ROLLING_MIN_PCT = 38.0   # low positive duty while rolling; stalled tires get breakaway duty from StallBoost
+BEND_TARGET_SPEED_CMPS = 12.0  # creep through a confirmed bend
 BEND_RELOCK_MAX_CM = 10.0    # after the remembered path runs out, this far to find the exit lane
 BEND_RELOCK_TIMEOUT_S = 0.5  # ... or this long, whichever comes first
 BEND_EXIT_FRAMES = 3         # aligned camera readings in a row before restoring cruise duty
@@ -612,7 +610,7 @@ BEND_LOOKAHEAD_CM = 65.0     # only use visible tape samples within this distanc
 BEND_SLOW_RADIUS_CM = 85.0   # start reducing duty at this radius
 BEND_TIGHT_RADIUS_CM = 30.0  # give the full reduction at or below this radius
 BEND_MIN_FRACTION = 0.60    # fraction of the requested duty on a tight bend
-BEND_RELEASE_PER_S = 0.6    # restore duty gradually as the bend clears
+BEND_RELEASE_PER_S = 0.18   # ease back to cruise after leaving the bend
 # Stop instead of driving a bend or corner (testing merges on a short straight, 2026-12-05).
 # 1: the run ends, wheels off, once STOP_AT_BEND_FRAMES frames in a row show any of: the fitted
 # tape ending closer than STOP_AT_BEND_AHEAD_CM (it runs out or turns away at a corner; on a
