@@ -1244,6 +1244,11 @@ class Planner:
         projected_heading = heading + rate * lead
         demand = (config.CORNER_HEADING_GAIN * (projected_heading - target_heading)
                   + config.HEADING_DAMPING * rate)
+        heading_error = heading - target_heading
+        # As rotation settles, unwind to neutral before asking for the opposite
+        # lock on a small predicted overshoot. A real heading error still steers.
+        if demand * heading_error <= 0 and abs(heading_error) < config.AVOID_TURN_REVERSAL_RAD:
+            demand = 0.0
         demand = max(-speed / turn.turn_out_radius, min(speed / turn.turn_back_radius, demand))
         step = config.AVOID_TURN_RETURN_RATE * min(max(dt, 0.0), 0.1)
         self.turn_command += max(-step, min(step, turn.side * demand - self.turn_command))

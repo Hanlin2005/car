@@ -350,6 +350,23 @@ def _run_web(stop_event):
     stop_event.wait()
 
 
+def _outer_edge_recovery(lane, lane_index):
+    """How strongly the car needs to steer away from a visible outer tape."""
+    if lane is None or lane.lane_index != lane_index:
+        return 0.0
+    if lane_index == 0 and lane.left_lane_exists:
+        side = -1
+    elif lane_index == config.LANE_COUNT - 1 and lane.right_lane_exists:
+        side = 1
+    else:
+        return 0.0
+    half_car = max(config.CAR_WIDTH_CM, config.WHEEL_BASE_CM + config.CAR_WHEEL_WIDTH_CM) / 2
+    clearance = max(0.0, config.LANE_WIDTH_TRUE_CM / 2 - half_car)
+    outward = side * lane.offset
+    outward += config.OUTER_TAPE_LOOKAHEAD_CM * max(0.0, side * math.sin(lane.heading))
+    return min(1.0, max(0.0, (outward - clearance) / config.OUTER_TAPE_RECOVERY_SPAN_CM))
+
+
 def _run_drive(stop_event, script=None):
     """Lane following. script (see mergetest.py) may press Left/Right itself
     through request(now, planner, lane), watch every tick through
@@ -547,8 +564,13 @@ def _run_drive(stop_event, script=None):
         if close_duty is not None:
             base_duty = close_duty
         sharp_pass = planner.state == CHANGE_LANE and planner.short_pass
-        if sharp_pass:
-            base_duty = min(base_duty, config.AVOID_TURN_DUTY_PCT)
+        edge_recovery = (_outer_edge_recovery(lane, planner.lane_index)
+                         if planner.state in (FOLLOW_LANE, SLOW) and not cornering.active else 0.0)
+        duty_cap = config.AVOID_TURN_DUTY_PCT if sharp_pass else config.BASE_DUTY_PCT
+        if edge_recovery:
+            limit = min(duty_cap, config.OUTER_TAPE_DUTY_PCT)
+            duty_cap += edge_recovery * (limit - duty_cap)
+        base_duty = min(base_duty, duty_cap)
         nominal = config.NOMINAL_SPEED_CMPS if level > 0 else 0.0
         set_lane_availability(planner.left_available, planner.right_available)
         # Lane changes steer harder or softer by the page's Merge slider
@@ -556,6 +578,7 @@ def _run_drive(stop_event, script=None):
         merge_blend = planner.merge_steering_blend()
         merge_lane = planner.merge_tracking_lane()
         gain_scale = config.MERGE_SHARPNESS if merge_blend and planner.path is None else 1.0
+        gain_scale += config.OUTER_TAPE_RECOVERY_GAIN * edge_recovery
         was_cornering = cornering.active
         turn = cornering.update(
             lane, car_link.telemetry, measured, turn_rate.source, elapsed,
@@ -594,8 +617,8 @@ def _run_drive(stop_event, script=None):
         else:
             # 2026-12-10 (user): at least MOVE_DUTY_MIN_PCT while driving; if stuck, push harder until it moves.
             left, right = stall_boost.apply(left, right, car_link.telemetry, elapsed)
-        if sharp_pass and max(left, right) > config.AVOID_TURN_DUTY_PCT:
-            scale = config.AVOID_TURN_DUTY_PCT / max(left, right)
+        if (sharp_pass or edge_recovery) and max(left, right) > duty_cap:
+            scale = duty_cap / max(left, right)
             left, right = left * scale, right * scale
         if planner.stop_reason:
             left = right = level = 0.0

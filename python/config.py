@@ -415,6 +415,11 @@ AVOID_TURN_DONE_RAD = 0.08   # heading tolerance before handing over to lane fol
 AVOID_TURN_DONE_LATERAL_CM = 2.0      # axle must also reach the planned passing position
 AVOID_TURN_RETURN_LOOKAHEAD_CM = 26.0  # aim back along the lane as lateral error closes
 AVOID_TURN_RETURN_RATE = 4.0          # maximum return turn-rate command change, rad/s²
+AVOID_TURN_REVERSAL_RAD = 0.14        # unwind toward neutral around small predicted overshoot
+OUTER_TAPE_DUTY_PCT = 74.0            # throttle cap at the outer tape during lane following
+OUTER_TAPE_LOOKAHEAD_CM = 15.0        # anticipate outward heading over this distance
+OUTER_TAPE_RECOVERY_SPAN_CM = 2.0    # distance over which to bring edge recovery up to full
+OUTER_TAPE_RECOVERY_GAIN = 0.8        # extra lane-centering gain at full edge recovery
 AVOID_PREFER_SIDE = "right"  # from the middle lane, pass on this side unless the box clearly sits on
                              # it (its position is more than AVOID_SIDE_MARGIN from the lane centre)
 AVOID_SIDE_MARGIN = 0.20     # lane widths. Below this the box counts as centred and the preference wins
