@@ -183,7 +183,7 @@ ESTOP_DISTANCE_CM = 15
 # --- Microcontroller link ---
 
 # --- IMU (BNO085) ---
-IMU_SOURCE = "off"           # Set to "pi" if the optional BNO085 is installed.
+IMU_SOURCE = "pi"            # Existing BNO085 on the Pi. Set to "off" if disconnected.
 IMU_I2C_BUS = 1  # 2026-12-13: moved SDA/SCL to pins 3/5 (hardware bus) while debugging; was 3              # /dev/i2c-3 = software I2C from dtoverlay=i2c-gpio (pi/README.md)
 IMU_ADDRESS = 0x4A
 IMU_RATE_HZ = 50             # how often the Pi polls the sensor

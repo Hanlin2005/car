@@ -76,10 +76,11 @@ Motor commands expire after 250 ms and each PWM refresh is a finite
 shield's ToF stop, light sensor and lamp outputs are unavailable with
 this wiring. Camera-based obstacle handling still runs in drive mode.
 
-The BNO085 is optional and off by default. To reuse the Pi's existing
+The BNO085 is enabled on bus 1. To reuse the Pi's existing
 hardware I²C setup, wire a 3.3 V-compatible breakout to SDA GPIO2
 (pin 3), SCL GPIO3 (pin 5) and common ground, install its driver
-dependencies, and set `IMU_SOURCE = "pi"` with `IMU_I2C_BUS = 1`.
+dependencies, and use `IMU_SOURCE = "pi"` with `IMU_I2C_BUS = 1`. Set
+`IMU_SOURCE = "off"` if the sensor is disconnected.
 
 The dashboard reads `drive-settings.json` and `hue-calibration.json`
 from the app directory if present. Copy those files from the existing
