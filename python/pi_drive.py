@@ -11,7 +11,7 @@ import steering
 
 # BCM numbers. Match the wiring table in pi/README.md.
 MOTOR_INPUTS = ((17, 27), (22, 25))  # forward, reverse
-ENCODER_INPUTS = ((5, 6, 1), (13, 19, -1))  # A, B, direction
+ENCODER_INPUTS = ((5, 6, 1), (13, 19, 1))  # A, B, direction
 PWM_HZ = 1000
 PWM_CYCLES = 150  # finite burst, so a stalled pump stops refreshing drive
 FEEDFORWARD_SLOPE = 0.95
