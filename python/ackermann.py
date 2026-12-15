@@ -50,7 +50,24 @@ def angle_for_fraction(turn_left):
 
 
 def us_for_angle(angle):
-    """The servo pulse for a wheel angle: the calibration table read backwards."""
+    """The servo pulse for a wheel angle: the calibration table read backwards, pushed past the
+    servo's dead zone around centre (2026-12-14, measured with the wheels free: no movement
+    within ~50 us left / ~70 us right of centre, so 3-5 deg requests did nothing and the car
+    drifted 6 cm before any correction). The offset tapers in over the first degree."""
+    us = _table_us(angle)
+    dead_left = getattr(steering, "STEER_DEADBAND_LEFT_US", 0.0)
+    dead_right = getattr(steering, "STEER_DEADBAND_RIGHT_US", 0.0)
+    if angle > 0:                      # left = lower pulse on this car
+        us -= dead_left * min(1.0, angle / 1.0)
+    elif angle < 0:
+        us += dead_right * min(1.0, -angle / 1.0)
+    # Never past the calibrated locks: with the offset a full-lock request reached the linkage's
+    # mechanical stop (1700) and the stalled servo jammed the car at a standstill (run 031646).
+    us = max(steering.SERVO_LEFT_US, min(steering.SERVO_RIGHT_US, us))
+    return steering.clamp_us(us)
+
+
+def _table_us(angle):
     angle = clamp_angle(angle)
     points = steering.WHEEL_ANGLE_POINTS          # pulse rising, angle falling
     if angle >= points[0][1]:

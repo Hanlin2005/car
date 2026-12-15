@@ -12,7 +12,7 @@ SERVO_MIN_US = 700
 SERVO_MAX_US = 1700
 SERVO_CENTER_US = 1310      # wheels straight. Driven on the floor 2026-12-08 (1375 pulled right 20 cm in 103 cm)
 SERVO_LEFT_US = 720         # full left lock. A LOWER pulse turns left on this car; travel is free down to 700 (2026-12-08).
-SERVO_RIGHT_US = 1680       # full right lock; the linkage hits its stop at about 1700 (2026-12-08)
+SERVO_RIGHT_US = 1600       # 2026-12-14: the new camera print sits in the wheel's way beyond this; the table reaches full right angle (-20.4 deg) at 1600 anyway. Was 1680 (stop at ~1700, 2026-12-08)
 
 SERVO_PIN = 18
 # Hardware PWM (needs the dtoverlay=pwm,pin=18,func=2 line in /boot/firmware/config.txt). GPIO18 is on
@@ -38,6 +38,8 @@ TRACK_CM = 13.97            # rear tyre centre to centre. OLD chassis value: mea
 MAX_STEER_LEFT_DEG = 26.1   # wheel angle at full left lock, from driven circles
 MAX_STEER_RIGHT_DEG = 20.4  # wheel angle at full right lock
 STEER_RATE_DEG_PER_S = 150.0  # the commanded angle changes no faster than this
+STEER_DEADBAND_LEFT_US = 40.0   # 2026-12-14: the wheels do not move within this much of SERVO_CENTER_US (left = lower pulse): a request is pushed past it (ackermann.us_for_angle)
+STEER_DEADBAND_RIGHT_US = 55.0  # same, right (higher pulse). Measured with the wheels free, new camera mount.
 
 # Manual driving and the tests give two wheel values: this much difference is full lock.
 STEER_FULL_DIFF_CMPS = 20.0

@@ -52,6 +52,9 @@ def _footprint(axle_x, axle_z, sin_h, cos_h):
             (axle_x + back*sin_h, axle_z + back*cos_h, config.CAR_LENGTH_CM / 2, config.CAR_WIDTH_CM / 2))
 
 
+CENTER_UPDATE_HEADING = 0.1   # rad; the box's centre is refined only while the car points this straight
+
+
 class PassObstacle:
     """Remember the obstacle's edges across the track and its distance along the lane."""
 
@@ -64,14 +67,29 @@ class PassObstacle:
         self.last_progress = time.monotonic()
         self.side_clear_frames = 0
         self.passed = False
+        self.being_passed = False     # set while it is the box the car is going round
 
     @staticmethod
     def _along_lane(obj, heading):
         return obj.forward_cm * math.cos(heading) - obj.lateral_cm * math.sin(heading)
 
     def matches(self, across, along):
-        return (abs(across - self.center) <= config.LANE_JUMP_CM
-                and abs(along - self.remaining) <= max(config.LANE_JUMP_CM, 0.15 * abs(self.remaining)))
+        """Whether a sighting at (across the track, along the lane) is this box.
+
+        2026-12-13 (replays of runs 183847 and 184550): the gates were a flat LANE_JUMP_CM each way,
+        and the box being passed never matched a single sighting during either pass. Sideways, a
+        heading error swings a sighting by about its range times the error (10 deg at 50 cm is 9 cm),
+        so that gate grows with range, capped short of the next lane. Along the lane, the first sighting
+        ranged the box at 116 cm when it stood at about 60 (a tape line hid its foot: a hidden foot
+        reads too FAR, never too near), so a nearer sighting is always this box; only a farther one
+        is held to the tolerance. Without that the tracker carried a 50 cm error through the whole
+        pass, and the real box re-entered the planner as a "second obstacle" beside the car.
+        """
+        swing = abs(along) * math.sin(config.MERGE_POSE_HEADING_GATE)
+        sideways = min(config.LANE_JUMP_CM + self.half_width + swing, 0.75 * config.LANE_WIDTH_TRUE_CM)
+        if abs(across - self.center) > sideways:
+            return False
+        return along - self.remaining <= max(config.LANE_JUMP_CM, 0.15 * abs(self.remaining))
 
     def update(self, lane, objects, wheel_cm, mapped=None, turn_rates=()):
         # The planner also has an odometer based on commanded speed. Only measured
@@ -90,21 +108,41 @@ class PassObstacle:
             if abs(step) > 0.01:
                 self.last_progress = time.monotonic()
         self.map_z = mapped.z if mapped is not None else None
-        if located and (mapped is None or mapped.corrected):
-            # Associate by position even if the tape detector changes the object's lane label.
-            # A clipped or unrelated blob must not move the remembered obstacle farther away.
+        # Associate by position even if the tape detector changes the object's lane label. With a
+        # pose this works on every frame (2026-12-13: waiting for a camera-corrected pose skipped the
+        # whole crossing, which is when the box goes by); without one it needs a located lane.
+        if mapped is not None or located:
+            anchored = mapped is None or mapped.corrected
+            # One sighting per frame, the one nearest the prediction: two boxes side by side (run
+            # 184550: a small one on the lane line 15 cm short of the big one) both match, and taking
+            # every match in turn handed the tracker to whichever came last.
+            best = None
             for obj in objects:
-                if obj.lane_pos is None or obj.forward_cm is None or obj.clipped:
+                # A clipped blob has no range (its foot is off the image), so it is not used here.
+                if obj.forward_cm is None or obj.clipped or (mapped is None and obj.lane_pos is None):
                     continue
-                across = obj.lane_pos * config.LANE_WIDTH_TRUE_CM
                 if mapped is not None:
                     across = mapped.x + obj.lateral_cm*math.cos(heading) + obj.forward_cm*math.sin(heading)
+                else:
+                    across = obj.lane_pos * config.LANE_WIDTH_TRUE_CM
                 along = self._along_lane(obj, heading)
                 if self.matches(across, along):
-                    self.half_width = max(self.half_width, obj.half_width_cm)
+                    cost = abs(along-self.remaining) + abs(across-self.center)
+                    if best is None or cost < best[0]:
+                        best = (cost, obj, across, along)
+            if best is not None:
+                _, obj, across, along = best
+                # The width scales with the range it was measured at, so it follows the sightings
+                # (the 116 cm first sighting made a 7.6 cm box 14 cm wide, and the car then read as
+                # touching a box it was passing with room to spare).
+                self.half_width += 0.35*(obj.half_width_cm-self.half_width)
+                # Sideways a sighting carries the heading error (range times the error), so the
+                # centre is refined only from a camera-anchored frame with the car near straight.
+                # Along the lane a sighting is good on any frame.
+                if anchored and abs(heading) <= CENTER_UPDATE_HEADING:
                     self.center += 0.2*(across-self.center)
-                    self.remaining += 0.35*(along-self.remaining)
-                    self.last_progress = time.monotonic()
+                self.remaining += 0.35*(along-self.remaining)
+                self.last_progress = time.monotonic()
 
         if time.monotonic() - self.last_progress > config.CAMERA_OBSTACLE_STALE_S:
             # With neither a matching sighting nor wheel travel there is no
@@ -146,12 +184,19 @@ class PassObstacle:
         return max(0.0, self.remaining - _half_car_width() * abs(math.sin(heading)))
 
 
-    def fits_path(self, path, lane_center, nearby):
+    def fits_path(self, path, lane_center, nearby, clearance=None):
         # Sample the same curve the follower and overlays will use. Continue
         # straight into the destination lane until the whole car is past the box.
+        # clearance: margin round every box (None = AVOID_CLEARANCE_CM).
         end = max(path.length, self.remaining + config.AVOID_RETURN_MARGIN_CM)
         track_width = config.LANE_COUNT * config.LANE_WIDTH_TRUE_CM
         obstacles = (self, *nearby)
+        # 2026-12-13 (replay of run 184550): the car sat 4 cm right of the outer lane's centre, its wheels
+        # over the red tape, and every path away from there was refused because the car's OWN starting
+        # footprint was outside the track. A path may not take the car farther out than it already is,
+        # give or take the first centimetres before the curve bites when the nose points outward.
+        overhang = 0.0
+        slack = config.LANE_JUMP_CM
         for i in range(math.ceil(end) + 1):
             s = path.s0 + i
             x = lane_center + path.offset_at(s) / lanepath.lane_scale()
@@ -162,9 +207,17 @@ class PassObstacle:
             axle_x, axle_z, _ = lanepath.wheel_section(x, i, sin_h, cos_h)
             for cx, cz, half_length, half_width in _footprint(axle_x, axle_z, sin_h, cos_h):
                 extent = half_length*abs(sin_h) + half_width*abs(cos_h)
-                if cx - extent < 0 or cx + extent > track_width:
+                outside = max(0.0, extent - cx, cx + extent - track_width)
+                if i == 0:
+                    overhang = max(overhang, outside)
+                elif outside > overhang + slack:
                     return False
-                if any(not o._rectangle_clear(cx, cz, sin_h, cos_h, half_length, half_width)
+                # The extra clearance is for boxes ahead; one within a car length (being passed, beside
+                # the car: run 083816, face 1-2 cm ahead of the camera) already sits closer than that and
+                # cannot be helped by any curve.
+                if any(not o._rectangle_clear(cx, cz, sin_h, cos_h, half_length, half_width,
+                                              clearance if (o.remaining > config.CAR_LENGTH_CM
+                                                            and not getattr(o, "being_passed", False)) else None)
                        for o in obstacles):
                     return False
         return True
@@ -194,7 +247,10 @@ class PassObstacle:
 
     def _rectangle_clear(self, cx, cz, s, c, half_length, half_width, clearance=None):
         clearance = config.AVOID_CLEARANCE_CM if clearance is None else clearance
-        depth = max(0., config.AVOID_RETURN_MARGIN_CM - config.CAR_LENGTH_CM)
+        # How far the obstacle reaches back from the face the camera saw. The camera cannot see its
+        # length; OBSTACLE_DEPTH_CM is the longest piece on the course (2026-12-14: mixed barriers).
+        depth = max(0., config.AVOID_RETURN_MARGIN_CM - config.CAR_LENGTH_CM,
+                    getattr(config, "OBSTACLE_DEPTH_CM", 0.0))
         dx = self.center - cx
         dz = self.remaining + depth/2 - cz
         for ax, az in ((1.,0.), (0.,1.), (c,-s), (s,c)):
@@ -209,6 +265,7 @@ class Planner:
     def __init__(self):
         self.state = IDLE
         self.change_direction = None   # "left" or "right" during CHANGE_LANE
+        self.change_lanes = 1          # lanes this change crosses (2: across a blocked lane into a free one)
         self.phase = None              # "shift" or "settle" during CHANGE_LANE
         self.lane_index = config.START_LANE
         self.left_available = False
@@ -247,6 +304,10 @@ class Planner:
         self._jump_frames = 0          # consecutive frames the centre has read as the new pair
         self._blind_since = None       # when the camera last stopped seeing any tape mid-change
         self._return_blocked = False   # the merge back was refused for a box in the way (printed once)
+        self._no_way_said = None       # last 'no plan round the obstacle' reason printed
+        self._avoid_hits = 0           # consecutive frames with an obstacle in this lane (first avoidance)
+        self._blocked_latch = False    # parked for an obstacle: stay until the way is seen clear
+        self._clear_frames = 0
         self._odom = 0.0
         self.path = None               # lanepath.LanePath during a lane change (LANE_CHANGE_PATH)
         self._lane = None              # this frame's LaneInfo
@@ -254,12 +315,15 @@ class Planner:
 
     def start(self):
         self.state = FOLLOW_LANE
+        self._blocked_latch = False
+        self._clear_frames = 0
         self.short_pass = False
         self.turn = None
         self.tight = False
         self.hold_offset = self.turn_command = 0.0
         self.lane_index = config.START_LANE
         self.change_direction = None
+        self.change_lanes = 1
         self.phase = None
         self._hold = False
         self.relock = False
@@ -307,8 +371,22 @@ class Planner:
         # While the camera sees an object, its actual edges take precedence over
         # a lane label. This also covers a newly seen or as-yet unassigned object.
         corridor = _half_car_width() + config.AVOID_CLEARANCE_CM
-        visible_front = min((o.forward_cm for o in objects if o.forward_cm is not None
-                             and abs(o.lateral_cm) <= corridor + o.half_width_cm), default=INF)
+        # A blob cut off at a side edge of the image (not the bottom) is 28 deg off-axis with an unknown
+        # range; it cannot be dead ahead (2026-12-13 run 193143: a chair off the track read 12 cm).
+        # ... unless it is big: a box under the nose fills the lower picture and touches a side edge too
+        # (2026-12-14 run 082546: an 80x156 px box at 16 cm was dropped as "clipped", the car saw nothing,
+        # released its wait and pushed the box along).
+        near_area = getattr(config, "OBSTACLE_NEAR_AREA_PX", 3000)
+        ranged = [o for o in objects if o.forward_cm is not None
+                  and (not o.clipped or o.clipped_bottom or o.area >= near_area)]
+        # 2026-12-14 run 085534: two boxes on the lane lines either side (the gate is 19 cm, the wheels
+        # span 16.5) read with their edges 0.05 cm inside the wheel line, widths over-read ~2 cm close
+        # up, and parked the car between them. Like the avoidance trigger, allow the camera's lateral
+        # error (5 % of the range, at most AVOID_LATERAL_ERR_MAX_CM) before a box counts as in front.
+        visible_front = min((o.forward_cm for o in ranged
+                             if abs(o.lateral_cm) - o.half_width_cm
+                             <= corridor - min(config.AVOID_LATERAL_ERR_FRAC * o.forward_cm,
+                                               getattr(config, "AVOID_LATERAL_ERR_MAX_CM", 3.0))), default=INF)
         wheel_cm = self._odom if wheel_cm is None else wheel_cm
         pass_front = INF
         if self.pass_obstacle is not None and not self.pass_obstacle.passed:
@@ -322,8 +400,8 @@ class Planner:
                 # camera_front by lane. But anything the camera sees dead ahead, inside the
                 # car's own width, still stops the car (2026-12-05: a pass that only reached
                 # the lane line drove into the box it was ignoring).
-                visible_front = min((o.forward_cm for o in objects if o.forward_cm is not None
-                                     and abs(o.lateral_cm) <= _half_car_width()), default=INF)
+                visible_front = min((o.forward_cm for o in ranged
+                                     if abs(o.lateral_cm) <= _half_car_width()), default=INF)
         self.front = min(self.front, visible_front, pass_front)
         self.approach_distance = self.front
         if (self.pass_obstacle is not None and not self.pass_obstacle.passed
@@ -350,8 +428,13 @@ class Planner:
 
         if (self.pass_obstacle is not None and not self.pass_obstacle.passed
                 and self.front <= config.ESTOP_DISTANCE_CM):
-            self._fail("insufficient obstacle clearance")
-            return self.state, 0.0, 0.0
+            # 2026-12-13: a camera blob cut off at the image edge cannot give a range (the red tape under
+            # the car read as a box 11 cm ahead). Only the lidar, the tracked box and whole blobs stop us here.
+            whole_front = min((o.forward_cm for o in objects if o.forward_cm is not None and not o.clipped
+                               and abs(o.lateral_cm) <= corridor + o.half_width_cm), default=INF)
+            if min(obstacles.front, pass_front, whole_front) <= config.ESTOP_DISTANCE_CM:
+                self._fail("insufficient obstacle clearance")
+                return self.state, 0.0, 0.0
 
         # Safety first. A missing lane is handled by LaneFollower: it drives
         # straight through short gaps and stops after LANE_LOST_TIMEOUT_S.
@@ -391,6 +474,24 @@ class Planner:
                    and self.front <= config.AVOID_BLOCKED_STOP_CM)
         if blocked and not self._blocked:
             print(f"Waiting: obstacle {self.front:.0f} cm ahead and no free lane to go around it.")
+        # 2026-12-14 run 025541: a box dropped 26 cm ahead parked the car, then its foot left the camera's
+        # view (below ~30 cm nothing ranges it), the front distance went to infinity, the wait released
+        # and the car crept into it, lost the lane and drove on one-line scraps. Once parked for an
+        # obstacle, stay parked until the camera has shown a clean lane (both tapes) with nothing in the
+        # corridor for BLOCKED_RELEASE_FRAMES frames in a row.
+        if blocked:
+            self._blocked_latch = True
+            self._clear_frames = 0
+        elif self._blocked_latch and self.state in (FOLLOW_LANE, SLOW):
+            clean = (lane is not None and lane.lane_confirmed and lane.left_lane_exists
+                     and lane.right_lane_exists and self.front > config.AVOID_BLOCKED_STOP_CM
+                     and visible_front > config.AVOID_BLOCKED_STOP_CM)
+            self._clear_frames = self._clear_frames + 1 if clean else 0
+            if self._clear_frames >= getattr(config, "BLOCKED_RELEASE_FRAMES", 12):
+                self._blocked_latch = False
+                print("Way ahead clear again: driving on.")
+            else:
+                blocked = True
         self._blocked = blocked
         if blocked:
             self.state = STOP
@@ -416,7 +517,7 @@ class Planner:
     def _path_lane(self):
         """The lane the car is driving into: the destination during a change."""
         if self.state == CHANGE_LANE and self.change_direction:
-            return self.lane_index + (-1 if self.change_direction == "left" else 1)
+            return self.lane_index + (-1 if self.change_direction == "left" else 1) * self.change_lanes
         return self.lane_index
 
     def _camera_front(self):
@@ -424,7 +525,12 @@ class Planner:
         return hit[0] if hit else INF
 
     def _secondary_front(self, objects, corridor, wheel_cm, obstacle_frame):
-        """Keep a close second obstacle in range even below the camera's view."""
+        """Keep a close second obstacle in range even below the camera's view.
+
+        The box being passed is kept out of here by PassObstacle.matches. 2026-12-13: all four false
+        "second obstacle" stops that day were that box re-entering because matches() never fired (see
+        its docstring); the range and clearance guards below stayed as cheap checks on a stray blob.
+        """
         primary = self.pass_obstacle
         lane = self._lane
         pose = self.mapped
@@ -451,10 +557,16 @@ class Planner:
                     across = INF
                 if primary.matches(across, primary._along_lane(obj, heading)):
                     continue
-            if any(abs(f - obj.forward_cm) <= 2 * config.LANE_JUMP_CM and abs(x - obj.lateral_cm) <= 2 * config.LANE_JUMP_CM
-                   for f, x in self._second_before):
+            # 2026-12-13: a blob cut off at the image edge cannot give a range (the box being
+            # passed slides to the edge mid-turn and reads as a few cm away); never let it stop us.
+            if not obj.clipped and any(
+                    abs(f - obj.forward_cm) <= 2 * config.LANE_JUMP_CM and abs(x - obj.lateral_cm) <= 2 * config.LANE_JUMP_CM
+                    for f, x in self._second_before):
                 front = min(front, obj.forward_cm)
-            if (not obj.clipped and obj.lane_index == path_lane and obj.forward_cm < config.AVOID_DISTANCE_CM
+            # 2026-12-13: a box first seen closer than the forward clearance is the one beside us, not a
+            # new one (run 184550: it became a phantom 37 cm obstacle that parked the car).
+            if (not obj.clipped and obj.lane_index == path_lane
+                    and config.AVOID_FORWARD_CLEARANCE_CM <= obj.forward_cm < config.AVOID_DISTANCE_CM
                     and (candidate is None or obj.forward_cm < candidate.forward_cm)):
                 candidate = obj
 
@@ -472,10 +584,22 @@ class Planner:
             range_delta = candidate.forward_cm - self._next_distance(wheel_cm)
             if previous is None and not self._seen_before(candidate, wheel_cm, path_lane):
                 pass                      # one sighting: wait for a second that agrees
-            elif (previous is None or range_delta < 0 or (
-                    range_delta <= config.LANE_JUMP_CM
-                    and abs(candidate.lateral_cm - previous[0].lateral_cm) <= config.LANE_JUMP_CM)):
+            # 2026-12-13: a remembered box may only come closer by about what the car drove since it was
+            # seen. Run 183847: the box being passed was labelled lane 2 for one frame at 20 cm and
+            # replaced the real second box (81 cm); the countdown then stopped the car for nothing.
+            elif (previous is None or (
+                    -2 * config.LANE_JUMP_CM <= range_delta <= config.LANE_JUMP_CM
+                    and abs(candidate.lateral_cm - previous[0].lateral_cm) <= 2 * config.LANE_JUMP_CM)):
                 self._next_obstacle = (candidate, wheel_cm, path_lane)
+        # 2026-12-13: a remembered box that should still be in view (not yet under the camera's edge) but
+        # is not where the camera looks this frame is forgotten; the memory is for boxes below the view.
+        if fresh_frame and self._next_obstacle is not None:
+            remembered = self._next_distance(wheel_cm)
+            nearest = min((o.forward_cm for o in objects
+                           if o.forward_cm is not None and o.lane_index == path_lane), default=INF)
+            if (remembered >= config.AVOID_FORWARD_CLEARANCE_CM
+                    and nearest > remembered + 3 * config.LANE_JUMP_CM):
+                self._next_obstacle = None
         return min(front, self._next_distance(wheel_cm))
 
     def _seen_before(self, candidate, wheel_cm, path_lane):
@@ -496,7 +620,15 @@ class Planner:
     def _lane_clear(self, index):
         """No camera obstacle close ahead in that lane."""
         hit = self.ahead.get(index)
-        return hit is None or hit[0] > config.AVOID_LANE_BLOCKED_CM
+        if hit is None or hit[0] > config.AVOID_LANE_BLOCKED_CM:
+            return True
+        # 2026-12-13: the box being passed sits a few cm "ahead" beside the car's nose until it leaves
+        # view. Once the car is alongside it, it must not keep its own lane blocked (run 183847 could
+        # not merge back left although the gap was there). Only a hit within a car length counts as it.
+        box = self.pass_obstacle
+        return (box is not None and not box.passed and index == self.home_lane
+                and box.remaining <= config.CAR_LENGTH_CM
+                and hit[0] <= config.CAR_LENGTH_CM + 2 * config.LANE_JUMP_CM)
 
     def _consider_avoid(self, objects, obstacles, wheel_cm, now):
         """An obstacle in this lane closer than AVOID_DISTANCE_CM: pick a side."""
@@ -514,8 +646,33 @@ class Planner:
         requested = config.LANE_CHANGE_LENGTH_CM / max(config.MERGE_SHARPNESS, 0.1)
         horizon = max(config.AVOID_DISTANCE_CM, requested + config.AVOID_FORWARD_CLEARANCE_CM)
         if hit is None or hit[0] >= horizon:
+            self._avoid_hits = 0
             return
         forward, lane_pos = hit
+        if next_obstacle is None:
+            # 2026-12-14 run 024403: a box on the line between lanes 1 and 2, 1.2-1.7 m out, flickered
+            # into lane 1 for a frame and the car merged away from it. Far out, one pixel is over half a
+            # centimetre sideways. Beyond AVOID_DECIDE_CM a box near a lane line is left for later (there
+            # is still room to decide at 1.1 m), and the first avoidance needs AVOID_CONFIRM_FRAMES
+            # in-lane sightings in a row.
+            # How far the box reaches into the strip the car sweeps, against the sideways uncertainty
+            # of a sighting at that range (AVOID_LATERAL_ERR_FRAC of the range): a box a hand's width
+            # inside the next lane read as straddling the line at 1.2 m.
+            seen = next((o for o in objects if o.forward_cm == forward), None)
+            if lane_pos is not None and seen is not None:
+                across = lane_pos * config.LANE_WIDTH_TRUE_CM
+                centre = (self.lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
+                strip = _half_car_width() + config.AVOID_CLEARANCE_CM
+                if across >= centre:
+                    intrusion = (centre + strip) - (across - seen.half_width_cm)
+                else:
+                    intrusion = (across + seen.half_width_cm) - (centre - strip)
+                if intrusion < getattr(config, "AVOID_LATERAL_ERR_FRAC", 0.03) * forward:
+                    self._avoid_hits = 0
+                    return
+            self._avoid_hits += 1
+            if self._avoid_hits < getattr(config, "AVOID_CONFIRM_FRAMES", 3):
+                return
         sides = []
         if self.left_available:
             sides.append("left")
@@ -530,8 +687,8 @@ class Planner:
         sides = [side for side in ordinary_sides
                  if self.ahead.get(self.lane_index + (-1 if side == "left" else 1), (INF,))[0] > clear_until]
         if next_obstacle is None:
-            obj = next((o for o in objects if o.lane_index == self.lane_index
-                        and o.forward_cm == forward and o.lane_pos is not None), None)
+            # The hit may be a box filed under this lane by its width (modes: ahead), so match by range.
+            obj = next((o for o in objects if o.forward_cm == forward and o.lane_pos is not None), None)
         if obj is None or obj.lane_pos is None or (self._lane is None and self.mapped is None):
             return
         heading = self._lane.heading if self._lane is not None else self.mapped.heading
@@ -545,11 +702,22 @@ class Planner:
                 if (side not in sides and 0 <= destination < config.LANE_COUNT and destination in self.ahead
                         and distance > config.SIDE_CLEAR_DISTANCE_CM):
                     weave_sides.append(side)
-        if not sides and not weave_sides:
-            if ordinary_sides and next_obstacle is None:
-                self._fail("neighbouring lanes blocked alongside obstacle")
+        # 2026-12-13 (user, run 194052): the next lane blocked beside us but the lane beyond it free. Cross
+        # both in one curve, if the sweep clears every known box; the ordinary and weave moves come first.
+        double_sides = []
+        if self.mapped is not None and self._lane is not None and self._lane.lane_confirmed:
+            for side, sign, distance in (("left", -1, obstacles.left), ("right", 1, obstacles.right)):
+                far = self.lane_index + 2 * sign
+                # Also a fallback for a side that looks open but whose one-lane curve does not fit (two
+                # boxes side by side merge into one wide blob labelled the far one's lane).
+                if (0 <= far < config.LANE_COUNT
+                        and distance > config.SIDE_CLEAR_DISTANCE_CM and self._lane_clear(far)
+                        and self.ahead.get(far, (INF,))[0] > clear_until):
+                    double_sides.append(side)
+        if not sides and not weave_sides and not double_sides:
+            self._no_way(f"no free lane beside the obstacle {forward:.0f} cm ahead")
             return
-        choices = sides + weave_sides
+        choices = sides + weave_sides + double_sides
         if len(sides) == 2:
             # Pass on the side the obstacle is not on, when it clearly sits
             # on one side; a box near the lane centre takes the preferred
@@ -564,28 +732,62 @@ class Planner:
                 direction = getattr(config, "AVOID_PREFER_SIDE", "right")
         else:
             direction = choices[0]
+
+        def is_next_box(other):
+            """Whether this sighting is the remembered next box itself, not a further obstacle."""
+            if next_obstacle is None or other.lane_index != self.lane_index:
+                return False
+            if abs(other.lateral_cm - obj.lateral_cm) > config.LANE_JUMP_CM:
+                return False
+            if other.clipped:
+                # A clipped blob has no range, so it can only be the next box when that box is close
+                # enough to run off the image. 2026-12-13 (replay of run 184550): the box beside the
+                # car, clipped at the edge, was taken for a sighting of the box 90 cm ahead and left
+                # out of the sweep for the way back.
+                return forward <= config.AVOID_FORWARD_CLEARANCE_CM + config.LANE_JUMP_CM
+            return abs(other.forward_cm - forward) <= config.LANE_JUMP_CM
+
         nearby = [PassObstacle(other, heading, wheel_cm) for other in objects
                   if other.lane_pos is not None and other.forward_cm is not None and other is not obj
-                  and (next_obstacle is None or other.lane_index != self.lane_index
-                       or abs(other.lateral_cm - obj.lateral_cm) > config.LANE_JUMP_CM
-                       or (not other.clipped and abs(other.forward_cm - forward) > config.LANE_JUMP_CM))]
+                  and not is_next_box(other)]
         if self.pass_obstacle is not None and not self.pass_obstacle.passed:
+            # The box being passed is beside the car already; the sweep only keeps the tail out of it
+            # (2026-12-14 run 084424: tracked a few cm ahead live, it got the two-lane extra clearance
+            # and the crossing was refused by a hair, so the sharp one-lane pass went instead).
+            self.pass_obstacle.being_passed = True
             nearby.append(self.pass_obstacle)
         # Recheck the first box as well when a new avoidance starts before it is fully behind.
-        for side in (direction, *(side for side in choices if side != direction)):
-            if side in weave_sides:
+        # One side can carry several plans (a weave into the next lane and a two-lane crossing past it);
+        # the preferred side's plans come first, in the order ordinary, weave, two lanes.
+        # 2026-12-14 run 083816: the sharp one-lane pass was taken past a box on the lane line, aiming at
+        # the far edge of the next lane, and under-delivered by 11 cm; the two-lane crossing was the clean
+        # answer. Order: gentle one-lane curve, weave, two-lane crossing, and only then the sharp pass.
+        plans = ([(side, "change") for side in sides] + [(side, "weave") for side in weave_sides]
+                 + [(side, "double") for side in double_sides] + [(side, "sharp") for side in sides])
+        plans = [p for p in plans if p[0] == direction] + [p for p in plans if p[0] != direction]
+        lanes = 1
+        chosen = None
+        for side, mode in plans:
+            if mode == "weave":
                 path = None
                 turn = self._plan_weave(side, box, nearby)
+            elif mode == "double":
+                path = self._plan_change(side, box, nearby, lanes=2)
+                turn = None
+            elif mode == "sharp":
+                path = None
+                turn = self._plan_turn(side, box, nearby)
             else:
                 path = self._plan_change(side, box, nearby)
-                turn = None if path is not None else self._plan_turn(side, box, nearby)
+                turn = None
             if path is not None or turn is not None:
                 direction = side
+                chosen = mode
+                lanes = 2 if mode == "double" else 1
                 break
         else:
-            if next_obstacle is None and sides:
-                self._fail(f"cannot pass the obstacle {box.remaining:.0f} cm ahead: "
-                           + ("no gyro pose" if self.mapped is None else f"no clear path on the {direction}"))
+            self._no_way(f"cannot pass the obstacle {box.remaining:.0f} cm ahead: "
+                         + ("no gyro pose" if self.mapped is None else f"no clear path on the {direction}"))
             return
 
         if self.home_lane is None:
@@ -593,7 +795,7 @@ class Planner:
         self.avoiding = True
         self.pass_obstacle = box
         self._next_obstacle = None
-        if direction in weave_sides:
+        if chosen == "weave":
             destination = self.lane_index + int(turn.side)
             next_box = min((other for other in objects if other.lane_index == destination
                             and other.forward_cm is not None and not other.clipped),
@@ -608,8 +810,20 @@ class Planner:
         self.short_pass = turn is not None
         self.hold_offset = self.turn_command = 0.0
         shape = f"sharp turn of {math.degrees(turn.angle):.0f} deg" if turn else f"{path.length:.0f} cm path"
+        if lanes == 2:
+            shape += " across two lanes"
         print(f"Avoiding {direction}: {shape}, obstacle {box.remaining:.0f} cm ahead")
-        self._begin_change(now, direction)
+        self._begin_change(now, direction, lanes)
+
+    def _no_way(self, reason):
+        """No plan round the obstacle this frame. 2026-12-13: this used to stop the car for good
+        ("cannot pass ...", a page click to go on) even 100 cm out. Now it is said once and the car
+        carries on slowing; AVOID_BLOCKED_STOP_CM parks it short of the box, and every frame from
+        there is a fresh chance (a box's range settles, a lane clears, a two-lane crossing fits)."""
+        key = "".join(ch for ch in reason if not ch.isdigit())
+        if key != self._no_way_said:
+            print(f"Waiting for a way round: {reason}")
+            self._no_way_said = key
 
     def _finish_avoidance(self):
         self.avoiding = False
@@ -731,9 +945,10 @@ class Planner:
                 self._return_blocked = False
         self._begin_change(now, direction)
 
-    def _begin_change(self, now, direction):
+    def _begin_change(self, now, direction, lanes=1):
         self.state = CHANGE_LANE
         self.change_direction = direction
+        self.change_lanes = lanes
         self.phase = "turn_out" if self.turn else "shift"
         self._turn_odom = None
         self._phase_t0 = now
@@ -745,18 +960,25 @@ class Planner:
         self.left_available = False
         self.right_available = False
 
-    def _plan_change(self, direction, obstacle=None, nearby=()):
+    def _plan_change(self, direction, obstacle=None, nearby=(), lanes=1):
         sign = -1 if direction == "left" else 1
-        length = config.LANE_CHANGE_LENGTH_CM / max(config.MERGE_SHARPNESS, 0.1)
+        # Twice the width at the same peak curvature needs sqrt(2) the length (the curve's bend goes
+        # as width over length squared). The two-lane escape takes at least LANE_CHANGE_DOUBLE_SHARPNESS:
+        # the gentle one-lane merge (Merge 1.0, 75 cm) made it 106 cm long and it never had the room
+        # (2026-12-14 run 021308: a wall across two lanes seen at 105 cm, parked at 40).
+        sharpness = max(config.MERGE_SHARPNESS, 0.1)
+        if lanes > 1:
+            sharpness = max(sharpness, getattr(config, "LANE_CHANGE_DOUBLE_SHARPNESS", sharpness))
+        length = config.LANE_CHANGE_LENGTH_CM / sharpness * math.sqrt(lanes)
         lane = self._lane
         x0 = lane.offset if lane is not None else 0.0
-        x1 = sign * config.LANE_WIDTH_CM
+        x1 = sign * config.LANE_WIDTH_CM * lanes
         heading = 0.0
         center = (self.lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
         # 2026-12-10 23:55: the camera's distance to the next lane's middle read 15-20 cm (median 17) on the mat
         # with the measured horizon, against 19.05 real (far lines sit near the image edge), so every curve was
         # planned 2-4 cm short and the car turned in a second time. MERGE_SHIFT_FULL_LANE plans one lane width.
-        if lane is not None and not getattr(config, "MERGE_SHIFT_FULL_LANE", 0):
+        if lanes == 1 and lane is not None and not getattr(config, "MERGE_SHIFT_FULL_LANE", 0):
             current = lane.lane_map.get(self.lane_index)
             destination = lane.lane_map.get(self.lane_index + sign)
             if current and current.observed and destination and destination.observed:
@@ -779,10 +1001,19 @@ class Planner:
         # The gentle curve is used at its full length only: it must be across one camera-to-axle
         # length plus clearance before the box. A shortened one is sharper than the pursuit
         # steering can follow, so a closer box gets the sharp turn instead (_plan_turn).
-        if obstacle.remaining - config.CORNER_CAMERA_TO_AXLE_CM - config.AVOID_CLEARANCE_CM < normal_length:
+        room = obstacle.remaining - config.CORNER_CAMERA_TO_AXLE_CM - config.AVOID_CLEARANCE_CM
+        if room < normal_length:
             return None
+        clearance = None
+        if lanes > 1:
+            # 2026-12-14 run 021755: the 66 cm two-lane S was driven 7-8 cm wide of its plan (heading
+            # 35-39 deg) and the car's corner caught the wall's box while leaving the middle lane. Use
+            # the room there is, up to the one-lane Merge's gentleness, and sweep with more clearance.
+            longest = normal_length * getattr(config, "LANE_CHANGE_DOUBLE_STRETCH", 1.3)
+            normal_length = max(normal_length, min(room - config.CAR_LENGTH_CM, longest))
+            clearance = getattr(config, "LANE_CHANGE_DOUBLE_CLEARANCE_CM", config.AVOID_CLEARANCE_CM)
         path = lanepath.LanePath(self._odom, x0, x1, normal_length, heading)
-        return path if obstacle.fits_path(path, center, nearby) else None
+        return path if obstacle.fits_path(path, center, nearby, clearance) else None
 
     def _pass_target(self, direction, obstacle, lane_index=None):
         """Where the car's centre has to end up to pass on this side, in cm across the track
@@ -1002,7 +1233,7 @@ class Planner:
                 # single frame (run 2026-11-22 21:04) and relocking on that
                 # left the car between lanes. Need LANE_JUMP_FRAMES in a row.
                 if self.path is not None:
-                    destination = self.lane_index + int(sign)
+                    destination = self.lane_index + int(sign) * self.change_lanes
                     if self.mapped is None:
                         destination_seen = lane.lane_confirmed and lane.lane_index == destination
                     else:
@@ -1067,7 +1298,7 @@ class Planner:
             ramp = min(1.0, (now - self._phase_t0) / max(ramp_s, 1e-3))
             return self.state, self._change_speed(obstacles), sign * config.LANE_WIDTH_CM * ramp
 
-        destination = self.lane_index + int(sign)
+        destination = self.lane_index + int(sign) * self.change_lanes
         offset = 0.0
         # 2026-12-10 (user: after a merge the wheel on the side it came from rides on the yellow, every
         # time): the car is ~16.5 cm across the wheels in a 19 cm lane, so "done" within 5-6 cm left a wheel
@@ -1123,7 +1354,8 @@ class Planner:
             handover_cm = max(handover_cm, getattr(config, "MERGE_SETTLE_MAX_CM", handover_cm))
         if settled or (path_complete and in_lane
                        and self._odom - self._settle_from >= handover_cm):
-            self.lane_index += int(sign)
+            self.lane_index += int(sign) * self.change_lanes
+            self.change_lanes = 1
             self.change_direction = None
             self.phase = None
             self._last_offset = None
@@ -1161,7 +1393,7 @@ class Planner:
                 and self.change_direction is not None):
             sign = -1 if self.change_direction == "left" else 1
             start = (self.lane_index + 0.5) * config.LANE_WIDTH_TRUE_CM
-            if sign * (self.mapped.x - start) > config.LANE_WIDTH_TRUE_CM / 2:
+            if sign * (self.mapped.x - start) > self.change_lanes * config.LANE_WIDTH_TRUE_CM / 2:
                 return "check2"
         return "off"
 
@@ -1207,5 +1439,6 @@ class Planner:
         self.state = STOP
         self.phase = None
         self.change_direction = None
+        self.change_lanes = 1
         self._last_offset = None
         self.path = None

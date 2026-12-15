@@ -33,6 +33,7 @@ class Obstacle:
     lane_index: int = None   # 0 = leftmost lane; None if unknown
     half_width_cm: float = 0.0  # half the blob width projected onto the floor
     clipped: bool = False      # a cropped box cannot give a reliable new range
+    clipped_bottom: bool = False  # it reaches the bottom of the image, so it may really be under the nose
 
 
 class ObstacleDetector:
@@ -145,9 +146,13 @@ class ObstacleDetector:
                 lane_pos = car_pos + across / config.LANE_WIDTH_TRUE_CM
                 if -0.2 <= lane_pos <= config.LANE_COUNT + 0.2:
                     lane_index = int(min(config.LANE_COUNT - 1, max(0, math.floor(lane_pos))))
-            clipped = x == 0 or x + bw == w or y + bh == h
+            # A blob cut off at a SIDE edge has neither a range nor a lateral position worth using
+            # (2026-12-13 run 193143: an orange chair off the track entered the left edge mid-weave,
+            # ranged 12 cm at 28 deg off-axis, i.e. "inside the car's width", and stopped the car).
+            clipped_bottom = y + bh == h
+            clipped = x == 0 or x + bw == w or clipped_bottom
             found.append(Obstacle(x, y, bw, bh, area, forward, lateral, lane_pos, lane_index,
-                                  half_width, clipped))
+                                  half_width, clipped, clipped_bottom))
         self.debug = {
             "frame": [int(w), int(h), str(frame.dtype)],
             "mask_px": int(cv2.countNonZero(mask)),
@@ -183,7 +188,12 @@ class ObstacleDetector:
             part = cv2.inRange(below, np.array(lo, np.uint8), np.array(hi, np.uint8))
             base = part if base is None else cv2.bitwise_or(base, part)
         broken = np.nonzero((base > 0).mean(axis=1) < 0.5)[0]
-        return row + (int(broken[0]) if broken.size else base.shape[0])
+        extra = int(broken[0]) if broken.size else base.shape[0]
+        # 2026-12-13 (measured on the mat): the bright orange boxes are already whole in the blob, and
+        # their lit face reflects on the glossy mat as saturated orange, so this walk ran 10 rows into
+        # the reflection and halved a 56 cm range (which also halves the sideways offset and moved a
+        # middle-lane box into the car's lane). A few rows still cover a dark foot.
+        return row + min(extra, int(getattr(config, "OBSTACLE_BASE_MAX_ROWS", 3)))
 
     def _wood_beside(self, frame, x, y, bw, bh):
         """The larger share, left or right of a blob, of pixels that are orange or brown at any brightness."""

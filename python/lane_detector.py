@@ -262,6 +262,8 @@ class LaneDetector:
                 violet_mask = np.where(keep[labels], 255, 0).astype(np.uint8)
         reds = self._tape_lines(red_mask, roi_top)
         yellows = self._tape_lines(yellow_mask, roi_top)
+        if getattr(config, "LANE_SHARED_VANISHING", 0):
+            reds, yellows = self._share_vanishing_point(reds, yellows, h)
 
         y_bot = h - 1
         left, right, lane_kind = self._choose_pair(reds, yellows, y_bot, w)
@@ -750,7 +752,13 @@ class LaneDetector:
         # Second sample well below the horizon, where the mapping is stable.
         y_far = max(roi_top + 0.2 * (y_bot - roi_top), horizon + 0.12 * (y_bot - horizon))
         out = []
+        min_span = getattr(config, "LANE_MIN_SPAN_ROWS", 0)
         for lines, color in ((reds, "red"), (yellows, "yellow")):
+            # 2026-12-14: a stub (a tape's fat near end against the image edge, fitted on its own over a
+            # dozen rows) is not a tape of its own while a long line of the colour is in view; put on the
+            # floor it took a slot and the lane flipped between it and the real pair (see _choose_pair).
+            if any(l.y_bottom - l.y_top >= min_span for l in lines):
+                lines = [l for l in lines if l.y_bottom - l.y_top >= min_span]
             for line in lines:
                 near = self._to_floor(line.x_at(y_bot), y_bot, w, h, pose)
                 far = self._to_floor(line.x_at(y_far), y_far, w, h, pose)
@@ -1095,23 +1103,64 @@ class LaneDetector:
         h, w = m.shape
         widest = config.LANE_TAPE_MAX_WIDTH_PX
 
-        def middles(a):
+        def middles(a, clip_edges):
             """(row, middle column) of each run of True in each row of a, 2..widest long."""
             step = np.diff(np.pad(a, ((0, 0), (1, 1))).astype(np.int8), axis=1)
             rows, starts = np.nonzero(step == 1)
             ends = np.nonzero(step == -1)[1]
             width = ends - starts
             thin = (width >= 2) & (width <= widest)
+            if clip_edges:
+                # 2026-12-14: a run cut off by the side of the picture has its middle well inside the
+                # true tape centre. In the outer lane the near red band ran off the right edge and its
+                # middles pulled the fitted line flat; extrapolated to the car's row it read the car
+                # 3-4 cm nearer the middle than it was. Such runs are not centreline samples.
+                thin &= (starts > 0) & (ends < a.shape[1])
             return rows[thin], (starts[thin] + ends[thin] - 1) / 2.0
 
-        ry, rx = middles(m)
-        cx, cy = middles(m.T)          # along columns: (column, middle row)
+        ry, rx = middles(m, True)
+        cx, cy = middles(m.T, False)   # along columns: (column, middle row); the bottom edge is the near limit, not a cut
+
         ys = np.concatenate([ry.astype(float), cy])
         xs = np.concatenate([rx, cx.astype(float)])
         # A row run and a column run often find the same pixel: keep one sample per pixel.
         key = np.round(ys).astype(np.int64) * (w + 1) + np.round(xs).astype(np.int64)
         _key, first = np.unique(key, return_index=True)
         return ys[first] + roi_top, xs[first]
+
+    def _share_vanishing_point(self, reds, yellows, h):
+        """2026-12-14: on a straight course every tape is parallel, so all of them meet at one point on
+        the horizon. The longest fitted line fixes that point; any line much shorter than it (its near
+        part cut off by the image edge, a stretch hidden by a box) keeps only its sideways position
+        (its samples' centroid) and takes its direction from that point. A short fit extrapolated to
+        the car's row magnified any slope error into centimetres: in the outer lane the clipped red
+        tape read the car 3-4 cm nearer the middle than it was, and it sat on the tape.
+        Off (LANE_SHARED_VANISHING 0) the lines are left as fitted. Corners are driven by the corner
+        code from the traced samples, which this does not touch."""
+        horizon = self._horizon if self._horizon is not None else config.LANE_HORIZON_FRAC * h
+        lines = list(reds) + list(yellows)
+        if len(lines) < 2:
+            return reds, yellows
+        span = lambda line: line.y_bottom - line.y_top
+        anchor = max(lines, key=span)
+        if span(anchor) < getattr(config, "LANE_MIN_SPAN_ROWS", 28):
+            return reds, yellows
+        x_vp = anchor.x_at(horizon)
+        ratio = getattr(config, "LANE_SHARED_VANISHING_RATIO", 0.6)
+
+        def constrained(line):
+            if line is anchor or span(line) >= ratio * span(anchor) or not line.points:
+                return line
+            ys = [y for y, _x in line.points]
+            xs = [x for _y, x in line.points]
+            cy, cx = sum(ys) / len(ys), sum(xs) / len(xs)
+            if cy - horizon < 5:
+                return line
+            slope = (cx - x_vp) / (cy - horizon)
+            return _Line(slope, x_vp - slope * horizon, line.y_top, line.y_bottom, line.points,
+                         line.fitted, line.samples, line.curve_points)
+
+        return [constrained(l) for l in reds], [constrained(l) for l in yellows]
 
     def _tape_lines(self, mask, roi_top):
         """Straight lines through the tape centreline samples (RANSAC).
@@ -1268,18 +1317,28 @@ class LaneDetector:
         tape i and tape i + 1. A pair has to be about one lane wide with no other tape between.
         """
         lo, hi = self._width_bounds(width)
-        all_lines = list(reds) + list(yellows)
-        by_name = {"red": reds, "yellow": yellows}
+        by_name_all = {"red": list(reds), "yellow": list(yellows)}
+        # 2026-12-14: a stub (the fat near end of a tape against the image edge fitted on its own,
+        # 13 samples over 12 rows) was offered as a boundary and, extrapolated to the bottom row, landed
+        # between the real pair in every other frame, "blocking" it. The lane then flipped between the
+        # true pair (2 deg) and the stub pair (9 deg, 4 cm) on a parked car. Lines shorter than
+        # LANE_MIN_SPAN_ROWS neither block nor pair while longer lines of their colour exist.
+        min_span = getattr(config, "LANE_MIN_SPAN_ROWS", 0)
+        long_only = {color: [l for l in lines if l.y_bottom - l.y_top >= min_span]
+                     for color, lines in by_name_all.items()}
         pairs = []  # (left, right, lane_index)
-
-        for lane in range(config.LANE_COUNT):
-            left_color, right_color = lane_pair(lane)
-            for left_line in by_name[left_color]:
-                for right_line in by_name[right_color]:
-                    gap = right_line.x_at(y_bot) - left_line.x_at(y_bot)
-                    if lo <= gap <= hi and not self._pair_blocked(
-                            left_line, right_line, all_lines, y_bot):
-                        pairs.append((left_line, right_line, lane))
+        for by_name in (long_only, by_name_all):
+            all_lines = by_name["red"] + by_name["yellow"]
+            for lane in range(config.LANE_COUNT):
+                left_color, right_color = lane_pair(lane)
+                for left_line in by_name[left_color]:
+                    for right_line in by_name[right_color]:
+                        gap = right_line.x_at(y_bot) - left_line.x_at(y_bot)
+                        if lo <= gap <= hi and not self._pair_blocked(
+                                left_line, right_line, all_lines, y_bot):
+                            pairs.append((left_line, right_line, lane))
+            if pairs:
+                break
 
         if not pairs:
             return None, None, self._lane
@@ -1716,6 +1775,11 @@ class LaneDetector:
         cv2 = self._cv2
         magenta = (255, 0, 255)
         roi_top = d.get("roi_top", 0)
+        # 2026-12-14: the marker shows where a tape's straight fit ends; with the bend and corner
+        # features off (straight demo course) a covered stretch earns one too, and it means nothing.
+        if not (getattr(config, "BEND_PATH", 0) or getattr(config, "CORNER_MARK", 0)
+                or getattr(config, "CORNER_TURN", 0)):
+            return
         for key in ("left", "right"):
             line = d.get(key)
             if line is None:

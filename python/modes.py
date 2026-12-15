@@ -383,6 +383,8 @@ def _run_drive(stop_event, script=None):
     last_id = None
     last_print = 0.0
     lost_since = None
+    tape_end_frames = 0             # frames in a row with both tapes seen and a short reach
+    tape_end_at = None              # odometer reading at which the tape ends (stop there)
     gone_since = None               # when the camera last stopped seeing any lane
     seen_streak = 0                 # consecutive frames with a lane since then
     # Measured travel paces the planned path when localization is available.
@@ -456,14 +458,33 @@ def _run_drive(stop_event, script=None):
         cam_time, cam_obstacles = vision.latest_obstacles()
         if now - cam_time >= config.CAMERA_OBSTACLE_STALE_S:
             cam_obstacles = ()
-        if now <= go_at + 2.5:
+        # 2026-12-13: the startup view's dead-reckoned estimates of boxes seen during the countdown carry
+        # the early (reflection-shortened) ranges and were still being emitted 1.7 s after GO, in the
+        # middle of the first pass, one of them 14 cm "dead ahead" (replay of run 183847). Half a second
+        # covers the frames lost as the car sets off.
+        if now <= go_at + getattr(config, "STARTUP_VIEW_AFTER_GO_S", 0.5):
             cam_obstacles = startup_view.observe(cam_obstacles, mapped, cam_time, now)
         for o in cam_obstacles:
-            if o.lane_index is None or o.forward_cm is None:
+            # A blob cut off at a side edge of the image has no usable range (2026-12-13 run 193143:
+            # a chair off the track read 12 cm in the destination lane and stopped the weave).
+            if o.lane_index is None or o.forward_cm is None or (
+                    o.clipped and not o.clipped_bottom and o.area < getattr(config, "OBSTACLE_NEAR_AREA_PX", 3000)):
                 continue
-            best = ahead.get(o.lane_index)
-            if best is None or o.forward_cm < best[0]:
-                ahead[o.lane_index] = (o.forward_cm, o.lane_pos)
+            # 2026-12-14: a box is filed under every lane its width reaches into, not only the lane of
+            # its centre (a box on a line, or a barrier across two lanes, blocks both).
+            lanes = {o.lane_index}
+            if o.lane_pos is not None:
+                # ... less the sideways uncertainty at that range, so a box that merely kisses a line does not claim
+                # the lane beyond it (run 021755 replay: the first box claimed lane 0 and no side was free).
+                reach = max(0.0, o.half_width_cm - max(3.0, getattr(config, 'AVOID_LATERAL_ERR_FRAC', 0.05) * o.forward_cm))
+                half = reach / config.LANE_WIDTH_TRUE_CM
+                for edge in (o.lane_pos - half, o.lane_pos + half):
+                    if -0.2 <= edge <= config.LANE_COUNT + 0.2:
+                        lanes.add(int(min(config.LANE_COUNT - 1, max(0, math.floor(edge)))))
+            for lane_i in lanes:
+                best = ahead.get(lane_i)
+                if best is None or o.forward_cm < best[0]:
+                    ahead[lane_i] = (o.forward_cm, o.lane_pos)
         # Tell the detector where the pose says the car is across the course, so a lone tape line is
         # read as the edge of the lane the car is actually in (see lane_detector._locate).
         if cornering.active or follower.bend_used:
@@ -650,6 +671,27 @@ def _run_drive(stop_event, script=None):
                 break
         else:
             lost_since = None
+
+        # 2026-12-14: the end of the track from the tape itself, before the lane is lost. Both tapes seen
+        # and the fitted reach (ahead_cm, ~1 m on open track) short for TAPE_END_FRAMES frames in a row
+        # means the tape ends there: nothing beyond it. A cover on a tape does not shorten the reach (the
+        # piece beyond it is the long one). Stop at the end by odometry instead of 75 cm past it.
+        if (getattr(config, "TAPE_END_STOP", 0) and planner.state in (FOLLOW_LANE, SLOW)
+                and not planner.avoiding and not cornering.active and lane is not None
+                and lane.lane_confirmed and lane.left_lane_exists and lane.right_lane_exists
+                and abs(lane.heading) < config.LANE_CHANGE_DONE_HEADING
+                and lane.ahead_cm is not None and lane.ahead_cm < config.TAPE_END_REACH_CM):
+            tape_end_frames += 1
+            if tape_end_frames >= config.TAPE_END_FRAMES and tape_end_at is None and wheel_fresh:
+                tape_end_at = wheel_cm + max(0.0, lane.ahead_cm - config.TAPE_END_MARGIN_CM)
+                print(f"Tape ends {lane.ahead_cm:.0f} cm ahead: stopping there (end of track).")
+        elif tape_end_at is None:
+            tape_end_frames = 0
+        if tape_end_at is not None and wheel_fresh and wheel_cm >= tape_end_at:
+            car_link.set_wheel_speeds(0.0, 0.0)
+            detail = f"end of track: the tape ended | lane {planner.lane_index}"
+            print("Lane following: the tape ended, stopping (end of track).")
+            break
 
         if planner.state == IDLE:
             state = f"starting in {max(0.0, go_at - now):.1f} s"
