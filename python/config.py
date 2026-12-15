@@ -463,9 +463,6 @@ CORNER_NET_MIN_P = 0.80      # the network's class probability a sighting needs
 CORNER_NET_MAX_CM = 85.0     # ignore network distances beyond this (the kink is not in view farther out)
 CORNER_NET_THREADS = 1       # OpenCV threads for the network (it is small: ~6 ms on the Pi 4 on one thread)
 CORNER_TURN = 0              # 1 = use the scripted gyro turn. The remembered white lines steer with BEND_PATH.
-CORNER_POSE = (265.0, 89.4, 5.34)   # 2026-12-14: new camera attachment, same as FLOOR_POSE. Was (265.0, 109.3, 5.54)   # 2026-12-12 IMX219 on the Pi 5: same pose as FLOOR_POSE. Webcam was (296.0, 161.5, 4.45)
-                             # 19-79 cm, rms 2.2 cm. The old FLOOR_POSE (694/138/4.6) reads 11-18 cm long under 60 cm. Used by
-                             # the corner sighting only until the lane code is re-verified with it (HFOV would be 57 deg, not 31).
 CORNER_SIGHT_TAIL = 0        # 2026-12-12 02:40: off. The tail walk fired on 2 of 10 frames at speed and wandered (see
                              # LANE_TRACE). The sighting is now the INSIDE TAPE'S END: where the straight fit stops,
                              # which tape stops first = the direction, on every frame with both tapes (lane_detector
@@ -693,8 +690,9 @@ CAMERA_OBSTACLE_STALE_S = 0.5    # an obstacle list older than this counts as no
 # 2026-12-10: the camera has tilted since the 12-08 fit below (it read a 62 cm box as 41). Same values
 # as FLOOR_POSE; on the 20:04 run, distance + wheel travel then stayed constant within 2 cm.
 # Previous: (586.7, 107.8, 5.7)
-OBSTACLE_POSE = (265.0, 104.8, 5.43)  # Current camera pitch and height estimated from the 19.05 cm tape spacing.
-                                      # 33/50.8/76.2/101.6 cm (rows 209/174/151/141), rms 0.9 %. Implied HFOV ~31 deg.
+OBSTACLE_POSE = (167.3, 95.41, 5.44)  # 2026-12-15: fit the near edges of transverse tape at
+                                      # 10/14/20/30/40/50 in and use the 19.05 cm yellow tape
+                                      # spacing to constrain the lateral scale.
 # Obstacle horizon = the lane detector's learned horizon row + this. None = use the fixed row above.
 # 2026-12-06: fitted from the box at 80 cm reading 83 with the lane horizon at 122 (fixed row 123.9).
 # The lane horizon moved to 117.4 after a reboot and the fixed row then read 140 cm as 235.
@@ -704,6 +702,7 @@ OBSTACLE_POSE = (265.0, 104.8, 5.43)  # Current camera pitch and height estimate
 # OBSTACLE_POSE now holds the same values. None = the old way
 # (horizon and scale learned by the lane detector).
 FLOOR_POSE = OBSTACLE_POSE   # Shared calibration for obstacle ranging and tape geometry.
+CORNER_POSE = FLOOR_POSE     # Corner sighting uses the same floor projection.
 # 2026-12-10 23:40: the lane detector reads heading where the two lines cross its horizon row. It learned
 # that row from line pairs only inside rows 67-125, but the measured horizon is row 138, so it sat at ~122:
 # off centre the lines tilt unevenly and a wrong row turns offset into heading (0.008-0.011 rad per cm,
