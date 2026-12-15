@@ -227,7 +227,7 @@ CAMERA_WHITE_BALANCE = True
 # The pink tape can have a blue cast under the hallway lights.
 # 2026-12-10 22:25: red | yellow course again (user): the red/yellow ranges used until 12-06 (commit 8811a2e).
 # Checked on live frames of the black mat: both yellow lines and both red lines found, lane middle steady.
-LEFT_LINE_HSV_RANGES = [((0, 85, 65), (9, 255, 255)), ((160, 30, 65), (179, 255, 255))]  # red tape on the mat
+LEFT_LINE_HSV_RANGES = [((0, 45, 50), (12, 255, 255)), ((150, 38, 50), (179, 255, 255))]  # dim red tape under hallway lighting
 RIGHT_LINE_HSV_RANGES = [((22, 75, 90), (48, 255, 255))]  # yellow tape on the mat
 LANE_HSV_BLUR = 0          # The distant red strips are only a few pixels wide in the CSI image.
 LANE_RED_CLOSE = (9, 3)    # Join small gaps along the shallow red outer strips.
