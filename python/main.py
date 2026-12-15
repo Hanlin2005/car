@@ -7,6 +7,7 @@ import time
 
 import config
 import hardware
+from lidar import lidar
 import modes
 import tuning
 import vision
@@ -22,6 +23,7 @@ def main():
     tuning.load()
     hardware.start()
     try:
+        lidar.start()
         import web
         if config.MODE == "web":
             modes.run()
@@ -34,7 +36,10 @@ def main():
         try:
             modes.stop()
         finally:
-            hardware.shutdown()
+            try:
+                hardware.shutdown()
+            finally:
+                lidar.stop()
 
 
 if __name__ == "__main__":

@@ -94,6 +94,11 @@ class GyroTrim:
         self.integral = 0.0
         self.output = 0.0
         self._previous = None
+        self._direction = 0
+
+    def angle(self, speed, kappa, measured, dt):
+        """Apply gyro rate feedback to a curvature request from any drive phase."""
+        return clamp_angle(angle_for_kappa(kappa) + self.update(speed, kappa, measured, dt))
 
     def update(self, speed, kappa, measured, dt):
         """speed cm/s, kappa 1/cm, measured yaw rate rad/s (+ = left) or None. Returns degrees."""
@@ -101,12 +106,23 @@ class GyroTrim:
             self.reset()
             return 0.0
         limit = config.GYRO_TRIM_MAX_DEG
-        error = speed * clamp_kappa(kappa) - measured
+        wanted = speed * clamp_kappa(kappa)
+        direction = 1 if wanted > 0.05 else -1 if wanted < -0.05 else 0
+        if direction and self._direction and direction != self._direction:
+            self.integral = 0.0
+            self._previous = None
+        if direction:
+            self._direction = direction
+        error = wanted - measured
         slope = 0.0
         if self._previous is not None and dt > 0:
-            slope = (error - self._previous) / dt
-        self._previous = error
-        self.integral = max(-limit, min(limit, self.integral + config.GYRO_TRIM_KI * error * dt))
-        out = config.GYRO_TRIM_KP * error + self.integral + config.GYRO_TRIM_KD * slope
-        self.output = max(-limit, min(limit, out))
+            slope = -(measured - self._previous) / dt
+        self._previous = measured
+        base = angle_for_kappa(kappa)
+        low, high = max(-limit, -max_angle(False) - base), min(limit, max_angle(True) - base)
+        pd = config.GYRO_TRIM_KP * error + config.GYRO_TRIM_KD * slope
+        command = pd + self.integral
+        if not (command >= high and error > 0 or command <= low and error < 0):
+            self.integral = max(-limit, min(limit, self.integral + config.GYRO_TRIM_KI * error * dt))
+        self.output = max(low, min(high, pd + self.integral))
         return self.output

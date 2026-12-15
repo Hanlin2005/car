@@ -85,3 +85,23 @@ dependencies, and use `IMU_SOURCE = "pi"` with `IMU_I2C_BUS = 1`. Set
 The dashboard reads `drive-settings.json` and `hue-calibration.json`
 from the app directory if present. Copy those files from the existing
 deployment if you want to carry over its saved dashboard tuning.
+
+## LD19 or STL19P lidar
+
+The UART receiver reads 230400 baud from `/dev/serial0`. On the car's
+Pi 5, the header RX signal is **GPIO15, physical pin 10**. Connect the
+lidar's verified 3.3 V TX signal there, share ground, and use the power
+supply specified for the lidar module. This one-way protocol uses no Pi TX wire.
+
+The dashboard's **Lidar scan** panel shows valid returns in sensor
+coordinates. Once the sensor is receiving scans and its position is
+measured, set `LIDAR_MOUNT` in `python/config.py` to
+`(right_cm, forward_cm, clockwise_yaw_deg)` relative to the camera.
+Measure the offset from the camera to the lidar's scan center and the
+angle from car forward to the sensor's zero direction. The app then
+registers repeated scans on the drive map and checks remembered camera
+boxes for nearby lidar returns. Leave `LIDAR_MOUNT = None` while testing
+the UART or before measuring the mount.
+
+See the [Raspberry Pi UART documentation](https://www.raspberrypi.com/documentation/computers/configuration.html)
+and the [LD19 protocol manual](https://core-electronics.com.au/attachments/localcontent/LD19_Development_Manual_v2_7895434727a.pdf).

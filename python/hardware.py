@@ -33,18 +33,6 @@ imu = {"ok": False, "gx": 0.0, "gy": 0.0, "gz": 0.0, "qw": 1.0, "qx": 0.0, "qy":
        "t": None, "count": 0,
        "heard": None}            # Last fresh sample and last response from the IMU.
 
-lidar_stats = {
-    "front": float("inf"),
-    "back": float("inf"),
-    "left": float("inf"),
-    "right": float("inf"),
-    "good": 0,
-    "bad": 0,
-    "bytes": 0,
-    "updates": 0,
-    "error": "",
-}
-
 _lock = threading.Lock()
 _pending = {
     "kind": "stop",          # "stop" | "speed" | "duty" | "raw"

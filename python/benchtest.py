@@ -9,11 +9,10 @@ import time
 
 import car_link
 import hardware
-from lidar import Lidar
+from lidar import lidar as _lidar
 
 _SPEED = 20      # cm/s
 _PHASES = (("forward", 1.5), ("pause", 0.5), ("back", 1.5), ("pause", 0.5))
-_lidar = Lidar()
 
 
 def _lux():

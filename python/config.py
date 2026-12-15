@@ -775,9 +775,13 @@ WEB_MAX_SPEED = 75           # cm/s, each wheel, manual driving (100% duty in th
 WEB_HEARTBEAT_S = 3.0        # self-driving modes stop if the page is gone this long
 
 # --- Lidar (STL19P / LD19) ---
-# Wired to the microcontroller: lidar TX -> D0, 5V -> Uno 5V, GND shared.
-# The angle offset and sector width are in sketch_r3/sketch_r3.ino.
+LIDAR_PORT = "/dev/serial0"
 LIDAR_BAUD = 230400
+LIDAR_MIN_RANGE_CM = 3.0
+LIDAR_MAX_RANGE_CM = 350.0
+LIDAR_MIN_INTENSITY = 20
+LIDAR_MOUNT = None  # surveyed (right_cm, forward_cm from camera, clockwise yaw_deg)
+                   # None shows sensor coordinates without feeding the driving planner.
 
 # --- Wheel speed controller ---
 # Lives entirely in sketch_r3/sketch_r3.ino (KF_LEFT/KF_RIGHT feed-forward from the

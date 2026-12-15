@@ -420,6 +420,12 @@ _PAGE = r"""<!DOCTYPE html>
     </div>
     <p class="note" id="scene-status">Waiting for camera…</p>
     <p class="note" id="lane-coverage" hidden></p>
+    <details>
+      <summary>Lidar scan</summary>
+      <p class="note" id="lidar-status">Waiting for lidar…</p>
+      <canvas id="lidar-scan" width="340" height="340" role="img"
+              aria-label="Top-down lidar returns in sensor coordinates"></canvas>
+    </details>
   </section>
   </div>
 
@@ -602,22 +608,52 @@ function drawScene(ctx, scene, perspective) {
   for (const [x, z] of [...(scene?.objects ?? [])].sort((a, b) => b[1] - a[1])) {
     box(x, z, 6, 6, 6, "#ffae67", "#c76d34", "#9d4927");
   }
-  for (const {corners, visible} of scene?.remembered_objects ?? []) {
+  ctx.fillStyle = "#61d8ee";
+  for (const point of scene?.lidar_map ?? []) {
+    if (point[1] < -carLength || point[1] > range) continue;
+    const [x, y] = project(point);
+    ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+  }
+  for (const {corners, visible, lidar_checked} of scene?.remembered_objects ?? []) {
     if (corners.every(([, z]) => z < -carLength || z > range)) continue;
     const footprint = corners.map(([x, z]) => [x, Math.max(-carLength, z)]);
     path(footprint, "rgba(255, 139, 60, 0.25)", 0, true);
     if (!visible) ctx.setLineDash([5, 4]);
-    path([...footprint, footprint[0]], "#ff9d5c", 2);
+    path([...footprint, footprint[0]], lidar_checked ? "#61d8ee" : "#ff9d5c", 2);
     ctx.setLineDash([]);
   }
   box(0, -carLength / 2, carWidth, carLength, 4, "#9be5dd", "#367d83", "#448f95");
   path([[-2.4, -5, 4.1], [0, -1, 4.1], [2.4, -5, 4.1]], "#153d47", 2);
 }
 
+function showLidar(scan) {
+  const status = document.getElementById("lidar-status");
+  const canvas = document.getElementById("lidar-scan");
+  const ctx = canvas.getContext("2d");
+  const center = canvas.width / 2;
+  const scale = (center - 12) / scan.range_cm;
+  ctx.fillStyle = "#10171e";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (let cm = 50; cm <= scan.range_cm; cm += 50) {
+    ctx.beginPath();
+    ctx.arc(center, center, cm * scale, 0, Math.PI * 2);
+    ctx.strokeStyle = "#344956";
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#61d8ee";
+  for (const [x, z] of scan.points) ctx.fillRect(center + x * scale, center - z * scale, 2, 2);
+  ctx.fillStyle = "#cde6eb";
+  ctx.fillRect(center - 2, center - 2, 4, 4);
+  status.textContent = scan.live
+    ? `${scan.points.length} returns · 50 cm per ring · up is sensor zero. ${scan.aligned ? "Aligned to car map." : "Mount alignment pending."}`
+    : scan.error || "Waiting for a complete scan…";
+}
+
 async function refreshScene() {
   try {
     const response = await fetch("/scene", {cache: "no-store"});
     const scene = await response.json();
+    if (scene.lidar) showLidar(scene.lidar);
     if (scene?.t === sceneTarget?.t && scene?.plan?.t === sceneTarget?.plan?.t
         && sceneTarget !== null) return;
     const now = performance.now();
@@ -1653,7 +1689,8 @@ def _clamp_duty(value):
 
 def _front_cm():
     """Nearest front lidar distance in cm, or None if there is no reading."""
-    front = hardware.lidar_stats["front"]
+    from lidar import lidar
+    front = lidar.read().front
     if isinstance(front, float) and (front != front or front == float("inf") or front == float("-inf")):
         return None
     return front
@@ -1741,6 +1778,10 @@ class _Handler(BaseHTTPRequestHandler):
                                 "merge": plan["state"] == "CHANGE_LANE", "edges": plan.get("edges", [])}
                     scene = {**scene, "plan": path}
                 scene = scene or {"t": None, "lines": [], "objects": []}
+                from lidar import lidar
+                _, scan = lidar.scan()
+                scene["lidar"] = {**lidar.stats, "range_cm": config.LIDAR_MAX_RANGE_CM,
+                                  "points": lidar.points(scan)}
                 self._json(200, scene)
             elif url.path == "/stream.mjpg":
                 self._stream(vision.latest_stream)

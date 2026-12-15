@@ -376,9 +376,10 @@ def _run_drive(stop_event, script=None):
     import vision
     from controller import LaneFollower
     from corner import CornerTurn
-    from ackermann import GyroTrim, angle_for_kappa, clamp_angle
+    from ackermann import GyroTrim
     from launch import Launcher, ObstacleThrottle, StallBoost
-    from lidar import Lidar
+    from lidar import lidar
+    from lidar_map import LidarMap
     from planner import CHANGE_LANE, IDLE, FOLLOW_LANE, SLOW, Planner, mapped_obstacle_lanes
     from obstacle_memory import ObstacleMemory
 
@@ -396,7 +397,7 @@ def _run_drive(stop_event, script=None):
     obstacle_memory = ObstacleMemory()
     trim = GyroTrim()
     turn_rate = TurnRate()
-    lidar = Lidar()
+    lidar_map = LidarMap()
     vision.reset_lane_track()
     take_lane_request()
     set_lane_availability(False, False)
@@ -488,7 +489,13 @@ def _run_drive(stop_event, script=None):
             cam_obstacles, None if cornering.active or follower.bend_used else mapped, cam_time,
             learn=two_tapes and abs(mapped.heading if mapped else math.inf) < 0.15,
             view_clear=two_tapes)
-        vision.set_obstacle_memory(obstacle_memory.diagram)
+        scan_t, scan = lidar.scan()
+        lidar_points = lidar.points(scan, aligned=True)
+        map_pose = None if cornering.active or follower.bend_used else mapped
+        mapped_scan = lidar_map.update(scan_t, lidar_points, map_pose if config.LIDAR_MOUNT is not None else None, now)
+        boxes = tuple({**box, "lidar_checked": lidar_map.corroborates(box["corners"], lidar_points)}
+                      for box in obstacle_memory.diagram)
+        vision.set_obstacle_memory(boxes, mapped_scan)
         for o in cam_obstacles:
             # A blob cut off at a side edge of the image has no usable range (2026-12-13 run 193143:
             # a chair off the track read 12 cm in the destination lane and stopped the weave).
@@ -625,13 +632,14 @@ def _run_drive(stop_event, script=None):
         # While ramping up from rest the car is not travelling yet.
         advance_path = level > 0.0 and not launcher.holding and (observe or left > 0.0 or right > 0.0)
         if observe or base_duty <= 0.0:
+            trim.reset()
             car_link.set_duty(0.0, 0.0)             # left/right stay as "what it would send"
         else:
-            # Curvature -> front wheel angle, plus the gyro's small correction once rolling.
-            # The sharp-pass controller already uses gyro feedback.
-            rolling = not launcher.holding and sharp is None and not (turn is not None and cornering.rotating)
-            correction = trim.update(nominal if rolling else 0.0, follower.kappa_cmd, measured, elapsed)
-            car_link.drive(max(left, right), clamp_angle(angle_for_kappa(follower.kappa_cmd) + correction))
+            # Every path supplies its final curvature to the same gyro yaw-rate loop.
+            duty = max(left, right)
+            rolling = duty > 0 and nominal > 0 and not launcher.holding
+            angle = trim.angle(nominal if rolling else 0.0, follower.kappa_cmd, measured, elapsed)
+            car_link.drive(duty, angle)
         turn_info.update(wanted=follower.turn_target, measured=turn_rate.rate, source=turn_rate.source)
         if (config.PLAN_SHOW and planner.state != IDLE and turn is None
                 and (not follower.lane_lost or follower.aim is not None)):
